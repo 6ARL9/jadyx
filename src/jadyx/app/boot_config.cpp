@@ -587,6 +587,24 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config) {
                           (config.volume_slices ? "on" : "off"));
                 continue;
             }
+            if (line.starts_with("cpu_write_queue_entries=")) {
+                const unsigned long parsed =
+                    std::strtoul(line.substr(line.find('=') + 1).c_str(), nullptr, 10);
+                if (parsed >= 1024 && parsed <= 32768) {
+                    config.cpu_write_queue_entries = static_cast<u32>(parsed);
+                    WriteDiag("boot.cfg: guest CPU write queues of " + std::to_string(parsed) +
+                              " writes");
+                } else {
+                    WriteDiag("boot.cfg: invalid " + line + " (1024-32768), ignored");
+                }
+                continue;
+            }
+            if (line == "cpu_write_merge=0" || line == "cpu_write_merge=1") {
+                config.cpu_write_merge = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: touching guest CPU writes merged in the queue "} +
+                          (config.cpu_write_merge ? "on" : "off"));
+                continue;
+            }
             if (line == "image_recycle=0" || line == "image_recycle=1") {
                 config.image_recycle = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: released textures recycled "} +

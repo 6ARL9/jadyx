@@ -481,6 +481,10 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     VideoCore::FastPaths::SetEnabled(config.gpu_fast_paths);
     VideoCommon::CpuWriteQueue::SetAllWrites(config.cpu_write_all);
     VideoCommon::CpuWriteQueue::EnableTest(config.cpu_write_test);
+    if (config.cpu_write_queue_entries != 0) {
+        VideoCommon::CpuWriteQueue::SetCapacity(config.cpu_write_queue_entries);
+    }
+    VideoCommon::CpuWriteQueue::SetMergeWrites(config.cpu_write_merge);
     // The JIT load table and the write queue trust the bitmap, so it is kept for them too.
     VideoCommon::GpuWrittenPages::SetEnabled(
         config.dma_flush_filter ||

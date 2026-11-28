@@ -31,24 +31,69 @@ namespace VideoCommon::CpuWriteQueue {
 using Mode = VideoCore::FramePipeline::Mode;
 
 inline constexpr size_t QUEUES = 4; // Core::Hardware::NUM_CPU_CORES: the last one is guarded
-inline constexpr u64 CAPACITY = 4096;
-static_assert((CAPACITY & (CAPACITY - 1)) == 0);
+/// Slots per queue; how many of them are used is SetCapacity's.
+inline constexpr u64 MAX_CAPACITY = 32768;
+inline constexpr u64 DEFAULT_CAPACITY = 4096;
+static_assert((MAX_CAPACITY & (MAX_CAPACITY - 1)) == 0);
+/// cpu_write_merge: the most one queued write grows to.
+inline constexpr u64 MERGE_LIMIT = 1ULL << 20;
 
-struct Write {
+struct WriteRange {
     u64 address;
     u64 size;
+};
+
+/// Atomic only for cpu_write_merge, where the producer may still grow the last write it queued.
+struct Write {
+    std::atomic<u64> address;
+    std::atomic<u64> size;
 };
 
 /// One producer (an emulated core, or the system core under its guard), one consumer (the GPU
 /// thread).
 struct Queue {
-    std::array<Write, CAPACITY> writes{};
+    std::array<Write, MAX_CAPACITY> writes{};
     alignas(64) std::atomic<u64> tail{};
     alignas(64) std::atomic<u64> head{};
+    /// The consumer's tail when it began reading: the writes below it are being read and the
+    /// producer no longer grows them (cpu_write_merge).
+    alignas(64) std::atomic<u64> claimed{};
 };
 
 inline std::atomic<Mode> mode{Mode::Off};
 inline std::array<Queue, QUEUES> queues{};
+
+/// "cpu_write_queue_entries=N" (1024-32768, a power of two): writes each queue holds before
+/// the producer takes OnCPUWrite. Metroid Prime Remastered queued some 500 000 writes a second
+/// and found the 4096 of 0.4.4.30 full some 2000 times a second, each time taking the cache
+/// locks: 4.8 s of guest core time waited for them in a 19 minute session (0.4.4.30).
+inline std::atomic<u64> capacity{DEFAULT_CAPACITY};
+
+inline void SetCapacity(u64 entries) noexcept {
+    entries = std::clamp<u64>(entries, 1024, MAX_CAPACITY);
+    u64 power = 1024;
+    while (power < entries) {
+        power <<= 1;
+    }
+    capacity.store(power, std::memory_order_relaxed);
+}
+
+[[nodiscard]] inline u64 Capacity() noexcept {
+    return capacity.load(std::memory_order_relaxed);
+}
+
+/// "cpu_write_merge=1": a write that touches or overlaps the last one still queued and not yet
+/// being read grows it instead of taking a slot of its own (a game fills a buffer in many
+/// small stores; the drain merged such runs already, after they had filled the queue).
+inline std::atomic<bool> merge_writes{false};
+
+inline void SetMergeWrites(bool value) noexcept {
+    merge_writes.store(value, std::memory_order_relaxed);
+}
+
+[[nodiscard]] inline bool MergeWrites() noexcept {
+    return merge_writes.load(std::memory_order_relaxed);
+}
 
 /// Settings > Graphics and the game's own Graphics (on by default): with the queue on, writes into granules a cache may hold
 /// GPU data for (GpuWrittenPages set, never cleared) are queued too. The drain runs the whole
@@ -110,15 +155,38 @@ inline void NextTestPhase() noexcept {
     const u64 head = q.head.load(std::memory_order_acquire);
     if (tail != head) {
         // Covered by the last write still queued (games write a page in many small stores).
-        const Write& last = q.writes[(tail - 1) & (CAPACITY - 1)];
-        if (address >= last.address && address + size <= last.address + last.size) {
+        Write& last = q.writes[(tail - 1) & (MAX_CAPACITY - 1)];
+        const u64 last_address = last.address.load(std::memory_order_relaxed);
+        const u64 last_end = last_address + last.size.load(std::memory_order_relaxed);
+        const u64 end = address + size;
+        if (address >= last_address && end <= last_end) {
             return true;
         }
+        // Touching or overlapping it: grow it while the consumer has not begun reading it. The
+        // consumer stores its claim before it reads, the producer stores the range before it
+        // checks the claim again (all sequentially consistent): either the consumer reads the
+        // grown range, or the producer sees the claim and queues the grown range anew.
+        if (MergeWrites() && address <= last_end && end >= last_address &&
+            q.claimed.load(std::memory_order_seq_cst) < tail) {
+            const u64 merged_address = (std::min)(address, last_address);
+            const u64 merged_end = (std::max)(end, last_end);
+            if (merged_end - merged_address <= MERGE_LIMIT) {
+                last.address.store(merged_address, std::memory_order_seq_cst);
+                last.size.store(merged_end - merged_address, std::memory_order_seq_cst);
+                if (q.claimed.load(std::memory_order_seq_cst) < tail) {
+                    return true;
+                }
+                address = merged_address;
+                size = merged_end - merged_address;
+            }
+        }
     }
-    if (tail - head >= CAPACITY) {
+    if (tail - head >= Capacity()) {
         return false;
     }
-    q.writes[tail & (CAPACITY - 1)] = {address, size};
+    Write& slot = q.writes[tail & (MAX_CAPACITY - 1)];
+    slot.address.store(address, std::memory_order_relaxed);
+    slot.size.store(size, std::memory_order_relaxed);
     q.tail.store(tail + 1, std::memory_order_release);
     return true;
 }
@@ -151,12 +219,19 @@ inline DrainResult Drain(Func&& func) {
     for (Queue& q : queues) {
         const u64 tail = q.tail.load(std::memory_order_acquire);
         u64 head = q.head.load(std::memory_order_relaxed);
+        if (head == tail) {
+            continue;
+        }
+        // Before the reads: the producer stops growing the writes below tail (Push).
+        q.claimed.store(tail, std::memory_order_seq_cst);
         result.writes += tail - head;
         u64 run_start = 0;
         u64 run_end = 0;
         u64 page = ~u64{0};
         for (; head != tail; ++head) {
-            const Write write = q.writes[head & (CAPACITY - 1)];
+            const Write& slot = q.writes[head & (MAX_CAPACITY - 1)];
+            const WriteRange write{slot.address.load(std::memory_order_seq_cst),
+                                   slot.size.load(std::memory_order_seq_cst)};
             if (!merging && !testing) {
                 func(write.address, write.size);
                 continue;

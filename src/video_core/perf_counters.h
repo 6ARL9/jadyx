@@ -201,6 +201,10 @@ enum class Counter : size_t {
     CpuWritesDeferred,        ///< cpu_write_defer=1: queued instead of taking the cache locks
     GuestCacheLockWaits,      ///< OnCPUWrite found a cache lock taken (the GPU thread's draw)
     GuestCacheLockWaitUs,     ///< and waited this long for it
+    GuestReadLockWaits,       ///< a guest read (GetFlushArea, MustFlushRegion) found one taken
+    GuestReadLockWaitUs,      ///< and waited this long for it
+    GuestUnmapLockWaits,      ///< an invalidation, unmap or GPU remap off the GPU thread did
+    GuestUnmapLockWaitUs,     ///< and waited this long for it
     CpuWritesWouldDefer,      ///< cpu_write_defer=check: writes that would have been queued
     CpuWriteDeferMismatches,  ///< check: of those, OnCPUWrite found GPU data (must stay 0)
     CpuWriteQueueFull,        ///< cpu_write_defer=1: queue full, OnCPUWrite instead

@@ -311,6 +311,12 @@ struct BootConfig {
     /// "image_recycle=1": released placed textures kept for the next of their description
     /// (D3D12::SetImageRecycle).
     bool image_recycle{};
+    /// "cpu_write_queue_entries=N": writes each guest CPU write queue holds (1024-32768; 0 keeps
+    /// VideoCommon::CpuWriteQueue's 4096).
+    u32 cpu_write_queue_entries{};
+    /// "cpu_write_merge=1": a queued write grown by the next one that touches it
+    /// (VideoCommon::CpuWriteQueue::SetMergeWrites).
+    bool cpu_write_merge{};
     /// "volume_slices=1": a streamed BC volume unswizzled a chunk of slices at a time
     /// (D3D12::SetVolumeSlices).
     bool volume_slices{};

@@ -37,6 +37,38 @@
 #include "video_core/renderer_d3d12/diagnostics/d3d12_compute_inputs.h"
 
 namespace D3D12 {
+namespace {
+/// A cache lock taken off the GPU thread, timed when the GPU thread holds it (for the hitch log).
+template <typename Mutex>
+class GuestTimedLock {
+public:
+    GuestTimedLock(Mutex& mutex_, bool gpu_thread, VideoCore::Perf::Counter waits,
+                   VideoCore::Perf::Counter wait_us)
+        : mutex{mutex_} {
+        if (gpu_thread || mutex.try_lock()) {
+            if (gpu_thread) {
+                mutex.lock();
+            }
+            return;
+        }
+        const auto start = std::chrono::steady_clock::now();
+        mutex.lock();
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now() - start)
+                            .count();
+        VideoCore::Perf::Add(waits, 1);
+        VideoCore::Perf::Add(wait_us, static_cast<u64>(us));
+    }
+    ~GuestTimedLock() {
+        mutex.unlock();
+    }
+    GuestTimedLock(const GuestTimedLock&) = delete;
+    GuestTimedLock& operator=(const GuestTimedLock&) = delete;
+
+private:
+    Mutex& mutex;
+};
+} // Anonymous namespace
 
 namespace {
 
@@ -1372,24 +1404,32 @@ void RasterizerD3D12::FlushRegion(DAddr address, u64 size, VideoCommon::CacheTyp
 }
 
 bool RasterizerD3D12::MustFlushRegion(DAddr address, u64 size, VideoCommon::CacheType which) {
+    using VideoCore::Perf::Counter;
+    const bool gpu_thread = scheduler.IsRecordingThread();
     if (True(which & VideoCommon::CacheType::BufferCache)) {
-        std::scoped_lock lock{buffer_cache.mutex};
+        GuestTimedLock lock{buffer_cache.mutex, gpu_thread, Counter::GuestReadLockWaits,
+                            Counter::GuestReadLockWaitUs};
         if (buffer_cache.IsRegionGpuModified(address, size)) return true;
     }
     if (Settings::IsGPULevelHigh() && True(which & VideoCommon::CacheType::TextureCache)) {
-        std::scoped_lock lock{texture_cache.mutex};
+        GuestTimedLock lock{texture_cache.mutex, gpu_thread, Counter::GuestReadLockWaits,
+                            Counter::GuestReadLockWaitUs};
         return texture_cache.IsRegionGpuModified(address, size);
     }
     return false;
 }
 
 VideoCore::RasterizerDownloadArea RasterizerD3D12::GetFlushArea(DAddr address, u64 size) {
+    using VideoCore::Perf::Counter;
+    const bool gpu_thread = scheduler.IsRecordingThread();
     {
-        std::scoped_lock lock{texture_cache.mutex};
+        GuestTimedLock lock{texture_cache.mutex, gpu_thread, Counter::GuestReadLockWaits,
+                            Counter::GuestReadLockWaitUs};
         if (auto area = texture_cache.GetFlushArea(address, size)) return *area;
     }
     {
-        std::scoped_lock lock{buffer_cache.mutex};
+        GuestTimedLock lock{buffer_cache.mutex, gpu_thread, Counter::GuestReadLockWaits,
+                            Counter::GuestReadLockWaitUs};
         if (auto area = buffer_cache.GetFlushArea(address, size)) return *area;
     }
     return {.start_address = Common::AlignDown(address, Core::DEVICE_PAGESIZE),
@@ -1399,12 +1439,16 @@ VideoCore::RasterizerDownloadArea RasterizerD3D12::GetFlushArea(DAddr address, u
 
 void RasterizerD3D12::InvalidateRegion(DAddr address, u64 size, VideoCommon::CacheType which) {
     if (!address || !size) return;
+    using VideoCore::Perf::Counter;
+    const bool gpu_thread = scheduler.IsRecordingThread();
     if (True(which & VideoCommon::CacheType::TextureCache)) {
-        std::scoped_lock lock{texture_cache.mutex};
+        GuestTimedLock lock{texture_cache.mutex, gpu_thread, Counter::GuestUnmapLockWaits,
+                            Counter::GuestUnmapLockWaitUs};
         texture_cache.WriteMemory(address, size);
     }
     if (True(which & VideoCommon::CacheType::BufferCache)) {
-        std::scoped_lock lock{buffer_cache.mutex};
+        GuestTimedLock lock{buffer_cache.mutex, gpu_thread, Counter::GuestUnmapLockWaits,
+                            Counter::GuestUnmapLockWaitUs};
         buffer_cache.WriteMemory(address, size);
     }
     if (True(which & VideoCommon::CacheType::QueryCache)) query_cache.InvalidateRegion(address, size);
@@ -1512,12 +1556,16 @@ bool RasterizerD3D12::OnCPUWrite(PAddr address, u64 size) {
 
 void RasterizerD3D12::OnCacheInvalidation(PAddr address, u64 size) {
     if (!address || !size) return;
+    using VideoCore::Perf::Counter;
+    const bool gpu_thread = scheduler.IsRecordingThread();
     {
-        std::scoped_lock lock{texture_cache.mutex};
+        GuestTimedLock lock{texture_cache.mutex, gpu_thread, Counter::GuestUnmapLockWaits,
+                            Counter::GuestUnmapLockWaitUs};
         texture_cache.WriteMemory(address, size);
     }
     {
-        std::scoped_lock lock{buffer_cache.mutex};
+        GuestTimedLock lock{buffer_cache.mutex, gpu_thread, Counter::GuestUnmapLockWaits,
+                            Counter::GuestUnmapLockWaitUs};
         buffer_cache.GatheredCpuWrite(address, size);
     }
 }
@@ -1543,12 +1591,24 @@ void RasterizerD3D12::InvalidateGPUCache() {
     }
 }
 void RasterizerD3D12::UnmapMemory(DAddr address, u64 size) {
-    { std::scoped_lock lock{texture_cache.mutex}; texture_cache.UnmapMemory(address, size); }
-    { std::scoped_lock lock{buffer_cache.mutex}; buffer_cache.WriteMemory(address, size); }
+    using VideoCore::Perf::Counter;
+    const bool gpu_thread = scheduler.IsRecordingThread();
+    {
+        GuestTimedLock lock{texture_cache.mutex, gpu_thread, Counter::GuestUnmapLockWaits,
+                            Counter::GuestUnmapLockWaitUs};
+        texture_cache.UnmapMemory(address, size);
+    }
+    {
+        GuestTimedLock lock{buffer_cache.mutex, gpu_thread, Counter::GuestUnmapLockWaits,
+                            Counter::GuestUnmapLockWaitUs};
+        buffer_cache.WriteMemory(address, size);
+    }
     pipeline_cache.OnCacheInvalidation(address, size);
 }
 void RasterizerD3D12::ModifyGPUMemory(size_t as_id, GPUVAddr address, u64 size) {
-    std::scoped_lock lock{texture_cache.mutex};
+    using VideoCore::Perf::Counter;
+    GuestTimedLock lock{texture_cache.mutex, scheduler.IsRecordingThread(),
+                        Counter::GuestUnmapLockWaits, Counter::GuestUnmapLockWaitUs};
     texture_cache.UnmapGPUMemory(as_id, address, size);
 }
 void RasterizerD3D12::SignalFence(std::function<void()>&& f) { fence_manager.SignalFence(std::move(f)); }
