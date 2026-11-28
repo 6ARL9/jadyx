@@ -648,6 +648,12 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config) {
                 }
                 continue;
             }
+            if (line == "rom_cache_keep=0" || line == "rom_cache_keep=1") {
+                config.rom_cache_keep = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: ROM disk cache kept from run to run "} +
+                          (config.rom_cache_keep ? "on" : "off"));
+                continue;
+            }
             if (line.starts_with("rom_cache_mib=")) {
                 const unsigned long parsed =
                     std::strtoul(line.substr(line.find('=') + 1).c_str(), nullptr, 10);

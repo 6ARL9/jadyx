@@ -9,8 +9,10 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <chrono>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -32,8 +34,13 @@ namespace Jadyx {
 /// boundaries (Expand); its blocks are then written to the cache file by a background thread
 /// (Offer), least recently used ones making room. Each block keeps a hash of what was written
 /// and is checked when read back: a block that does not match is dropped and the read goes to
-/// the source, so the cache can make reads faster, never different. The cache file is started
-/// again on every run.
+/// the source, so the cache can make reads faster, never different.
+///
+/// The index can be saved (SaveIndex, every minute from the writer thread with a saver set) and
+/// restored by the next run (LoadIndex): the restored blocks wait until their file is opened with
+/// the same identity (Adopt: its path, size and modification time), and are the first to make
+/// room meanwhile. A block's hash still decides whether it is used, so an index older than the
+/// file's contents only costs misses.
 class RomDiskCache {
 public:
     static constexpr u64 BLOCK = 32 * 1024;
@@ -64,6 +71,9 @@ public:
         u64 write_failures{};
         u64 used_bytes{};
         u64 capacity_bytes{};
+        u64 waiting{};  ///< restored by LoadIndex
+        u64 restored{}; ///< of those, adopted by their file this run
+        u64 saves{};
     };
 
     using Hasher = u64 (*)(const u8* data, size_t size);
@@ -88,6 +98,133 @@ public:
         if (writer.joinable()) {
             writer.join();
         }
+        if (saver) {
+            saver(SaveIndex());
+        }
+    }
+
+    /// Saves the index this way every minute while blocks change, from the writer thread, and
+    /// when the cache goes away. Set before the first Offer.
+    void SetSaver(std::function<void(std::vector<u8>)> saver_) {
+        std::scoped_lock lock{mutex};
+        saver = std::move(saver_);
+    }
+
+    /// The file `file_id` names this run is `identity` (path, size and modification time): its
+    /// blocks restored from an earlier run join the index. Call when the file is opened, before
+    /// its first read.
+    void Adopt(u32 file_id, std::string identity) {
+        std::scoped_lock lock{mutex};
+        const auto it = dormant_by_identity.find(identity);
+        identities[file_id] = std::move(identity);
+        if (it == dormant_by_identity.end()) {
+            return;
+        }
+        const u32 dormant_index = it->second;
+        for (const u32 slot : dormant_slots[dormant_index]) {
+            Slot& s = slots[slot];
+            if (s.dormant != dormant_index) {
+                continue; // made room since
+            }
+            const u64 key = Key(file_id, s.key);
+            s.dormant = NONE;
+            if (index.contains(key)) {
+                // Cannot happen before the file's first read; keep the one already there.
+                Unlink(slot);
+                free_slots.push_back(slot);
+                continue;
+            }
+            s.key = key;
+            s.used = true;
+            index[key] = slot;
+            // Ahead of the restored blocks still waiting (oldest first, so the order holds):
+            // those whose file does not come make room first.
+            Unlink(slot);
+            PushFront(slot);
+            ++stats.restored;
+        }
+        dormant_slots[dormant_index].clear();
+        dormant_by_identity.erase(it);
+        dirty = true;
+    }
+
+    /// The index as LoadIndex reads it: the blocks of adopted files and those still waiting for
+    /// theirs, least recently used first.
+    [[nodiscard]] std::vector<u8> SaveIndex() {
+        std::scoped_lock lock{mutex};
+        return SaveIndexLocked();
+    }
+
+    /// Restores an index SaveIndex wrote, before any other use. False (and nothing restored)
+    /// when it is damaged or made with another block size.
+    bool LoadIndex(std::span<const u8> bytes) {
+        Reader reader{bytes};
+        if (bytes.size() < 8 || hasher(bytes.data(), bytes.size() - 8) !=
+                                    Reader{bytes.subspan(bytes.size() - 8)}.U64()) {
+            return false;
+        }
+        if (reader.U32() != INDEX_MAGIC || reader.U32() != INDEX_VERSION ||
+            reader.U64() != BLOCK) {
+            return false;
+        }
+        const u32 file_count = reader.U32();
+        std::vector<std::string> names;
+        for (u32 i = 0; i < file_count && reader.ok; ++i) {
+            names.push_back(reader.String());
+        }
+        const u32 entry_count = reader.U32();
+        struct Entry {
+            u32 slot;
+            u32 file;
+            u64 block;
+            u64 hash;
+            u32 size;
+        };
+        std::vector<Entry> entries;
+        for (u32 i = 0; i < entry_count && reader.ok; ++i) {
+            Entry entry{};
+            entry.slot = reader.U32();
+            entry.file = reader.U32();
+            entry.block = reader.U64();
+            entry.hash = reader.U64();
+            entry.size = reader.U32();
+            entries.push_back(entry);
+        }
+        if (!reader.ok || reader.at + 8 != bytes.size()) {
+            return false;
+        }
+        std::scoped_lock lock{mutex};
+        std::vector<bool> taken(slot_count);
+        dormant_files = names;
+        dormant_slots.assign(names.size(), {});
+        for (const Entry& entry : entries) {
+            if (entry.slot >= slot_count || taken[entry.slot] || entry.file >= names.size() ||
+                entry.size == 0 || entry.size > BLOCK) {
+                continue;
+            }
+            taken[entry.slot] = true;
+            Slot& s = slots[entry.slot];
+            s.key = entry.block;
+            s.hash = entry.hash;
+            s.size = entry.size;
+            s.used = false;
+            s.dormant = entry.file;
+            PushFront(entry.slot); // oldest first: the newest ends at the head
+            dormant_slots[entry.file].push_back(entry.slot);
+        }
+        for (u32 i = 0; i < names.size(); ++i) {
+            if (!dormant_slots[i].empty()) {
+                dormant_by_identity[names[i]] = i;
+            }
+        }
+        free_slots.clear();
+        for (u32 i = slot_count; i-- > 0;) {
+            if (!taken[i]) {
+                free_slots.push_back(i);
+            }
+        }
+        stats.waiting = static_cast<u64>(std::count(taken.begin(), taken.end(), true));
+        return true;
     }
 
     RomDiskCache(const RomDiskCache&) = delete;
@@ -253,8 +390,111 @@ private:
         u32 pins{};
         u32 prev{NONE};
         u32 next{NONE};
+        /// Restored and waiting for its file (dormant_files): key holds the block alone.
+        u32 dormant{NONE};
         bool used{};
     };
+    static constexpr u32 INDEX_MAGIC = 0x4352584a; // "JXRC"
+    static constexpr u32 INDEX_VERSION = 1;
+    struct Reader {
+        std::span<const u8> bytes;
+        size_t at{};
+        bool ok{true};
+        bool Take(void* out, size_t size) {
+            if (!ok || at + size > bytes.size()) {
+                ok = false;
+                std::memset(out, 0, size);
+                return false;
+            }
+            std::memcpy(out, bytes.data() + at, size);
+            at += size;
+            return true;
+        }
+        u32 U32() {
+            u32 value{};
+            Take(&value, sizeof(value));
+            return value;
+        }
+        u64 U64() {
+            u64 value{};
+            Take(&value, sizeof(value));
+            return value;
+        }
+        std::string String() {
+            const u32 size = U32();
+            if (!ok || size > 4096 || at + size > bytes.size()) {
+                ok = false;
+                return {};
+            }
+            std::string value(reinterpret_cast<const char*>(bytes.data() + at), size);
+            at += size;
+            return value;
+        }
+    };
+    static void Put(std::vector<u8>& out, const void* data, size_t size) {
+        const u8* const begin = static_cast<const u8*>(data);
+        out.insert(out.end(), begin, begin + size);
+    }
+    static void PutU32(std::vector<u8>& out, u32 value) {
+        Put(out, &value, sizeof(value));
+    }
+    static void PutU64(std::vector<u8>& out, u64 value) {
+        Put(out, &value, sizeof(value));
+    }
+
+    std::vector<u8> SaveIndexLocked() {
+        std::vector<std::string> names;
+        std::unordered_map<std::string, u32> name_index;
+        const auto file_of = [&](const std::string& name) {
+            const auto [it, inserted] = name_index.try_emplace(name, static_cast<u32>(names.size()));
+            if (inserted) {
+                names.push_back(name);
+            }
+            return it->second;
+        };
+        struct Entry {
+            u32 slot;
+            u32 file;
+            u64 block;
+            u64 hash;
+            u32 size;
+        };
+        std::vector<Entry> entries;
+        for (u32 slot = lru_tail; slot != NONE; slot = slots[slot].prev) {
+            const Slot& s = slots[slot];
+            if (s.used) {
+                const auto it = identities.find(static_cast<u32>(s.key >> 40));
+                if (it == identities.end()) {
+                    continue;
+                }
+                entries.push_back({slot, file_of(it->second), s.key & ((u64{1} << 40) - 1),
+                                   s.hash, s.size});
+            } else if (s.dormant != NONE) {
+                entries.push_back({slot, file_of(dormant_files[s.dormant]), s.key, s.hash,
+                                   s.size});
+            }
+        }
+        std::vector<u8> out;
+        out.reserve(64 + entries.size() * 28);
+        PutU32(out, INDEX_MAGIC);
+        PutU32(out, INDEX_VERSION);
+        PutU64(out, BLOCK);
+        PutU32(out, static_cast<u32>(names.size()));
+        for (const std::string& name : names) {
+            PutU32(out, static_cast<u32>(name.size()));
+            Put(out, name.data(), name.size());
+        }
+        PutU32(out, static_cast<u32>(entries.size()));
+        for (const Entry& entry : entries) {
+            PutU32(out, entry.slot);
+            PutU32(out, entry.file);
+            PutU64(out, entry.block);
+            PutU64(out, entry.hash);
+            PutU32(out, entry.size);
+        }
+        PutU64(out, hasher(out.data(), out.size()));
+        return out;
+    }
     struct Pending {
         u64 key;
         std::vector<u8> bytes;
@@ -329,10 +569,16 @@ private:
             return slot;
         }
         for (u32 slot = lru_tail; slot != NONE; slot = slots[slot].prev) {
-            if (slots[slot].pins == 0) {
-                index.erase(slots[slot].key);
+            Slot& s = slots[slot];
+            if (s.pins == 0) {
+                if (s.dormant != NONE) {
+                    s.dormant = NONE; // a restored block whose file never came
+                } else if (const auto it = index.find(s.key);
+                           it != index.end() && it->second == slot) {
+                    index.erase(it);
+                }
                 Unlink(slot);
-                slots[slot].used = false;
+                s.used = false;
                 ++stats.evicted;
                 return slot;
             }
@@ -342,10 +588,28 @@ private:
 
     void WriteLoop() {
         std::unique_lock lock{mutex};
+        auto last_save = std::chrono::steady_clock::now();
         while (true) {
-            pending_cv.wait(lock, [this] { return stopping || !pending.empty(); });
+            pending_cv.wait_for(lock, std::chrono::seconds{5},
+                                [this] { return stopping || !pending.empty(); });
             if (stopping) {
                 return;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (saver && dirty && now - last_save >= std::chrono::seconds{60}) {
+                // Between writes, so the saved blocks are all written.
+                last_save = now;
+                dirty = false;
+                std::vector<u8> bytes = SaveIndexLocked();
+                auto save = saver;
+                ++stats.saves;
+                lock.unlock();
+                save(std::move(bytes));
+                lock.lock();
+                continue;
+            }
+            if (pending.empty()) {
+                continue;
             }
             Pending item = std::move(pending.front());
             pending.pop_front();
@@ -377,6 +641,7 @@ private:
                 s.used = true;
                 index[item.key] = slot;
                 PushFront(slot);
+                dirty = true;
                 ++stats.blocks_written;
                 stats.bytes_written += item.bytes.size();
             } else {
@@ -418,7 +683,13 @@ private:
     bool writing{};
     bool stopping{};
     bool disabled{};
+    bool dirty{};
     Stats stats;
+    std::function<void(std::vector<u8>)> saver;
+    std::unordered_map<u32, std::string> identities; ///< file ids of this run, adopted
+    std::vector<std::string> dormant_files;           ///< from LoadIndex
+    std::vector<std::vector<u32>> dormant_slots;      ///< by dormant_files index
+    std::unordered_map<std::string, u32> dormant_by_identity;
     std::thread writer;
 };
 

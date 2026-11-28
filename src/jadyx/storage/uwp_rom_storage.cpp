@@ -101,6 +101,12 @@ std::atomic<bool> rom_learn_enabled{true};
 /// Megabytes of the console's own storage for blocks of games on external storage already read
 /// (RomDiskCache; boot.cfg rom_cache_mib=, 0 turns it off).
 std::atomic<u32> rom_disk_cache_mib{1024};
+/// SetRomDiskCacheMiB ran: the library reads the game files' headers before boot.cfg is applied,
+/// and a cache made then had the default size for the whole run (0.4.4.29 asked for 3 GiB and
+/// got 1 GiB). Files opened earlier read without it.
+std::atomic<bool> rom_disk_cache_configured{false};
+/// rom_cache_keep=1: the cache and its index stay from run to run (RomDiskCache::LoadIndex).
+std::atomic<bool> rom_disk_cache_keep{false};
 
 /// The cache file: one handle to write and one to read, so a background write never waits
 /// behind a read of the game or the other way round.
@@ -150,6 +156,9 @@ RomDiskCache* DiskCache() {
     if (tried) {
         return cache.get();
     }
+    if (!rom_disk_cache_configured.load(std::memory_order_acquire)) {
+        return nullptr;
+    }
     tried = true;
     const u64 wanted = u64{rom_disk_cache_mib.load(std::memory_order_relaxed)} << 20;
     if (wanted == 0) {
@@ -178,9 +187,16 @@ RomDiskCache* DiskCache() {
             return nullptr;
         }
         const std::wstring path = folder + L"\\blocks.bin";
+        const std::wstring index_path = folder + L"\\index.bin";
+        const bool keep = rom_disk_cache_keep.load(std::memory_order_relaxed);
+        if (!keep) {
+            DeleteFileFromAppW(index_path.c_str());
+        }
+        // Kept from run to run with rom_cache_keep: its blocks are only used where the saved
+        // index (index.bin) still names them and they read back as written.
         const HANDLE writer = CreateFile2FromAppW(path.c_str(), GENERIC_WRITE,
                                                   FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                                  CREATE_ALWAYS, nullptr);
+                                                  keep ? OPEN_ALWAYS : CREATE_ALWAYS, nullptr);
         if (writer == INVALID_HANDLE_VALUE) {
             LOG_WARNING(Frontend, "ROM disk cache: off, cannot create its file ({})",
                         GetLastError());
@@ -212,6 +228,52 @@ RomDiskCache* DiskCache() {
         LOG_INFO(Frontend,
                  "ROM disk cache: {} MiB in LocalState\\rom-cache ({} MiB free), {} KiB blocks",
                  capacity >> 20, available.QuadPart >> 20, RomDiskCache::BLOCK >> 10);
+        if (keep) {
+            std::vector<u8> saved;
+            const HANDLE index_file = CreateFile2FromAppW(index_path.c_str(), GENERIC_READ,
+                                                          FILE_SHARE_READ, OPEN_EXISTING, nullptr);
+            if (index_file != INVALID_HANDLE_VALUE) {
+                LARGE_INTEGER bytes{};
+                if (GetFileSizeEx(index_file, &bytes) && bytes.QuadPart > 0 &&
+                    bytes.QuadPart < (64LL << 20)) {
+                    saved.resize(static_cast<size_t>(bytes.QuadPart));
+                    DWORD got{};
+                    if (!ReadFile(index_file, saved.data(), static_cast<DWORD>(saved.size()),
+                                  &got, nullptr) ||
+                        got != saved.size()) {
+                        saved.clear();
+                    }
+                }
+                CloseHandle(index_file);
+            }
+            const bool restored = !saved.empty() && cache->LoadIndex(saved);
+            LOG_INFO(Frontend, "ROM disk cache: {}", restored
+                         ? fmt::format("{} blocks restored from the last run, waiting for "
+                                       "their files", cache->GetStats().waiting)
+                         : std::string{saved.empty() ? "no saved index" : "saved index unusable"});
+            cache->SetSaver([folder](std::vector<u8> bytes) {
+                // Written beside it, then put in its place: a cut write leaves the old one or
+                // none, never half of one.
+                const std::wstring temporary = folder + L"\\index.tmp";
+                const std::wstring target = folder + L"\\index.bin";
+                const HANDLE out = CreateFile2FromAppW(temporary.c_str(), GENERIC_WRITE, 0,
+                                                       CREATE_ALWAYS, nullptr);
+                if (out == INVALID_HANDLE_VALUE) {
+                    return;
+                }
+                DWORD written{};
+                const bool ok = WriteFile(out, bytes.data(), static_cast<DWORD>(bytes.size()),
+                                          &written, nullptr) &&
+                                written == bytes.size();
+                CloseHandle(out);
+                if (!ok) {
+                    DeleteFileFromAppW(temporary.c_str());
+                    return;
+                }
+                DeleteFileFromAppW(target.c_str());
+                MoveFileFromAppW(temporary.c_str(), target.c_str());
+            });
+        }
     } catch (const winrt::hresult_error& e) {
         LOG_WARNING(Frontend, "ROM disk cache: off ({})", winrt::to_string(e.message()));
     }
@@ -233,12 +295,13 @@ void MaybeLogDiskCache(RomDiskCache& cache) {
     LOG_INFO(Frontend,
              "ROM disk cache: {} reads from it ({:.1f} MiB, {:.2f} ms each), {} to the drive; "
              "{} blocks written ({:.1f} MiB), {} not taken (queue full), {} evicted; "
-             "{} read back wrong, {} read failures, {} write failures; {} of {} MiB used",
+             "{} read back wrong, {} read failures, {} write failures; {} of {} MiB used; "
+             "{} blocks from the last run taken back (of {}), index saved {} times",
              s.hits, static_cast<double>(s.hit_bytes) / (1024.0 * 1024.0),
              s.hits ? static_cast<double>(s.hit_us) / 1000.0 / static_cast<double>(s.hits) : 0.0,
              s.misses, s.blocks_written, static_cast<double>(s.bytes_written) / (1024.0 * 1024.0),
              s.dropped, s.evicted, s.mismatches, s.read_failures, s.write_failures,
-             s.used_bytes >> 20, s.capacity_bytes >> 20);
+             s.used_bytes >> 20, s.capacity_bytes >> 20, s.restored, s.waiting, s.saves);
 }
 
 std::vector<u8> ReadWholeFile(const std::wstring& file_path, u64 max_bytes) {
@@ -1004,6 +1067,17 @@ public:
                 } else {
                     size = static_cast<size_t>(bytes.QuadPart);
                     disk_cached = size >= (64ULL << 20) && DiskCache() != nullptr;
+                    if (disk_cached) {
+                        // Its blocks from earlier runs, when it is the same file: path, size
+                        // and modification time.
+                        FILETIME written{};
+                        GetFileTime(handle, nullptr, nullptr, &written);
+                        const u64 stamp = (u64{written.dwHighDateTime} << 32) |
+                                          written.dwLowDateTime;
+                        DiskCache()->Adopt(cache_id, fmt::format("{}|{}|{}",
+                                                                 winrt::to_string(wide_path),
+                                                                 size, stamp));
+                    }
                     // Large game files only: small ones are read once.
                     learning = rom_learn_enabled.load(std::memory_order_relaxed) &&
                                size >= (64ULL << 20) &&
@@ -1380,10 +1454,15 @@ void SetRomLearn(bool enabled) {
     rom_learn_enabled.store(enabled, std::memory_order_relaxed);
 }
 
+void SetRomDiskCacheKeep(bool keep) {
+    rom_disk_cache_keep.store(keep, std::memory_order_relaxed);
+}
+
 void SetRomDiskCacheMiB(std::uint32_t mib) {
     // Up to 8 GiB: a 1 GiB cache was refilled by the boot of Metroid Prime Remastered alone, and
     // 645 MiB of its reads went to the drive again in one session (0.4.4.28).
     rom_disk_cache_mib.store(std::min<u32>(mib, 8192), std::memory_order_relaxed);
+    rom_disk_cache_configured.store(true, std::memory_order_release);
 }
 
 bool ConsumeStorageReadFailure() { return storage_read_failure.exchange(false); }

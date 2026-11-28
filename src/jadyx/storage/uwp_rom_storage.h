@@ -40,6 +40,8 @@ void SetRomLearn(bool enabled);
 /// read (boot.cfg "rom_cache_mib=", 0-2048; 1024 by default, 0 turns it off). Kept in
 /// LocalState/rom-cache, started again each run, and off when the storage lacks the room.
 void SetRomDiskCacheMiB(std::uint32_t mib);
+/// rom_cache_keep=1: the disk cache stays from run to run. Before SetRomDiskCacheMiB.
+void SetRomDiskCacheKeep(bool keep);
 // Bounded preflight, run on an MTA worker before starting the guest. Reports
 // access/removal errors in the library instead of closing the application.
 std::string CheckExternalGame(std::string_view path);

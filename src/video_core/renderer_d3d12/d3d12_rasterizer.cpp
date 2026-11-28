@@ -1481,12 +1481,29 @@ void RasterizerD3D12::DrainCpuWrites() {
 }
 
 bool RasterizerD3D12::OnCPUWrite(PAddr address, u64 size) {
+    // A guest core here waits out whatever the GPU thread does under the lock (a draw's texture
+    // inserts at a room load): timed when it is taken, for the hitch log.
+    const auto lock_timed = [](auto& mutex) {
+        if (mutex.try_lock()) {
+            return;
+        }
+        const auto start = std::chrono::steady_clock::now();
+        mutex.lock();
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now() - start)
+                            .count();
+        VideoCore::Perf::Add(VideoCore::Perf::Counter::GuestCacheLockWaits, 1);
+        VideoCore::Perf::Add(VideoCore::Perf::Counter::GuestCacheLockWaitUs,
+                             static_cast<u64>(us));
+    };
     {
-        std::scoped_lock lock{buffer_cache.mutex};
+        lock_timed(buffer_cache.mutex);
+        std::unique_lock lock{buffer_cache.mutex, std::adopt_lock};
         if (buffer_cache.OnCPUWrite(address, size)) return true;
     }
     {
-        std::scoped_lock lock{texture_cache.mutex};
+        lock_timed(texture_cache.mutex);
+        std::unique_lock lock{texture_cache.mutex, std::adopt_lock};
         texture_cache.WriteMemory(address, size);
     }
     pipeline_cache.InvalidateRegion(address, size);

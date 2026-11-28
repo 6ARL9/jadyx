@@ -242,6 +242,8 @@ struct BootConfig {
     /// MiB of the console's storage for blocks of games on external storage already read
     /// ("rom_cache_mib=0-8192"; 0 turns it off).
     u32 rom_cache_mib{1024};
+    /// "rom_cache_keep=1": that cache and its index stay from run to run (SetRomDiskCacheKeep).
+    bool rom_cache_keep{};
     /// Storage reads held to 40 MB/s ("read_pacing=0|1").
     bool read_pacing{true};
     /// The cache also reads ahead of in-order reads ("rom_readahead=0|1"; off by default).

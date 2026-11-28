@@ -697,7 +697,8 @@ void RendererD3D12::ReportPerf(double interval_ms) {
                  "Hitch game: over {:.1f} ms, {} | swap waits {:.1f} ms ({} reads, {:.2f} MiB), "
                  "threads paused {} times ({:.1f} ms), guest memory first touched {} times "
                  "({:.1f} MiB) | "
-                 "waited for the GPU {:.1f} ms ({}), for a free framebuffer {:.1f} ms ({}) | "
+                 "waited for the GPU {:.1f} ms ({}), for a free framebuffer {:.1f} ms ({}), for "
+                 "the cache locks {:.1f} ms ({}, {} writes queued instead) | "
                  "longest system call {:#x} {:.1f} ms (all calls {:.1f} ms), longest service "
                  "request {:#x} {:.1f} ms ({} requests, {:.1f} ms)",
                  wall_ms, cores, swap_ms, host_delta.swap_ins,
@@ -707,7 +708,10 @@ void RendererD3D12::ReportPerf(double interval_ms) {
                  host_delta.guest_commits,
                  static_cast<double>(host_delta.guest_commit_bytes) / (1024.0 * 1024.0),
                  gpu_wait_ms, get(Counter::GuestGpuWaits), dequeue_wait_ms,
-                 get(Counter::GuestDequeueWaits), longest_call & 0xff, longest_call_ms,
+                 get(Counter::GuestDequeueWaits),
+                 static_cast<double>(get(Counter::GuestCacheLockWaitUs)) / 1000.0,
+                 get(Counter::GuestCacheLockWaits), get(Counter::CpuWritesDeferred),
+                 longest_call & 0xff, longest_call_ms,
                  static_cast<double>(host_delta.guest_call_us) / 1000.0,
                  longest_request & 0xff, longest_request_ms, host_delta.guest_requests,
                  static_cast<double>(host_delta.guest_request_us) / 1000.0);
@@ -817,7 +821,8 @@ void RendererD3D12::ReportPerfWindow(u32 frames, double total_ms) {
                  "{:.1f} ms, disk {:.1f} ms ({} disk reads) | guest service requests {} ({:.1f} ms) "
                  "| host trim gave back {:.1f} MiB ({:.1f} ms busy) | guest swap: {} reads back "
                  "({:.1f} MiB), threads paused {} times ({:.1f} ms), faults waited {:.1f} ms | "
-                 "guest memory first touched {} times ({:.1f} MiB)",
+                 "guest memory first touched {} times ({:.1f} MiB) | guest cores waited for the "
+                 "cache locks {:.1f} ms ({} times), {} writes queued instead",
                  d.fs_requests, to_ms(d.fs_queue_us), to_ms(d.fs_handle_us), d.fs_reads,
                  static_cast<double>(d.fs_read_bytes) / (1024.0 * 1024.0), to_ms(d.fs_pace_us),
                  to_ms(d.fs_decrypt_us), to_ms(d.file_read_us), d.file_reads, d.guest_requests,
@@ -825,7 +830,11 @@ void RendererD3D12::ReportPerfWindow(u32 frames, double total_ms) {
                  to_ms(d.trim_busy_us), d.swap_ins,
                  static_cast<double>(d.swap_read_bytes) / (1024.0 * 1024.0), d.swap_fill_pauses,
                  to_ms(d.swap_fill_pause_us), to_ms(d.swap_stall_us), d.guest_commits,
-                 static_cast<double>(d.guest_commit_bytes) / (1024.0 * 1024.0));
+                 static_cast<double>(d.guest_commit_bytes) / (1024.0 * 1024.0),
+                 static_cast<double>(VideoCore::Perf::Get(delta, Counter::GuestCacheLockWaitUs)) /
+                     1000.0,
+                 VideoCore::Perf::Get(delta, Counter::GuestCacheLockWaits),
+                 VideoCore::Perf::Get(delta, Counter::CpuWritesDeferred));
         // Where the process's page faults came from (the parts only with gpu_profile=1). Each
         // part counts every thread's faults while that work ran, so the parts can overlap.
         const auto get = [&delta](Counter counter) { return VideoCore::Perf::Get(delta, counter); };
