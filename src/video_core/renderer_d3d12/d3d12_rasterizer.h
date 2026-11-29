@@ -98,6 +98,7 @@ public:
     void InnerInvalidation(std::span<const std::pair<DAddr, std::size_t>> sequences) override;
     void OnCacheInvalidation(PAddr, u64) override;
     bool OnCPUWrite(PAddr, u64) override;
+    std::optional<bool> TryOnCPUWrite(PAddr, u64) override;
     /// GPU thread, before a cache is used: applies the guest writes cpu_write_defer queued.
     void DrainCpuWrites();
     void InvalidateGPUCache() override;

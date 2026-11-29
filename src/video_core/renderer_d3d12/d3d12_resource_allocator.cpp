@@ -10,6 +10,7 @@
 #include "video_core/renderer_d3d12/d3d12_heap_growth_policy.h"
 #include "video_core/renderer_d3d12/d3d12_heap_packing.h"
 #include "video_core/renderer_d3d12/d3d12_resource_utils.h"
+#include "video_core/perf_counters.h"
 #include "video_core/renderer_d3d12/d3d12_scheduler.h"
 
 #include <algorithm>
@@ -583,7 +584,14 @@ TextureResourceAllocator::Resource TextureResourceAllocator::CreateImpl(
             };
             State::Block block{.heap_class = heap_class, .size = wanted,
                                .alignment = heap_alignment};
-            const HRESULT heap_hr = CreatePoolHeap(device.Get(), heap_desc, block.heap);
+            HRESULT heap_hr;
+            {
+                VideoCore::Perf::ScopedTimer heap_timer{VideoCore::Perf::Counter::TextureHeapMakeUs,
+                                                        VideoCore::Perf::Counter::TextureHeapsMade};
+                const VideoCore::Perf::ScopedFaults heap_faults{
+                    VideoCore::Perf::Counter::TextureHeapMakeFaults};
+                heap_hr = CreatePoolHeap(device.Get(), heap_desc, block.heap);
+            }
             if (SUCCEEDED(heap_hr)) {
                 block.free_ranges.emplace(0, wanted);
                 block.charge = Common::MemoryCharge(Common::MemoryAccount::TextureHeaps, wanted);
@@ -630,9 +638,15 @@ TextureResourceAllocator::Resource TextureResourceAllocator::CreateImpl(
 
     Resource result;
     if (selected != SIZE_MAX) {
-        const HRESULT placed_hr = device.Get()->CreatePlacedResource(
-            selected_heap, selected_offset, &desc, initial_state, clear_value,
-            IID_PPV_ARGS(&result.resource));
+        HRESULT placed_hr;
+        {
+            VideoCore::Perf::ScopedTimer placed_timer{VideoCore::Perf::Counter::TexturePlacedUs};
+            const VideoCore::Perf::ScopedFaults placed_faults{
+                VideoCore::Perf::Counter::TexturePlacedFaults};
+            placed_hr = device.Get()->CreatePlacedResource(selected_heap, selected_offset, &desc,
+                                                           initial_state, clear_value,
+                                                           IID_PPV_ARGS(&result.resource));
+        }
         if (SUCCEEDED(placed_hr)) {
             result.allocation = std::make_shared<Allocation>();
             result.allocation->state = state;
@@ -673,6 +687,8 @@ TextureResourceAllocator::Resource TextureResourceAllocator::CreateImpl(
     desc.Alignment = 0;
     const D3D12_HEAP_PROPERTIES heap{.Type = D3D12_HEAP_TYPE_DEFAULT};
     const auto create_committed = [&] {
+        VideoCore::Perf::ScopedTimer committed_timer{VideoCore::Perf::Counter::TextureCommittedUs,
+                                                     VideoCore::Perf::Counter::TexturesCommitted};
         return device.Get()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
                                                       initial_state, clear_value,
                                                       IID_PPV_ARGS(&result.resource));

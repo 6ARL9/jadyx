@@ -201,6 +201,7 @@ enum class Counter : size_t {
     CpuWritesDeferred,        ///< cpu_write_defer=1: queued instead of taking the cache locks
     GuestCacheLockWaits,      ///< OnCPUWrite found a cache lock taken (the GPU thread's draw)
     GuestCacheLockWaitUs,     ///< and waited this long for it
+    CpuWritesTaken,           ///< cpu_write_try_first: applied at once, the cache locks free
     GuestReadLockWaits,       ///< a guest read (GetFlushArea, MustFlushRegion) found one taken
     GuestReadLockWaitUs,      ///< and waited this long for it
     GuestUnmapLockWaits,      ///< an invalidation, unmap or GPU remap off the GPU thread did
@@ -289,6 +290,13 @@ enum class Counter : size_t {
     BufferHeapsGrown,      ///< buffer heaps made on the creating thread (no room, none ahead)
     ImagesCreated,         ///< texture cache images
     ImageCreateUs,
+    TextureHeapsMade,      ///< texture pool heaps made by the creating thread (no spare ready)
+    TextureHeapMakeUs,
+    TextureHeapMakeFaults, ///< process page faults while it made them
+    TexturePlacedUs,       ///< CreatePlacedResource of texture pool allocations
+    TexturePlacedFaults,
+    TexturesCommitted,     ///< textures that took a committed resource instead
+    TextureCommittedUs,
     CpuWritableUploads,     ///< texture uploads into images in the CPU-writable heaps
     CpuWritableUploadBytes,
     GpuSections,            ///< streamed volume copies timed on the GPU (Scheduler::BeginSection)

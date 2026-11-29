@@ -1554,6 +1554,27 @@ bool RasterizerD3D12::OnCPUWrite(PAddr address, u64 size) {
     return false;
 }
 
+std::optional<bool> RasterizerD3D12::TryOnCPUWrite(PAddr address, u64 size) {
+    // Both locks or neither, without waiting: try_lock never blocks, so the order cannot
+    // deadlock, and a write is never half applied before it is queued.
+    std::unique_lock buffer_lock{buffer_cache.mutex, std::try_to_lock};
+    if (!buffer_lock.owns_lock()) {
+        return std::nullopt;
+    }
+    std::unique_lock texture_lock{texture_cache.mutex, std::try_to_lock};
+    if (!texture_lock.owns_lock()) {
+        return std::nullopt;
+    }
+    if (buffer_cache.OnCPUWrite(address, size)) {
+        return true;
+    }
+    buffer_lock.unlock();
+    texture_cache.WriteMemory(address, size);
+    texture_lock.unlock();
+    pipeline_cache.InvalidateRegion(address, size);
+    return false;
+}
+
 void RasterizerD3D12::OnCacheInvalidation(PAddr address, u64 size) {
     if (!address || !size) return;
     using VideoCore::Perf::Counter;

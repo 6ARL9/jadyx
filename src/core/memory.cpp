@@ -869,6 +869,17 @@ struct Memory::Impl {
                 const bool queued = defer == Mode::On && address != 0 && size != 0 &&
                                     (deferrable || VideoCommon::CpuWriteQueue::AllWrites());
                 if (queued) {
+                    if (VideoCommon::CpuWriteQueue::TryFirst()) {
+                        if (const auto taken = system.GPU().TryOnCPUWrite(address, size)) {
+                            VideoCore::Perf::Add(VideoCore::Perf::Counter::CpuWritesTaken, 1);
+                            if (!*taken) {
+                                return;
+                            }
+                            current_area.last_address = subaddress;
+                            gpu_dirty_managers[core].Collect(address, size);
+                            return;
+                        }
+                    }
                     if (VideoCommon::CpuWriteQueue::Push(core, address, size)) {
                         VideoCore::Perf::Add(VideoCore::Perf::Counter::CpuWritesDeferred, 1);
                         return;

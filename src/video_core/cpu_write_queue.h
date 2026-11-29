@@ -95,6 +95,22 @@ inline void SetMergeWrites(bool value) noexcept {
     return merge_writes.load(std::memory_order_relaxed);
 }
 
+/// "cpu_write_try_first=1": a write takes OnCPUWrite at once when the cache locks are free and
+/// is queued only when the GPU thread holds them. OnCPUWrite stops the caches tracking the page,
+/// so the game's next stores to it are plain stores again; a queued write leaves it tracked until
+/// the GPU thread drains it, and every store to it meanwhile goes through the emulator. With a
+/// queue that never filled (0.4.4.31) Metroid Prime Remastered sent four times as many stores
+/// through the emulator as with the 4096 of 0.4.4.30, whose overflow took OnCPUWrite.
+inline std::atomic<bool> try_first{false};
+
+inline void SetTryFirst(bool value) noexcept {
+    try_first.store(value, std::memory_order_relaxed);
+}
+
+[[nodiscard]] inline bool TryFirst() noexcept {
+    return try_first.load(std::memory_order_relaxed);
+}
+
 /// Settings > Graphics and the game's own Graphics (on by default): with the queue on, writes into granules a cache may hold
 /// GPU data for (GpuWrittenPages set, never cleared) are queued too. The drain runs the whole
 /// OnCPUWrite on them, and those it defers are invalidated at the next InvalidateGPUCache, as

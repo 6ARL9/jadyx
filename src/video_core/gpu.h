@@ -269,6 +269,9 @@ public:
     /// sensible, false otherwise, addr and size must be a valid combination
     bool OnCPUWrite(DAddr addr, u64 size);
 
+    /// OnCPUWrite if the cache locks are free at once, else nullopt (nothing done).
+    std::optional<bool> TryOnCPUWrite(DAddr addr, u64 size);
+
     /// Notify rasterizer that any caches of the specified region should be flushed and invalidated
     void FlushAndInvalidateRegion(DAddr addr, u64 size);
 

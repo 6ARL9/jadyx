@@ -338,7 +338,8 @@ std::string DescribeFrameChain(const VideoCore::Perf::Snapshot& d) {
         "copy {:.1f} ms, {} over 1 ms; {} queued frames reused ({} would be) | vsync waits for "
         "the GPU thread cut at 2 ms {} times, {} full waits | game changed its swap interval {} "
         "times ({} frames of 3 paced at 2) | CPU writes queued without the cache locks {} ({} would be, {} mismatches, {} "
-        "with the queue full), {} applied, {} GPU-modified meanwhile | JIT load table: {} pages "
+        "with the queue full), {} applied, {} GPU-modified meanwhile, {} taken at once with the "
+        "locks free | JIT load table: {} pages "
         "left after GPU writes, {} slow loads would be inline ({} mismatches), {} flushes of "
         "unmarked memory | display: {} presents, {} over 25 ms apart ({:.1f} ms past a vblank); "
         "DXGI showed {} images in {} vblanks",
@@ -356,7 +357,7 @@ std::string DescribeFrameChain(const VideoCore::Perf::Snapshot& d) {
         get(Counter::CpuWritesDeferred), get(Counter::CpuWritesWouldDefer),
         get(Counter::CpuWriteDeferMismatches), get(Counter::CpuWriteQueueFull),
         get(Counter::CpuWritesDrained), get(Counter::CpuWritesLateGpu),
-        get(Counter::JitReadPagesCleared), get(Counter::JitReadsWouldInline),
+        get(Counter::CpuWritesTaken), get(Counter::JitReadPagesCleared), get(Counter::JitReadsWouldInline),
         get(Counter::JitReadMismatches), get(Counter::GpuFlushUnmarked),
         get(Counter::DisplayPresents), get(Counter::DisplayLatePresents),
         Ms(d, Counter::DisplayLateUs), get(Counter::DisplayShown), get(Counter::DisplayVblanks)) +
@@ -425,9 +426,9 @@ RendererD3D12::HitchProbe::HostTotals RendererD3D12::ReadHostTotals() const {
     const Common::Permafrost::Stats swap = Common::Permafrost::GetStats();
     std::array<u64, 4> core_idle_us{};
     std::array<u64, 4> core_cycles{};
+    const u64 idle_now_us = Common::HostStalls::NowUs();
     for (size_t core = 0; core < core_idle_us.size(); ++core) {
-        core_idle_us[core] =
-            Common::HostStalls::core_idle_us[core].load(std::memory_order_relaxed);
+        core_idle_us[core] = Common::HostStalls::IdleUs(core, idle_now_us);
         core_cycles[core] = Common::ThreadCycles(
             Common::HostStalls::core_threads[core].load(std::memory_order_relaxed));
     }
@@ -474,7 +475,9 @@ RendererD3D12::HitchProbe::HostTotals RendererD3D12::HostDelta(const HitchProbe:
     std::array<u64, 4> core_idle_us{};
     std::array<u64, 4> core_cycles{};
     for (size_t core = 0; core < core_idle_us.size(); ++core) {
-        core_idle_us[core] = now.core_idle_us[core] - before.core_idle_us[core];
+        core_idle_us[core] = now.core_idle_us[core] > before.core_idle_us[core]
+                                 ? now.core_idle_us[core] - before.core_idle_us[core]
+                                 : 0;
         // A new game's core threads start from zero.
         core_cycles[core] = now.core_cycles[core] >= before.core_cycles[core]
                                 ? now.core_cycles[core] - before.core_cycles[core]
@@ -656,7 +659,8 @@ void RendererD3D12::ReportPerf(double interval_ms) {
              "pipeline stalls {:.1f} ms ({}), guest readbacks {:.1f} ms ({}), new resources "
              "{:.1f} ms ({}, {} faults), CPU texture decode {:.1f} ms | game queued {} frames, GPU busy {:.1f} ms | new: "
              "cached buffers {} ({:.1f} ms, {} placed, {} buffer heaps made), images {} "
-             "({:.1f} ms)",
+             "({:.1f} ms; texture heaps made here {} ({:.1f} ms, {} faults), placed {:.1f} ms "
+             "({} faults), committed {} ({:.1f} ms))",
              interval_ms, normal, HitchCauseName(static_cast<size_t>(cause)),
              at(HitchCause::JitCompile), host_delta.jit_compiles, host_delta.jit_invalidations,
              at(HitchCause::FileReads), host_delta.file_reads,
@@ -674,7 +678,11 @@ void RendererD3D12::ReportPerf(double interval_ms) {
              get(Counter::GuestFramesQueued), Ms(delta, Counter::GpuBusyUs),
              get(Counter::BufferCacheCreates), Ms(delta, Counter::BufferCacheCreateUs),
              get(Counter::BufferCachePlaced), get(Counter::BufferHeapsGrown),
-             get(Counter::ImagesCreated), Ms(delta, Counter::ImageCreateUs));
+             get(Counter::ImagesCreated), Ms(delta, Counter::ImageCreateUs),
+             get(Counter::TextureHeapsMade), Ms(delta, Counter::TextureHeapMakeUs),
+             get(Counter::TextureHeapMakeFaults), Ms(delta, Counter::TexturePlacedUs),
+             get(Counter::TexturePlacedFaults), get(Counter::TexturesCommitted),
+             Ms(delta, Counter::TextureCommittedUs));
     // What the game's side did in the frame. Per core: CPU time its host thread really ran,
     // time with no guest thread to run, and the rest (held in the host: locks, page faults,
     // waits inside the emulator, or the thread not getting a processor).
@@ -698,7 +706,8 @@ void RendererD3D12::ReportPerf(double interval_ms) {
                  "threads paused {} times ({:.1f} ms), guest memory first touched {} times "
                  "({:.1f} MiB) | "
                  "waited for the GPU {:.1f} ms ({}), for a free framebuffer {:.1f} ms ({}), for "
-                 "the cache locks {:.1f} ms ({}, {} writes queued instead; reads {:.1f} ms ({}), "
+                 "the cache locks {:.1f} ms ({}, {} writes queued instead, {} taken at once; reads "
+                 "{:.1f} ms ({}), "
                  "invalidations and unmaps {:.1f} ms ({})) | "
                  "longest system call {:#x} {:.1f} ms (all calls {:.1f} ms), longest service "
                  "request {:#x} {:.1f} ms ({} requests, {:.1f} ms)",
@@ -712,6 +721,7 @@ void RendererD3D12::ReportPerf(double interval_ms) {
                  get(Counter::GuestDequeueWaits),
                  static_cast<double>(get(Counter::GuestCacheLockWaitUs)) / 1000.0,
                  get(Counter::GuestCacheLockWaits), get(Counter::CpuWritesDeferred),
+                 get(Counter::CpuWritesTaken),
                  static_cast<double>(get(Counter::GuestReadLockWaitUs)) / 1000.0,
                  get(Counter::GuestReadLockWaits),
                  static_cast<double>(get(Counter::GuestUnmapLockWaitUs)) / 1000.0,

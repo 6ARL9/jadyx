@@ -317,6 +317,9 @@ struct BootConfig {
     /// "cpu_write_merge=1": a queued write grown by the next one that touches it
     /// (VideoCommon::CpuWriteQueue::SetMergeWrites).
     bool cpu_write_merge{};
+    /// "cpu_write_try_first=1": OnCPUWrite at once when the cache locks are free, the queue only
+    /// when they are taken (VideoCommon::CpuWriteQueue::SetTryFirst).
+    bool cpu_write_try_first{};
     /// "volume_slices=1": a streamed BC volume unswizzled a chunk of slices at a time
     /// (D3D12::SetVolumeSlices).
     bool volume_slices{};

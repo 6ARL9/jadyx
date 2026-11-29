@@ -127,6 +127,12 @@ public:
 
     virtual bool OnCPUWrite(PAddr addr, u64 size) = 0;
 
+    /// OnCPUWrite only if it can take the cache locks at once; nullopt when another thread holds
+    /// them (cpu_write_try_first: the write is queued instead).
+    virtual std::optional<bool> TryOnCPUWrite(PAddr addr, u64 size) {
+        return OnCPUWrite(addr, size);
+    }
+
     /// Sync memory between guest and host.
     virtual void InvalidateGPUCache() = 0;
 

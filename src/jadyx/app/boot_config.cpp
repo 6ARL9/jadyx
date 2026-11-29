@@ -599,6 +599,13 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config) {
                 }
                 continue;
             }
+            if (line == "cpu_write_try_first=0" || line == "cpu_write_try_first=1") {
+                config.cpu_write_try_first = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: guest CPU writes applied at once when the cache "
+                                      "locks are free, queued only when busy "} +
+                          (config.cpu_write_try_first ? "on" : "off"));
+                continue;
+            }
             if (line == "cpu_write_merge=0" || line == "cpu_write_merge=1") {
                 config.cpu_write_merge = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: touching guest CPU writes merged in the queue "} +

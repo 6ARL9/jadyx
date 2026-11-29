@@ -400,16 +400,12 @@ void PhysicalCore::LogBacktrace(KernelCore& kernel) {
 void PhysicalCore::Idle() {
     // Frame chain counters: an emulated core with no guest thread to run.
     VideoCore::Perf::ScopedTimer timer{VideoCore::Perf::Counter::GuestCoreIdleUs};
-    // Always on and per core, for the hitch report.
-    const auto idle_start = std::chrono::steady_clock::now();
+    // Always on and per core, for the hitch report (which adds a wait still in progress).
+    const u64 idle_start_us = Common::HostStalls::NowUs();
+    Common::HostStalls::BeginIdle(m_core_index, idle_start_us);
     SCOPE_EXIT {
-        if (m_core_index < Common::HostStalls::NUM_CORES) {
-            Common::HostStalls::core_idle_us[m_core_index].fetch_add(
-                static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(
-                                     std::chrono::steady_clock::now() - idle_start)
-                                     .count()),
-                std::memory_order_relaxed);
-        }
+        Common::HostStalls::EndIdle(m_core_index,
+                                    Common::HostStalls::NowUs() - idle_start_us);
     };
     switch (m_interrupt.Wait()) {
     case Common::WakeFlag::WaitResult::Spun:
