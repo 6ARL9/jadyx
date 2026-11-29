@@ -599,6 +599,13 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config) {
                 }
                 continue;
             }
+            if (line == "vsync_follow_display=0" || line == "vsync_follow_display=1") {
+                config.vsync_follow_display = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: emulated vsync follows the display's measured "
+                                      "refresh "} +
+                          (config.vsync_follow_display ? "on" : "off"));
+                continue;
+            }
             if (line == "cpu_write_try_first=0" || line == "cpu_write_try_first=1") {
                 config.cpu_write_try_first = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: guest CPU writes applied at once when the cache "

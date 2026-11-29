@@ -10,6 +10,7 @@
 
 #include <dxgi1_3.h>
 
+#include "common/display_clock.h"
 #include "common/logging.h"
 #include "video_core/frame_trace.h"
 #include "video_core/perf_counters.h"
@@ -192,6 +193,7 @@ void Swapchain::NoteDisplay() {
     if (FAILED(hr)) {
         // Disjoint: a gap in the statistics (a mode change, the window hidden); start over.
         have_stats = false;
+        clock_base = false;
         if (hr != DXGI_ERROR_FRAME_STATISTICS_DISJOINT && ++stats_failures == 64) {
             stats_usable = false;
             LOG_INFO(Render, "D3D12: the swapchain gives no frame statistics (0x{:08X}); the "
@@ -213,6 +215,48 @@ void Swapchain::NoteDisplay() {
     }
     last_stats = stats;
     have_stats = true;
+    NoteDisplayClock(stats);
+}
+
+void Swapchain::NoteDisplayClock(const DXGI_FRAME_STATISTICS& stats) {
+    static const u64 frequency = [] {
+        LARGE_INTEGER value{};
+        QueryPerformanceFrequency(&value);
+        return static_cast<u64>(value.QuadPart);
+    }();
+    const auto qpc = static_cast<u64>(stats.SyncQPCTime.QuadPart);
+    if (frequency == 0 || qpc == 0) {
+        return;
+    }
+    // The steady clock's epoch is the performance counter's on Windows.
+    const u64 vblank_ns = qpc / frequency * 1'000'000'000ULL +
+                          qpc % frequency * 1'000'000'000ULL / frequency;
+    const u64 count = stats.SyncRefreshCount;
+    if (!clock_base || count < clock_base_count || vblank_ns < clock_base_ns) {
+        clock_base = true;
+        clock_base_count = count;
+        clock_base_ns = vblank_ns;
+        return;
+    }
+    const u64 vblanks = count - clock_base_count;
+    if (vblanks < 300) {
+        return;
+    }
+    const u64 period = (vblank_ns - clock_base_ns) / vblanks;
+    Common::DisplayClock::Publish(period, vblank_ns);
+    if (!clock_logged) {
+        clock_logged = true;
+        LOG_INFO(Render, "D3D12: the display refreshes at {:.3f} Hz ({} vblanks measured){}",
+                 1e9 / static_cast<double>(period), vblanks,
+                 Common::DisplayClock::follow.load(std::memory_order_relaxed)
+                     ? "; the emulated vsync follows it, 3 ms after each vblank"
+                     : "");
+    }
+    // A minute's baseline: long enough to be exact, short enough to follow a mode change.
+    if (vblanks >= 3600) {
+        clock_base_count = count;
+        clock_base_ns = vblank_ns;
+    }
 }
 
 } // namespace D3D12

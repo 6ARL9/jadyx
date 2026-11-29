@@ -58,6 +58,7 @@ std::vector<MapEntry> g_map; ///< Under g_placed_mutex.
 std::mutex g_named_mutex;
 std::vector<NamedThread> g_named; ///< Under g_named_mutex; handles stay open for the app's life.
 bool g_named_sampled{};          ///< Under g_named_mutex.
+bool g_default_applied{};        ///< Under g_placed_mutex: SetProcessDefaultCpuSets holds a set.
 
 std::uint64_t ThreadCpuNs(HANDLE thread, std::uint64_t* kernel_ns = nullptr) {
     FILETIME creation, exit, kernel, user;
@@ -178,26 +179,16 @@ std::string ListSets(const std::vector<ULONG>& sets) {
     return list;
 }
 
-/// The CPU sets the map gives a thread name: the longest matching name wins.
-std::vector<ULONG> MapSets(const Plan& plan, const char* name) {
-    const MapEntry* best{};
-    const std::string_view thread{name};
-    for (const MapEntry& entry : g_map) {
-        if (thread.starts_with(entry.name) && (!best || entry.name.size() > best->name.size())) {
-            best = &entry;
-        }
-    }
-    if (!best) {
-        return {};
-    }
-    // Places the app does not have are left out; none left leaves the thread floating.
+/// The CPU sets of a map entry's places. Places the app does not have are left out; none left
+/// leaves the thread floating.
+std::vector<ULONG> PlaceSets(const Plan& plan, const std::vector<MapPlace>& places) {
     std::vector<ULONG> sets;
     const auto add = [&sets](ULONG id) {
         if (std::find(sets.begin(), sets.end(), id) == sets.end()) {
             sets.push_back(id);
         }
     };
-    for (const MapPlace& place : best->places) {
+    for (const MapPlace& place : places) {
         if (static_cast<std::size_t>(place.core) >= plan.cores.size()) {
             continue;
         }
@@ -213,6 +204,56 @@ std::vector<ULONG> MapSets(const Plan& plan, const char* name) {
     return sets;
 }
 
+/// The CPU sets the map gives a thread name: the longest matching name wins. The "*" entry is
+/// not a name: it places every thread without a place of its own (DefaultSets).
+std::vector<ULONG> MapSets(const Plan& plan, const char* name) {
+    const MapEntry* best{};
+    const std::string_view thread{name};
+    for (const MapEntry& entry : g_map) {
+        if (entry.name != "*" && thread.starts_with(entry.name) &&
+            (!best || entry.name.size() > best->name.size())) {
+            best = &entry;
+        }
+    }
+    if (!best) {
+        return {};
+    }
+    return PlaceSets(plan, best->places);
+}
+
+/// Where the map's "*" entry puts the threads it names no place for, the system's and the
+/// runtime's included: a core left out of it runs only the threads the map puts there.
+std::vector<ULONG> DefaultSets(const Plan& plan) {
+    for (const MapEntry& entry : g_map) {
+        if (entry.name == "*") {
+            return PlaceSets(plan, entry.places);
+        }
+    }
+    return {};
+}
+
+/// Applies (or clears) the process default CPU sets under the current CpuPin and map.
+void ApplyProcessDefault() {
+    std::vector<ULONG> sets;
+    if (g_pin.load(std::memory_order_relaxed) == CpuPin::Map) {
+        const Plan& plan = GetPlan();
+        if (plan.cores.size() >= 2) {
+            std::scoped_lock lk{g_placed_mutex};
+            sets = DefaultSets(plan);
+        }
+    }
+    std::scoped_lock lk{g_placed_mutex};
+    if (sets.empty() && !g_default_applied) {
+        return;
+    }
+    const bool applied = SetProcessDefaultCpuSets(GetCurrentProcess(),
+                                                  sets.empty() ? nullptr : sets.data(),
+                                                  static_cast<ULONG>(sets.size())) != 0;
+    g_default_applied = applied && !sets.empty();
+    g_placed += std::string(" *") + (applied ? "=" : "!=") +
+                (sets.empty() ? std::string("any") : ListSets(sets));
+}
+
 } // namespace
 
 void SetCpuPin(CpuPin pin) {
@@ -226,6 +267,7 @@ void SetCpuPin(CpuPin pin) {
         SetCpuPinMap(CpuPinDefault);
     }
     g_pin.store(pin, std::memory_order_relaxed);
+    ApplyProcessDefault();
 }
 
 bool SetCpuPinMap(std::string_view map) {
@@ -336,8 +378,11 @@ std::size_t RepinNamedThreads() {
             ++moved;
         }
     }
-    std::scoped_lock lk{g_placed_mutex};
-    g_placed += " | moved:" + (placed.empty() ? std::string(" none") : placed);
+    {
+        std::scoped_lock lk{g_placed_mutex};
+        g_placed += " | moved:" + (placed.empty() ? std::string(" none") : placed);
+    }
+    ApplyProcessDefault();
     return moved;
 }
 

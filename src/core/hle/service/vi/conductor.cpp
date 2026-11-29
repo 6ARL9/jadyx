@@ -6,6 +6,7 @@
 
 #include <algorithm>
 
+#include "common/display_clock.h"
 #include "common/permafrost.h"
 #include "common/adpf.h"
 #include "common/settings.h"
@@ -41,7 +42,7 @@ Conductor::Conductor(Core::System& system, Container& container, DisplayList& di
                 VideoCore::FrameTrace::Mark(VideoCore::FrameTrace::Event::VsyncTick,
                     static_cast<u64>(std::max<s64>(0, ns_late.count()) / 1000));
                 m_signal.Set();
-                return std::chrono::nanoseconds(this->GetNextTicks());
+                return std::chrono::nanoseconds(this->GetNextTicks(ns_late.count()));
             });
 
         system.CoreTiming().ScheduleLoopingEvent(FrameNs, FrameNs, m_event);
@@ -52,7 +53,7 @@ Conductor::Conductor(Core::System& system, Container& container, DisplayList& di
             [this](s64 time,
                    std::chrono::nanoseconds ns_late) -> std::optional<std::chrono::nanoseconds> {
                 this->ProcessVsync();
-                return std::chrono::nanoseconds(this->GetNextTicks());
+                return std::chrono::nanoseconds(this->GetNextTicks(ns_late.count()));
             });
 
         system.CoreTiming().ScheduleLoopingEvent(FrameNs, FrameNs, m_event);
@@ -123,7 +124,7 @@ void Conductor::VsyncThread(std::stop_token token) {
     }
 }
 
-s64 Conductor::GetNextTicks() const {
+s64 Conductor::GetNextTicks(s64 ns_late) const {
     const auto& settings = Settings::values;
     auto speed_scale = 1.f;
     if (settings.use_multi_core.GetValue()) {
@@ -143,6 +144,15 @@ s64 Conductor::GetNextTicks() const {
     if (m_system.GetNVDECActive() && settings.use_video_framerate.GetValue()) {
         // Run at intended presentation rate during video playback.
         speed_scale = 1.f;
+    }
+
+    // At normal speed and one vsync a frame, the display's own refresh, a few ms after each
+    // vblank (vsync_follow_display=1; 0 when off or not measured yet).
+    if (speed_scale == 1.f && m_swap_interval == 1) {
+        const s64 due_ns = Common::DisplayClock::NowNs() - (std::max)(ns_late, s64{0});
+        if (const s64 interval = Common::DisplayClock::NextVsyncInterval(due_ns); interval != 0) {
+            return interval;
+        }
     }
 
     const f32 effective_fps = 60.f / static_cast<f32>(m_swap_interval);

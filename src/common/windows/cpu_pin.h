@@ -46,7 +46,9 @@ inline constexpr std::string_view CpuPinDefault = "GPU=0.0";
 /// (';' also separates them, for command lines that split on commas).
 /// core counts the app's physical cores from 0; logical picks one of its logical processors,
 /// both when left out. Places joined by '+' ("1.1+2.1") let the thread run on any of them. A name
-/// also matches threads whose name starts with it (worker pools).
+/// also matches threads whose name starts with it (worker pools). The name "*" places every
+/// thread the map names no place for, the system's and the runtime's included
+/// (SetProcessDefaultCpuSets): a core left out of it runs only the threads the map puts there.
 /// Returns false, leaving the map unchanged, if the text does not parse.
 bool SetCpuPinMap(std::string_view map);
 

@@ -68,6 +68,7 @@ private:
     /// Counts what reached the display (VideoCore::Perf Display*): late presents always, and the
     /// vblanks and images shown from DXGI's frame statistics where the swapchain gives them.
     void NoteDisplay();
+    void NoteDisplayClock(const DXGI_FRAME_STATISTICS& stats);
 
     ComPtr<IDXGISwapChain3> swapchain;
     std::array<ComPtr<ID3D12Resource>, IMAGE_COUNT> images;
@@ -78,6 +79,12 @@ private:
     bool have_stats{};          ///< last_stats holds a sample to diff against
     bool stats_usable{true};    ///< off once the statistics kept failing
     u32 stats_failures{};
+    /// The display's refresh, measured over the statistics' vblanks for Common::DisplayClock: a
+    /// first sample and how many vblanks and nanoseconds on the latest one is.
+    u64 clock_base_count{};
+    u64 clock_base_ns{};
+    bool clock_base{};
+    bool clock_logged{};
     u32 width;
     u32 height;
 };
