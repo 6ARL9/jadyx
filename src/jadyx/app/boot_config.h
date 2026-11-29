@@ -323,6 +323,9 @@ struct BootConfig {
     /// "vsync_follow_display=1": the emulated vsync at the display's measured refresh, a few ms
     /// after each vblank (Common::DisplayClock).
     bool vsync_follow_display{};
+    /// "image_tasks_shared=1": the thread that waits for the image workers (the ASTC alpha scan,
+    /// split reads, unswizzling) takes the tasks none has begun (Tegra::Texture::ParallelTasks).
+    bool image_tasks_shared{};
     /// "volume_slices=1": a streamed BC volume unswizzled a chunk of slices at a time
     /// (D3D12::SetVolumeSlices).
     bool volume_slices{};

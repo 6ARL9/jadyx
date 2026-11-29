@@ -21,6 +21,7 @@
 #include "common/permafrost.h"
 #include "video_core/gpu.h"
 #include "video_core/textures/decoders.h"
+#include "video_core/textures/workers.h"
 
 namespace Tegra::Texture {
 namespace {
@@ -209,6 +210,10 @@ void Swizzle(std::span<u8> output, std::span<const u8> input, u32 bytes_per_pixe
 /// Bytes a helper thread needs to be worth starting, and the most threads one image gets.
 constexpr size_t MIN_BYTES_PER_SWIZZLE_THREAD = size_t{2} << 20;
 constexpr size_t MAX_SWIZZLE_THREADS = 4;
+/// With shared image tasks (Tegra::Texture::SharedImageTasks): the least a band holds, and the
+/// most bands one image gets (four workers and the calling thread).
+constexpr size_t MIN_BYTES_PER_SHARED_BAND = size_t{512} << 10;
+constexpr size_t MAX_SHARED_BANDS = 5;
 /// boot.cfg "parallel_unswizzle=0" turns the split off.
 std::atomic<bool> parallel_unswizzle{true};
 /// SetSwizzleSingleThreaded: this thread unswizzles alone (a background decoder).
@@ -231,6 +236,20 @@ void UnswizzleTexture(std::span<u8> output, std::span<const u8> input, u32 bytes
     // A large image is split by rows across idle cores: on an area load the GPU thread
     // unswizzled a few large textures alone for 250 to 350 ms while the game waited for it.
     const size_t bytes = static_cast<size_t>(width) * bytes_per_pixel * rows;
+    if (Tegra::Texture::SharedImageTasks() && parallel_unswizzle.load(std::memory_order_relaxed) &&
+        !single_threaded_swizzle && rows > 1 && bytes >= 2 * MIN_BYTES_PER_SHARED_BAND) {
+        // Bands on the image workers and this thread together (ParallelTasks): no thread made per
+        // image, so images of 1 MiB are split too (0.4.4.33: 211 ms of unswizzling in the room
+        // loads the GPU thread held up, the textures mostly about 1 MiB each).
+        const u32 bands = static_cast<u32>((std::min<size_t>)(
+            {bytes / MIN_BYTES_PER_SHARED_BAND, MAX_SHARED_BANDS, static_cast<size_t>(rows)}));
+        const u32 per_band = (rows + bands - 1) / bands;
+        Tegra::Texture::ParallelTasks((rows + per_band - 1) / per_band, [&](size_t band) {
+            const u32 first_row = static_cast<u32>(band) * per_band;
+            run(first_row, (std::min)(per_band, rows - first_row));
+        });
+        return;
+    }
     u32 threads = 1;
     if (parallel_unswizzle.load(std::memory_order_relaxed) && !single_threaded_swizzle &&
         rows > 1) {

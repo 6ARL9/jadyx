@@ -17,6 +17,7 @@
 #include "common/settings.h"
 #include "common/thread.h"
 #include "common/display_clock.h"
+#include "video_core/textures/workers.h"
 #include "common/windows/cpu_pin.h"
 #include "common/windows/timed_wait_profile.h"
 #include "common/windows/timer_resolution.h"
@@ -488,6 +489,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     VideoCommon::CpuWriteQueue::SetMergeWrites(config.cpu_write_merge);
     VideoCommon::CpuWriteQueue::SetTryFirst(config.cpu_write_try_first);
     Common::DisplayClock::follow.store(config.vsync_follow_display, std::memory_order_relaxed);
+    Tegra::Texture::SetSharedImageTasks(config.image_tasks_shared);
     // The JIT load table and the write queue trust the bitmap, so it is kept for them too.
     VideoCommon::GpuWrittenPages::SetEnabled(
         config.dma_flush_filter ||

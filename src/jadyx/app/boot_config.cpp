@@ -599,6 +599,13 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config) {
                 }
                 continue;
             }
+            if (line == "image_tasks_shared=0" || line == "image_tasks_shared=1") {
+                config.image_tasks_shared = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: image work shared by the workers and the thread "
+                                      "waiting for it "} +
+                          (config.image_tasks_shared ? "on" : "off"));
+                continue;
+            }
             if (line == "vsync_follow_display=0" || line == "vsync_follow_display=1") {
                 config.vsync_follow_display = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: emulated vsync follows the display's measured "

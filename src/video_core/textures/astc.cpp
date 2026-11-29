@@ -2159,17 +2159,24 @@ AlphaScan ScanAlpha(std::span<const std::span<const u8>> pieces, u32 block_width
         size_t count;
     };
     std::atomic<bool> alpha{false};
-    Common::ThreadWorker& workers{GetThreadWorkers()};
-    std::vector<Range> ranges;
-    size_t queued = 0;
-    const auto queue = [&] {
-        if (ranges.empty()) {
-            return;
+    if (SharedImageTasks()) {
+        std::vector<std::vector<Range>> tasks(1);
+        size_t task_blocks = 0;
+        for (const std::span<const u8> piece : pieces) {
+            const size_t count = piece.size() / 16;
+            for (size_t first = 0; first < count;) {
+                if (task_blocks >= CHUNK) {
+                    tasks.emplace_back();
+                    task_blocks = 0;
+                }
+                const size_t amount = (std::min)(count - first, CHUNK - task_blocks);
+                tasks.back().push_back({piece.data() + first * 16, amount});
+                task_blocks += amount;
+                first += amount;
+            }
         }
-        workers.QueueWork([task = std::move(ranges), block_width, block_height, &alpha] {
-            // The blocks may be read where guest memory holds them.
-            RegisterMemoryWorker();
-            for (const Range& range : task) {
+        ParallelTasks(tasks.size(), [&](size_t index) {
+            for (const Range& range : tasks[index]) {
                 for (size_t i = 0; i < range.count; ++i) {
                     if (alpha.load(std::memory_order_relaxed)) {
                         return;
@@ -2183,23 +2190,49 @@ AlphaScan ScanAlpha(std::span<const std::span<const u8>> pieces, u32 block_width
                 }
             }
         });
-        ranges = {};
-        queued = 0;
-    };
-    for (const std::span<const u8> piece : pieces) {
-        const size_t count = piece.size() / 16;
-        for (size_t first = 0; first < count;) {
-            const size_t amount = (std::min)(count - first, CHUNK - queued);
-            ranges.push_back({piece.data() + first * 16, amount});
-            queued += amount;
-            first += amount;
-            if (queued >= CHUNK) {
-                queue();
+    } else {
+        Common::ThreadWorker& workers{GetThreadWorkers()};
+        std::vector<Range> ranges;
+        size_t queued = 0;
+        const auto queue = [&] {
+            if (ranges.empty()) {
+                return;
+            }
+            workers.QueueWork([task = std::move(ranges), block_width, block_height, &alpha] {
+                // The blocks may be read where guest memory holds them.
+                RegisterMemoryWorker();
+                for (const Range& range : task) {
+                    for (size_t i = 0; i < range.count; ++i) {
+                        if (alpha.load(std::memory_order_relaxed)) {
+                            return;
+                        }
+                        const std::span<const u8, 16> block{range.begin + i * 16, 16};
+                        if (BlockMayHaveAlpha(block) &&
+                            (ClassifyBlock(block, block_width, block_height) & BLOCK_ALPHA) != 0) {
+                            alpha.store(true, std::memory_order_relaxed);
+                            return;
+                        }
+                    }
+                }
+            });
+            ranges = {};
+            queued = 0;
+        };
+        for (const std::span<const u8> piece : pieces) {
+            const size_t count = piece.size() / 16;
+            for (size_t first = 0; first < count;) {
+                const size_t amount = (std::min)(count - first, CHUNK - queued);
+                ranges.push_back({piece.data() + first * 16, amount});
+                queued += amount;
+                first += amount;
+                if (queued >= CHUNK) {
+                    queue();
+                }
             }
         }
+        queue();
+        workers.WaitForRequests();
     }
-    queue();
-    workers.WaitForRequests();
     if (!alpha.load(std::memory_order_relaxed)) {
         return {};
     }
