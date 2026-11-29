@@ -24,6 +24,7 @@
 #include "dynarmic/backend/x64/exclusive_monitor_friend.h"
 #include "dynarmic/backend/x64/perf_map.h"
 #include "dynarmic/common/spin_lock_x64.h"
+#include "dynarmic/interface/code_memory.h"
 #include "dynarmic/interface/exclusive_monitor.h"
 #include "dynarmic/interface/jit_profile.h"
 
@@ -386,6 +387,8 @@ void A64EmitX64::GenPageTableThunks() {
 
 const void* A64EmitX64::PageTableThunk(bool ordered, bool write, size_t bitsize, int vaddr_idx, int value_idx) const {
     if (ordered) return nullptr;
+    // Inline while the code caches are small (SetInlineAccessBudget): no call per access.
+    if (InlineAccessesNow()) return nullptr;
     const size_t size_log2 = std::countr_zero(bitsize / 8);
     return page_table_thunks[((size_t(write) * 5 + size_log2) * 16 + size_t(vaddr_idx)) * 16 + size_t(value_idx)];
 }

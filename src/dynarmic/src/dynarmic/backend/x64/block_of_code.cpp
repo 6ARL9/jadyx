@@ -111,6 +111,19 @@ size_t CommittedCodeBytes() noexcept {
     return s_committed_code_bytes.load(std::memory_order_relaxed);
 }
 
+namespace {
+std::atomic<size_t> s_inline_access_budget{0};
+} // anonymous namespace
+
+void SetInlineAccessBudget(size_t bytes) noexcept {
+    s_inline_access_budget.store(bytes, std::memory_order_relaxed);
+}
+
+bool InlineAccessesNow() noexcept {
+    const size_t budget = s_inline_access_budget.load(std::memory_order_relaxed);
+    return budget != 0 && s_committed_code_bytes.load(std::memory_order_relaxed) < budget;
+}
+
 void SetCodeCacheCap(size_t bytes, bool release) noexcept {
     s_code_cache_cap.store(bytes != 0 ? bytes : SIZE_MAX, std::memory_order_relaxed);
     s_code_cache_release.store(bytes != 0 && release, std::memory_order_relaxed);

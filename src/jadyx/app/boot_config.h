@@ -56,6 +56,9 @@ struct BootConfig {
     /// Guest loads and stores call shared thunks ("jit_thunks=0" emits them inline in each block:
     /// no call per access, but much bigger code in the same caches).
     bool jit_thunks{true};
+    /// "jit_inline_mib=N": with the thunks, accesses are emitted inline until the code caches
+    /// together hold N MiB (Dynarmic::SetInlineAccessBudget); 0 keeps every access on a thunk.
+    u32 jit_inline_mib{};
     /// JIT code memory mapped twice, executable and writable, so no page changes protection per
     /// compiled block ("jit_dual_map=0" keeps paged W^X). Used only where the runtime passes a probe.
     bool jit_dual_map{true};

@@ -324,6 +324,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     Dynarmic::SetLockedExecView(config.jit_lock_exec);
     Core::SetPageTableExclusives(config.inline_exclusives);
     Core::SetPageTableThunks(config.jit_thunks);
+    Dynarmic::SetInlineAccessBudget(config.jit_thunks ? size_t{config.jit_inline_mib} << 20 : 0);
     Core::SetJitSharedCodeCache(config.jit_shared_cache);
     D3D12::SetAppMemoryQuery(QueryAppMemory);
     D3D12::SetBcArrayDecode(!config.bc_arrays_native);

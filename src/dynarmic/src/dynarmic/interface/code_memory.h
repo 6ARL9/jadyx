@@ -23,6 +23,15 @@ void SetCodeCacheCap(std::size_t bytes, bool release = false) noexcept;
 [[nodiscard]] std::size_t CodeCacheCap() noexcept;
 [[nodiscard]] bool CodeCacheCapReleases() noexcept;
 
+/// Guest loads and stores emitted inline, with no call to the shared page table thunks, while every
+/// code cache together has committed less than `bytes`; past it, the blocks compiled call the
+/// thunks (about 45% smaller). 0: always the thunks. Both kinds of block run side by side.
+/// Inline accesses cut Metroid Prime Remastered's busiest guest core by some 16% (157 MiB of
+/// code); in Final Fantasy Resonance inline code reached 640 MiB at boot, where the console would
+/// map no more dual-mapped code and the JIT stopped.
+void SetInlineAccessBudget(std::size_t bytes) noexcept;
+[[nodiscard]] bool InlineAccessesNow() noexcept;
+
 /// Whether code caches created from now on may map their memory twice, executable where code runs
 /// and writable where it is emitted, so W^X costs no page protection change per compiled block.
 /// Only used where the runtime passes a one-time probe; otherwise caches use paged W^X. Default on.

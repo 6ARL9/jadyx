@@ -599,6 +599,18 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config) {
                 }
                 continue;
             }
+            if (line.starts_with("jit_inline_mib=")) {
+                const unsigned long parsed =
+                    std::strtoul(line.substr(line.find('=') + 1).c_str(), nullptr, 10);
+                if (parsed <= 1024) {
+                    config.jit_inline_mib = static_cast<u32>(parsed);
+                    WriteDiag("boot.cfg: guest memory accesses inline until the JIT caches hold " +
+                              std::to_string(parsed) + " MiB, then through thunks");
+                } else {
+                    WriteDiag("boot.cfg: invalid " + line + " (0-1024), ignored");
+                }
+                continue;
+            }
             if (line == "image_tasks_shared=0" || line == "image_tasks_shared=1") {
                 config.image_tasks_shared = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: image work shared by the workers and the thread "
