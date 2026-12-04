@@ -38,6 +38,7 @@
 #include "video_core/control/channel_state_cache.h"
 #include "video_core/delayed_destruction_ring.h"
 #include "video_core/engines/fermi_2d.h"
+#include "video_core/present_diag.h"
 #include "video_core/surface.h"
 #include "video_core/texture_cache/descriptor_table.h"
 #include "video_core/texture_cache/image_base.h"
@@ -359,6 +360,11 @@ public:
     /// Try to find a cached image view in the given CPU address
     [[nodiscard]] std::pair<ImageView*, bool> TryFindFramebufferImageView(
         const Tegra::FramebufferConfig& config, DAddr cpu_addr);
+
+    /// What the last TryFindFramebufferImageView found. Under the cache's mutex like it.
+    [[nodiscard]] const FramebufferLookup& LastFramebufferLookup() const noexcept {
+        return last_framebuffer_lookup;
+    }
 
     /// Return true when there are uncommitted images to be downloaded
     [[nodiscard]] bool HasUncommittedFlushes() const noexcept;
@@ -731,6 +737,7 @@ private:
 
     u64 modification_tick = 0;
     u64 frame_tick = 0;
+    FramebufferLookup last_framebuffer_lookup;
     u64 replaced_resized_images = 0;
     u64 reclaimed_overlaps = 0;
     std::array<u64, 6> diag_join{};

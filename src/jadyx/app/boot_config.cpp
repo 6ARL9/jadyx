@@ -611,6 +611,26 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config) {
                 }
                 continue;
             }
+            if (line == "present_pick=0" || line == "present_pick=1") {
+                config.present_pick = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: the display shows the GPU-drawn image of the "
+                                      "framebuffer's size among those at its address "} +
+                          (config.present_pick ? "on" : "off"));
+                continue;
+            }
+            if (line == "present_hold=0" || line == "present_hold=1") {
+                config.present_hold = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: the last frame kept instead of an image the GPU "
+                                      "never drew "} +
+                          (config.present_hold ? "on" : "off"));
+                continue;
+            }
+            if (line == "black_watch=0" || line == "black_watch=1") {
+                config.black_watch = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: black screens watched in the composited frames "} +
+                          (config.black_watch ? "on" : "off"));
+                continue;
+            }
             if (line == "image_tasks_shared=0" || line == "image_tasks_shared=1") {
                 config.image_tasks_shared = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: image work shared by the workers and the thread "

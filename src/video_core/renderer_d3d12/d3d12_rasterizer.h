@@ -143,7 +143,14 @@ public:
         D3D12_CPU_DESCRIPTOR_HANDLE srv;
         u32 width;
         u32 height;
+        /// What the texture cache found at the address (the black watch, the present hold).
+        VideoCommon::FramebufferLookup lookup{};
     };
+
+    /// What the last AccelerateDisplay found at its address, also when it returned nullopt.
+    [[nodiscard]] const VideoCommon::FramebufferLookup& LastDisplayLookup() const noexcept {
+        return last_display_lookup;
+    }
 
     /// The texture cache image holding the framebuffer at framebuffer_addr, transitioned for
     /// sampling, or nullopt when the guest wrote it from the CPU (as RasterizerVulkan).
@@ -168,6 +175,7 @@ public:
     void RunFullCaptureSelfTest();
 
 private:
+    VideoCommon::FramebufferLookup last_display_lookup;
     using FullCaptureViews = std::vector<PipelineBindings::CapturedImageView>;
     void CaptureFullBuffers(std::span<const TracedBuffer> buffers, bool after);
     void CaptureFullImages(const FullCaptureViews& views, const Framebuffer* framebuffer, bool after);

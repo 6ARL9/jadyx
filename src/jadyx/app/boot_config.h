@@ -329,6 +329,15 @@ struct BootConfig {
     /// "image_tasks_shared=1": the thread that waits for the image workers (the ASTC alpha scan,
     /// split reads, unswizzling) takes the tasks none has begun (Tegra::Texture::ParallelTasks).
     bool image_tasks_shared{};
+    /// "present_pick=1": the display shows a color image of the framebuffer's size the GPU drew
+    /// before another image at the address modified later (VideoCommon::PresentDiag).
+    bool present_pick{};
+    /// "present_hold=1": after GPU-drawn frames, an image the GPU never drew (or guest memory) is
+    /// not shown for a few composites; the screen keeps the last frame (VideoCommon::PresentDiag).
+    bool present_hold{};
+    /// "black_watch=1": every composited frame sampled, runs of black frames logged
+    /// (D3D12::BlackWatch).
+    bool black_watch{};
     /// "volume_slices=1": a streamed BC volume unswizzled a chunk of slices at a time
     /// (D3D12::SetVolumeSlices).
     bool volume_slices{};

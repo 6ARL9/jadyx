@@ -108,6 +108,7 @@ add_library(video_core STATIC
     gpu_thread.cpp
     gpu_thread.h
     gpu_written_pages.h
+    present_diag.h
     guest_memory.h
     invalidation_accumulator.h
     memory_manager.cpp
@@ -526,6 +527,8 @@ if (ENABLE_D3D12)
         renderer_d3d12/diagnostics/d3d12_wave_selftest.cpp
         renderer_d3d12/diagnostics/d3d12_wave_selftest.h
         renderer_d3d12/diagnostics/d3d12_full_capture.cpp
+        renderer_d3d12/diagnostics/d3d12_black_watch.cpp
+        renderer_d3d12/diagnostics/d3d12_black_watch.h
         renderer_d3d12/diagnostics/d3d12_frame_dump.cpp
         renderer_d3d12/diagnostics/d3d12_pipeline_diagnostics.cpp
         renderer_d3d12/diagnostics/d3d12_pipeline_diagnostics.h

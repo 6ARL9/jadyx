@@ -106,6 +106,8 @@ struct ImageBase {
     VAddr cpu_addr_end = 0;
 
     u64 modification_tick = 0;
+    /// The cache's frame tick at its last GPU modification (0 before any).
+    u64 modified_frame = 0;
     /// A reload of an image the GC evicted stays through GCs that are not aggressive until this
     /// frame (gc_reload_keep_frames).
     u64 gc_keep_until = 0;

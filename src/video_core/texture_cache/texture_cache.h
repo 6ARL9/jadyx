@@ -26,6 +26,7 @@
 #include "video_core/guest_memory.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/perf_counters.h"
+#include "video_core/present_diag.h"
 #include "video_core/frame_trace.h"
 #include "video_core/readback_trace.h"
 #include "video_core/texture_cache/blit_coverage.h"
@@ -1291,7 +1292,27 @@ std::pair<typename P::ImageView*, bool> TextureCache<P>::TryFindFramebufferImage
                               slot_images[image_id].IsRescaled());
     };
 
+    static_assert(static_cast<u32>(ImageFlagBits::GpuModified) == 1U << 3,
+                  "FramebufferLookup::GpuDrawn tests this bit");
+    FramebufferLookup& lookup = last_framebuffer_lookup;
+    lookup = FramebufferLookup{
+        .frame = frame_tick,
+        .candidates = static_cast<u32>(valid_image_ids.size()),
+    };
+    const auto note = [&](ImageId image_id) {
+        const ImageBase& image = slot_images[image_id];
+        lookup.found = true;
+        lookup.gpu_addr = image.gpu_addr;
+        lookup.format = static_cast<u32>(image.info.format);
+        lookup.width = image.info.size.width;
+        lookup.height = image.info.size.height;
+        lookup.flags = static_cast<u32>(image.flags);
+        lookup.created_frame = slot_images[image_id].allocation_tick;
+        lookup.modified_frame = image.modified_frame;
+    };
+
     if (valid_image_ids.size() == 1) [[likely]] {
+        note(valid_image_ids.front());
         return GetImageViewForFramebuffer(valid_image_ids.front());
     }
 
@@ -1299,7 +1320,36 @@ std::pair<typename P::ImageView*, bool> TextureCache<P>::TryFindFramebufferImage
         auto most_recent = std::ranges::max_element(valid_image_ids, [&](auto a, auto b) {
             return slot_images[a].modification_tick < slot_images[b].modification_tick;
         });
-        return GetImageViewForFramebuffer(*most_recent);
+        ImageId chosen = *most_recent;
+        if (PresentDiag::PresentPick()) {
+            // What the display scans out is a color image of the framebuffer's size at least that
+            // the GPU drew. Another image at the address (a depth buffer reusing the memory, a
+            // smaller target, a texture made from guest memory) modified later is not it.
+            const auto shows = [&](ImageId image_id) {
+                const ImageBase& image = slot_images[image_id];
+                return GetFormatType(image.info.format) == SurfaceType::ColorTexture &&
+                       image.info.size.width >= config.width &&
+                       image.info.size.height >= config.height &&
+                       True(image.flags & ImageFlagBits::GpuModified);
+            };
+            if (!shows(chosen)) {
+                std::optional<ImageId> best;
+                for (const ImageId image_id : valid_image_ids) {
+                    if (shows(image_id) &&
+                        (!best || slot_images[*best].modification_tick <
+                                      slot_images[image_id].modification_tick)) {
+                        best = image_id;
+                    }
+                }
+                if (best) {
+                    chosen = *best;
+                    lookup.repicked = true;
+                    VideoCore::Perf::Add(VideoCore::Perf::Counter::PresentRepicks, 1);
+                }
+            }
+        }
+        note(chosen);
+        return GetImageViewForFramebuffer(chosen);
     }
 
     return {};
@@ -1603,6 +1653,20 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
             image.gpu_addr, image.cpu_addr, image.guest_size_bytes, image.info.resources.layers,
             image.info.resources.levels, static_cast<u32>(image.info.format),
             static_cast<u32>(image.flags)));
+    }
+    if (True(image.flags & ImageFlagBits::GpuModified)) {
+        // What the GPU drew here gives way to guest memory, which never received it: right when
+        // the CPU did write the image, stale (black) when the write did not cover it.
+        VideoCore::Perf::Add(VideoCore::Perf::Counter::GpuContentsReplaced, 1);
+        if (PresentDiag::BlackWatch()) {
+            PresentDiag::replaced_log.Note({
+                .frame = frame_tick,
+                .gpu_addr = image.gpu_addr,
+                .format = static_cast<u32>(image.info.format),
+                .width = image.info.size.width,
+                .height = image.info.size.height,
+            });
+        }
     }
     image.flags &= ~ImageFlagBits::CpuModified;
 
@@ -2738,6 +2802,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
         new_image.flags |= ImageFlagBits::GpuModified;
         VideoCommon::GpuWrittenPages::Mark(new_image.cpu_addr, new_image.cpu_addr_end - new_image.cpu_addr);
         new_image.modification_tick = previous.modification_tick;
+        new_image.modified_frame = previous.modified_frame;
         for (const ImageId stale_id : join_superseded_ids) {
             Image& stale = slot_images[stale_id];
             if (True(stale.flags & ImageFlagBits::Tracked)) {
@@ -2835,6 +2900,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
             const AliasedImage& aliased = new_image.aliased_images[alias_pointer->second];
             CopyImage(new_image_id, aliased.id, aliased.copies);
             new_image.modification_tick = overlap.modification_tick;
+            new_image.modified_frame = overlap.modified_frame;
             if (IsResizedImage(new_image, overlap)) {
                 if (True(overlap.flags & ImageFlagBits::Tracked)) {
                     UntrackImage(overlap, copy_object.id);
@@ -2859,6 +2925,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
                 runtime.CopyImage(new_image, overlap, FixSmallVectorADL(copies));
             }
             new_image.modification_tick = overlap.modification_tick;
+            new_image.modified_frame = overlap.modified_frame;
         }
         if (True(overlap.flags & ImageFlagBits::Tracked)) {
             UntrackImage(overlap, copy_object.id);
@@ -4052,6 +4119,7 @@ void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
     }
     image.flags |= ImageFlagBits::GpuModified;
     image.modification_tick = ++modification_tick;
+    image.modified_frame = frame_tick;
     if (!image.aliased_images.empty()) {
         // Its aliases now hold older contents: preparing them copies these.
         ++binding_epoch;
@@ -4088,6 +4156,7 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     image.modification_tick = most_recent_tick;
     if (any_modified) {
         image.flags |= ImageFlagBits::GpuModified;
+        image.modified_frame = frame_tick;
         VideoCommon::GpuWrittenPages::Mark(image.cpu_addr, image.cpu_addr_end - image.cpu_addr);
     }
     std::ranges::sort(aliased_images, [this](const AliasedImage* lhs, const AliasedImage* rhs) {

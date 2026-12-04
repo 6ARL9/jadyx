@@ -1186,6 +1186,9 @@ std::optional<RasterizerD3D12::DisplayTexture> RasterizerD3D12::AccelerateDispla
     std::scoped_lock lock{texture_cache.mutex};
     const auto [image_view, scaled] =
         texture_cache.TryFindFramebufferImageView(config, framebuffer_addr);
+    // An empty page leaves the last lookup in place: say that nothing was found.
+    last_display_lookup = image_view ? texture_cache.LastFramebufferLookup()
+                                     : VideoCommon::FramebufferLookup{};
     if (!image_view) {
         return std::nullopt;
     }
@@ -1194,6 +1197,7 @@ std::optional<RasterizerD3D12::DisplayTexture> RasterizerD3D12::AccelerateDispla
         .srv = image_view->Handle(Shader::TextureType::Color2D),
         .width = image_view->size.width,
         .height = image_view->size.height,
+        .lookup = last_display_lookup,
     };
 }
 

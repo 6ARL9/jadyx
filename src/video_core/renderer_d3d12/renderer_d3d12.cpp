@@ -25,6 +25,7 @@
 #include "video_core/framebuffer_config.h"
 #include "video_core/gpu.h"
 #include "video_core/gpu_thread.h"
+#include "video_core/present_diag.h"
 #include "video_core/renderer_d3d12/renderer_d3d12.h"
 #include "video_core/renderer_d3d12/renderer_d3d12_internal.h"
 
@@ -240,6 +241,10 @@ void RendererD3D12::Composite(std::span<const Tegra::FramebufferConfig> framebuf
             FrameLease frame = present_manager.AcquireFrame();
             const auto wait_end = std::chrono::steady_clock::now();
             TakeMotionView();
+            if (VideoCommon::PresentDiag::BlackWatch() && !black_watch) {
+                black_watch = std::make_unique<BlackWatch>(device.Get());
+            }
+            composite_held = false;
             if (blit_ready && CompositeLayers(framebuffers, *frame)) {
                 // frame.bmp once the guest has had two seconds to settle, then frame_<n>.bmp
                 // every ten seconds or so, to follow a game's progress in a headless run.
@@ -256,6 +261,7 @@ void RendererD3D12::Composite(std::span<const Tegra::FramebufferConfig> framebuf
                     readback = RecordFrameReadback(*frame);
                 }
                 CaptureGuestPresent(frame, framebuffer.new_frame);
+                WatchFrame(*frame, framebuffer, false);
                 // Frame generation runs on the game's own frames, never under the menu, and only
                 // while FSR is not upscaling them: FSR keeps the image, FG the rate, never both.
                 Present(std::move(frame),
@@ -294,8 +300,12 @@ void RendererD3D12::Composite(std::span<const Tegra::FramebufferConfig> framebuf
                     requested_trace = false;
                     LOG_INFO(Render, "D3D12: draw trace of frame {} complete", traced_frame);
                 }
+            } else if (composite_held) {
+                // present_hold: no Present, the screen keeps the last frame; the lease gives the
+                // frame back.
             } else if (const bool has_image = ReadGuestLayer(framebuffer);
                        blit_ready && has_image) {
+                last_shown_gpu_drawn = false;
                 PrepareGuestImage(static_cast<u32>(crop_width), static_cast<u32>(crop_height));
                 // Staging memory lives until the scheduler tick it was requested in. The copy is
                 // recorded before RecordComposite allocates descriptors (which may flush), so it
@@ -315,15 +325,21 @@ void RendererD3D12::Composite(std::span<const Tegra::FramebufferConfig> framebuf
                                            .blending = Tegra::BlendMode::Opaque};
                 RecordComposite(*frame, std::span<const CompositeLayer>(&layer, 1));
                 CaptureGuestPresent(frame, framebuffer.new_frame);
+                WatchFrame(*frame, framebuffer, true);
                 Present(std::move(frame));
             } else {
+                last_shown_gpu_drawn = false;
                 const StagingBufferRef upload =
                     staging_pool.Request(upload_size, MemoryUsage::Upload);
                 ScaleGuestImage(framebuffer, upload.mapped_span.data(),
                                 footprint.Footprint.RowPitch);
                 RecordCopy(upload, *frame);
                 CaptureGuestPresent(frame, framebuffer.new_frame);
+                WatchFrame(*frame, framebuffer, true);
                 Present(std::move(frame));
+            }
+            if (black_watch) {
+                black_watch->Poll(scheduler);
             }
             const auto present_end = std::chrono::steady_clock::now();
             using Ms = std::chrono::duration<double, std::milli>;
@@ -348,6 +364,26 @@ void RendererD3D12::Composite(std::span<const Tegra::FramebufferConfig> framebuf
         LOG_CRITICAL(Render, "{} - rasterizer frame tick failed", e.what());
     }
     render_window.OnFrameDisplayed();
+}
+
+void RendererD3D12::WatchFrame(PresentFrame& frame, const Tegra::FramebufferConfig& framebuffer,
+                               bool cpu_path) {
+    if (!black_watch) {
+        return;
+    }
+    CommandStream* const cmd = scheduler.CommandList();
+    // Left in COPY_SOURCE: the state the present manager wants it in.
+    frame.Transition(cmd, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    const D3D12_RESOURCE_DESC desc = frame.image->GetDesc();
+    black_watch->Record(cmd, scheduler.CurrentTick(), frame.image.Get(),
+                        static_cast<u32>(desc.Width), desc.Height,
+                        BlackWatch::FrameNote{
+                            .lookup = cpu_path ? VideoCommon::FramebufferLookup{} : composite_lookup,
+                            .vsync = framebuffer.vsync_index,
+                            .swap_interval = VideoCore::Perf::guest_swap_interval.load(
+                                std::memory_order_relaxed),
+                            .cpu_path = cpu_path,
+                        });
 }
 
 void RendererD3D12::CaptureGuestPresent(FrameLease& frame, bool new_frame) {

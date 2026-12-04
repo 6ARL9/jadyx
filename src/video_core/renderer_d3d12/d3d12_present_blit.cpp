@@ -15,6 +15,7 @@
 #include "video_core/framebuffer_config.h"
 #include "video_core/host_shaders/blit_color_float_frag_spv.h"
 #include "video_core/host_shaders/full_screen_triangle_vert_spv.h"
+#include "video_core/present_diag.h"
 #include "video_core/renderer_d3d12/d3d12_resource_utils.h"
 #include "video_core/renderer_d3d12/renderer_d3d12.h"
 
@@ -154,10 +155,18 @@ bool RendererD3D12::CompositeLayers(std::span<const Tegra::FramebufferConfig> fr
     // differ, as the Vulkan and OpenGL presenters do.
     boost::container::small_vector<CompositeLayer, 4> layers;
     layers.reserve(framebuffers.size());
+    composite_held = false;
+    bool all_gpu_drawn = true;
     for (const Tegra::FramebufferConfig& framebuffer : framebuffers) {
         const DAddr framebuffer_addr = framebuffer.address + framebuffer.offset;
         const auto texture = rasterizer.AccelerateDisplay(framebuffer, framebuffer_addr);
+        if (layers.empty()) {
+            composite_lookup = rasterizer.LastDisplayLookup();
+        }
         if (!texture || texture->srv.ptr == 0 || texture->width == 0 || texture->height == 0) {
+            if (HoldComposite(VideoCommon::FramebufferLookup{}, framebuffers.size())) {
+                return false;
+            }
             if (accelerated_frames != 0 && !logged_fallback) {
                 // Alternating GPU and CPU frames flicker: the CPU path shows guest memory, which
                 // GPU rendering never writes. Seen when render target changes went unnoticed.
@@ -167,6 +176,10 @@ bool RendererD3D12::CompositeLayers(std::span<const Tegra::FramebufferConfig> fr
             }
             return false;
         }
+        if (!texture->lookup.GpuDrawn() && HoldComposite(texture->lookup, framebuffers.size())) {
+            return false;
+        }
+        all_gpu_drawn &= texture->lookup.GpuDrawn();
         layers.push_back(CompositeLayer{
             .srv = texture->srv,
             .width = texture->width,
@@ -189,6 +202,31 @@ bool RendererD3D12::CompositeLayers(std::span<const Tegra::FramebufferConfig> fr
         logged_accelerated = true;
     }
     RecordComposite(frame, layers);
+    last_shown_gpu_drawn = all_gpu_drawn;
+    hold_streak = 0;
+    return true;
+}
+
+bool RendererD3D12::HoldComposite(const VideoCommon::FramebufferLookup& lookup, size_t layers) {
+    // Under GPU rendering guest memory never receives what the GPU drew, so an image the GPU did
+    // not draw at the address of frames it did draw (or guest memory itself) shows stale memory:
+    // black, mostly. The screen keeps the last frame instead, for a few composites: a game that
+    // now shows CPU-written frames gets them after HOLD_LIMIT.
+    if (!VideoCommon::PresentDiag::PresentHold() || layers != 1 || !last_shown_gpu_drawn ||
+        HasOverlay() || hold_streak >= VideoCommon::PresentDiag::HOLD_LIMIT) {
+        return false;
+    }
+    ++hold_streak;
+    composite_held = true;
+    VideoCore::Perf::Add(VideoCore::Perf::Counter::PresentHolds, 1);
+    if (hold_streak == 1) {
+        LOG_DEBUG(Render, "D3D12: present held: {}",
+                  lookup.found ? "the image at the address was never drawn by the GPU"
+                               : "no GPU image at the address");
+    }
+    if (black_watch) {
+        black_watch->NoteHold();
+    }
     return true;
 }
 

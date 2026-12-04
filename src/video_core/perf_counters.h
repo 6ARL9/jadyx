@@ -305,6 +305,10 @@ enum class Counter : size_t {
     AstcGpuSectionUs,
     AstcBatches,            ///< SetAstcBatch: batches recorded, three barriers each
     AstcBatchBands,         ///< and the bands in them (each took three barriers before)
+    PresentRepicks,         ///< present_pick: another image shown than the one modified last
+    PresentHolds,           ///< present_hold: composites skipped, the screen kept the last frame
+    GpuContentsReplaced,    ///< refreshes of GPU-drawn images from guest memory
+    BlackFrames,            ///< black_watch: composited frames found black
     Count,
 };
 

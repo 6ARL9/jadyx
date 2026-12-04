@@ -30,6 +30,7 @@
 #include "video_core/renderer_d3d12/d3d12_texture_cache.h"
 #include "video_core/renderer_d3d12/d3d12_rasterizer.h"
 #include "video_core/renderer_d3d12/d3d12_present_manager.h"
+#include "video_core/renderer_d3d12/diagnostics/d3d12_black_watch.h"
 
 namespace D3D12 {
 
@@ -292,6 +293,21 @@ private:
     u32 material_trace_repeats{}; ///< Repeated composites seen during the active capture
     u64 material_guest_presents{};
     bool logged_fallback{};
+    /// boot.cfg "black_watch=1": made at the first composite while it is on.
+    std::unique_ptr<BlackWatch> black_watch;
+    /// present_hold: the last frame shown was an image the GPU drew, and how many composites in a
+    /// row were skipped since; CompositeLayers sets composite_held when it skips one.
+    bool last_shown_gpu_drawn{};
+    u32 hold_streak{};
+    bool composite_held{};
+    /// What the texture cache found for the bottom layer of the last CompositeLayers.
+    VideoCommon::FramebufferLookup composite_lookup{};
+    /// Whether the present hold keeps the last frame instead of the composite of lookup (found
+    /// false: no GPU image at the address). Counts the hold when it does.
+    bool HoldComposite(const VideoCommon::FramebufferLookup& lookup, size_t layers);
+    /// The black watch's samples of frame, after the composite and before Present. GPU thread.
+    void WatchFrame(PresentFrame& frame, const Tegra::FramebufferConfig& framebuffer,
+                    bool cpu_path);
     u32 indicator_frames{}; ///< frames the shader indicator has been drawn, for its animation
     std::chrono::steady_clock::time_point last_load_present{};
     struct PerformanceOverlay {

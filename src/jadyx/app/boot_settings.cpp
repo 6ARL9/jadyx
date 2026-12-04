@@ -17,6 +17,7 @@
 #include "common/settings.h"
 #include "common/thread.h"
 #include "common/display_clock.h"
+#include "video_core/present_diag.h"
 #include "video_core/textures/workers.h"
 #include "common/windows/cpu_pin.h"
 #include "common/windows/timed_wait_profile.h"
@@ -491,6 +492,9 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     VideoCommon::CpuWriteQueue::SetTryFirst(config.cpu_write_try_first);
     Common::DisplayClock::follow.store(config.vsync_follow_display, std::memory_order_relaxed);
     Tegra::Texture::SetSharedImageTasks(config.image_tasks_shared);
+    VideoCommon::PresentDiag::present_pick.store(config.present_pick, std::memory_order_relaxed);
+    VideoCommon::PresentDiag::present_hold.store(config.present_hold, std::memory_order_relaxed);
+    VideoCommon::PresentDiag::black_watch.store(config.black_watch, std::memory_order_relaxed);
     // The JIT load table and the write queue trust the bitmap, so it is kept for them too.
     VideoCommon::GpuWrittenPages::SetEnabled(
         config.dma_flush_filter ||
