@@ -13,6 +13,7 @@
 #include "common/scratch_buffer.h"
 #include "video_core/cdma_pusher.h"
 #include "video_core/host1x/ffmpeg.h"
+#include "video_core/host1x/video_stats.h"
 
 namespace Tegra::Host1x {
 class Host1x;
@@ -612,6 +613,8 @@ public:
 
 private:
     void Execute() noexcept;
+    /// Execute's work; Execute times it.
+    void ExecuteFrame() noexcept;
     void Blend(const ConfigStruct& config, const SlotStruct& slot, VideoPixelFormat format) noexcept;
     void ReadProgressiveY8__V8U8_N420(const SlotStruct& slot, std::span<const PlaneOffsets> offsets, std::shared_ptr<const FFmpeg::Frame> frame, bool planar, bool interlaced) noexcept;
     void ReadInterlacedY8__V8U8_N420(const SlotStruct& slot, std::span<const PlaneOffsets> offsets, std::shared_ptr<const FFmpeg::Frame> frame, bool planar, bool top_field) noexcept;
@@ -631,6 +634,9 @@ private:
     s32 nvdec_id{-1};
     bool has_decoded_frame{};
     u32 syncpoint;
+    VideoStats stats;
+    u32 last_width{};
+    u32 last_height{};
 };
 
 } // namespace Tegra::Host1x

@@ -16,6 +16,7 @@
 #include "video_core/host1x/codecs/h264.h"
 #include "video_core/host1x/codecs/vp8.h"
 #include "video_core/host1x/codecs/vp9.h"
+#include "video_core/host1x/video_stats.h"
 
 namespace Tegra {
 
@@ -51,6 +52,8 @@ private:
     > decoder = std::monostate{};
     s32 id;
     u32 syncpoint;
+    VideoStats stats;
+    NvdecCommon::VideoCodec codec{};
 };
 
 } // namespace Host1x

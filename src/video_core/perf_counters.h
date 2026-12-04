@@ -309,6 +309,12 @@ enum class Counter : size_t {
     PresentHolds,           ///< present_hold: composites skipped, the screen kept the last frame
     GpuContentsReplaced,    ///< refreshes of GPU-drawn images from guest memory
     BlackFrames,            ///< black_watch: composited frames found black
+    VideoDecodes,           ///< NVDEC frames decoded (host1x)
+    VideoDecodeUs,          ///< and the time in them
+    VideoDecodesSlow,       ///< decodes over 16 ms
+    VicFrames,              ///< VIC frames composed into guest memory
+    VicUs,                  ///< and the time in them
+    VicNoFrame,             ///< VIC runs with no new decoded frame (the last one shown again)
     Count,
 };
 

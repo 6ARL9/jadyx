@@ -35,6 +35,7 @@ extern "C" {
 #include "video_core/host1x/host1x.h"
 #include "video_core/host1x/nvdec.h"
 #include "video_core/host1x/vic.h"
+#include "video_core/perf_counters.h"
 #include "video_core/memory_manager.h"
 #include "video_core/textures/decoders.h"
 
@@ -94,6 +95,15 @@ Vic::Vic(Host1x& host1x_, s32 id_, u32 syncpt) noexcept
 
 Vic::~Vic() noexcept {
     LOG_INFO(HW_GPU, "Destroying vic {}", id);
+    if (stats.frames != 0 || stats.empty != 0) {
+        LOG_INFO(HW_GPU,
+                 "Video: vic {} closed after {} frames over {:.1f} s ({}x{}): {:.2f} ms each, "
+                 "longest {:.2f} ms, {} over 16 ms; asked every {:.2f} ms, longest gap {:.1f} ms; "
+                 "{} runs found no new decoded frame",
+                 id, stats.frames, stats.SpanS(), last_width, last_height, stats.AverageMs(),
+                 static_cast<double>(stats.max_us) / 1000.0, stats.slow, stats.AverageGapMs(),
+                 static_cast<double>(stats.gap_max_us) / 1000.0, stats.empty);
+    }
     host1x.frame_queue.Close(id);
 }
 
@@ -110,12 +120,30 @@ void Vic::ProcessMethod(u32 method, u32 arg) noexcept {
 }
 
 void Vic::Execute() noexcept {
+    const auto start = VideoStats::Clock::now();
+    const u64 empty_before = stats.empty;
+    ExecuteFrame();
+    if (stats.empty != empty_before) {
+        VideoCore::Perf::Add(VideoCore::Perf::Counter::VicNoFrame, 1);
+        return;
+    }
+    const u64 us = static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                        VideoStats::Clock::now() - start)
+                                        .count());
+    stats.Note(start, us);
+    VideoCore::Perf::Add(VideoCore::Perf::Counter::VicFrames, 1);
+    VideoCore::Perf::Add(VideoCore::Perf::Counter::VicUs, us);
+}
+
+void Vic::ExecuteFrame() noexcept {
     ConfigStruct config{};
     host1x.gmmu_manager.ReadBlock(regs.config_struct_offset.Address(), &config, sizeof(ConfigStruct));
 
     auto output_width = config.output_surface_config.out_surface_width + 1;
     auto output_height = config.output_surface_config.out_surface_height + 1;
     output_surface.resize(output_width * output_height);
+    last_width = static_cast<u32>(output_width);
+    last_height = static_cast<u32>(output_height);
 
     if (Settings::values.nvdec_emulation.GetValue() != Settings::NvdecEmulation::Off) {
         bool decoded_frame = false;
@@ -145,8 +173,11 @@ void Vic::Execute() noexcept {
         }
         if (decoded_frame) {
             has_decoded_frame = true;
-        } else if (!has_decoded_frame) {
-            return;
+        } else {
+            ++stats.empty;
+            if (!has_decoded_frame) {
+                return;
+            }
         }
     } else {
         // Fill the frame with black, as otherwise they can have random data and be very glitchy.

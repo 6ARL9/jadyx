@@ -1034,6 +1034,20 @@ void RendererD3D12::ReportPerfWindow(u32 frames, double total_ms) {
                  Ms(delta, Counter::QueryBlockingWaitUs),
                  query_waits != 0 ? Ms(delta, Counter::QueryBlockingWaitUs) / query_waits : 0.0);
     }
+    if (const u64 decodes = VideoCore::Perf::Get(delta, Counter::VideoDecodes),
+        vic = VideoCore::Perf::Get(delta, Counter::VicFrames),
+        vic_empty = VideoCore::Perf::Get(delta, Counter::VicNoFrame);
+        decodes != 0 || vic != 0 || vic_empty != 0) {
+        const double decode_ms = Ms(delta, Counter::VideoDecodeUs);
+        const double vic_ms = Ms(delta, Counter::VicUs);
+        LOG_INFO(Render,
+                 "D3D12 video over the window: NVDEC decoded {} frames ({:.1f} ms, {:.2f} ms each, "
+                 "{} over 16 ms) | VIC composed {} frames ({:.1f} ms, {:.2f} ms each), {} runs "
+                 "with no new decoded frame",
+                 decodes, decode_ms, decodes != 0 ? decode_ms / decodes : 0.0,
+                 VideoCore::Perf::Get(delta, Counter::VideoDecodesSlow), vic, vic_ms,
+                 vic != 0 ? vic_ms / vic : 0.0, vic_empty);
+    }
     LOG_INFO(Render, "D3D12 guest JIT: {} full code cache clears in total",
              Dynarmic::JitProfile::full_cache_clears.load(std::memory_order_relaxed));
     if (Core::CpuProfile::Enabled()) {
