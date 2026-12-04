@@ -53,7 +53,7 @@ private:
     s32 id;
     u32 syncpoint;
     VideoStats stats;
-    NvdecCommon::VideoCodec codec{};
+    NvdecCommon::VideoCodec active_codec{};
 };
 
 } // namespace Host1x

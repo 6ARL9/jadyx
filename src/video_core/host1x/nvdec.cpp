@@ -55,7 +55,7 @@ Nvdec::~Nvdec() {
         LOG_INFO(HW_GPU,
                  "Video: nvdec {} ({}) closed after {} frames over {:.1f} s: decode {:.2f} ms each, "
                  "longest {:.2f} ms, {} over 16 ms; asked every {:.2f} ms, longest gap {:.1f} ms",
-                 id, CodecName(codec), stats.frames, stats.SpanS(), stats.AverageMs(),
+                 id, CodecName(active_codec), stats.frames, stats.SpanS(), stats.AverageMs(),
                  static_cast<double>(stats.max_us) / 1000.0, stats.slow, stats.AverageGapMs(),
                  static_cast<double>(stats.gap_max_us) / 1000.0);
     }
@@ -77,7 +77,7 @@ void Nvdec::ProcessMethod(u32 method, u32 argument) {
 
 void Nvdec::CreateDecoder(NvdecCommon::VideoCodec codec) {
     if (std::holds_alternative<std::monostate>(decoder)) {
-        this->codec = codec;
+        active_codec = codec;
         switch (codec) {
         case NvdecCommon::VideoCodec::H264:
             decoder.emplace<Decoders::H264>(host1x, regs, id);
