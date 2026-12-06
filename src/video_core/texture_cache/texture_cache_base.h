@@ -695,6 +695,10 @@ private:
         bool is_swizzle;
         size_t async_buffer_id;
         Common::SlotId object_id;
+        /// The image was deleted after its download was committed: its slot may hold another
+        /// image now. The aligned bytes it took in the staging buffer, so the offsets still add up.
+        bool dropped{};
+        size_t dropped_bytes{};
     };
 
     Common::SlotVector<Image> slot_images;

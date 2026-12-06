@@ -1427,7 +1427,9 @@ void TextureCache<P>::PopAsyncFlushes() {
         for (size_t i = download_ids.size(); i > 0; i--) {
             auto& download_info = download_ids[i - 1];
             auto& download_buffer = download_map[download_info.async_buffer_id];
-            if (download_info.is_swizzle) {
+            if (download_info.is_swizzle && download_info.dropped) {
+                download_buffer.offset -= download_info.dropped_bytes;
+            } else if (download_info.is_swizzle) {
                 const ImageBase& image = slot_images[download_info.object_id];
                 const auto copies = FixSmallVectorADL(FullDownloadCopies(image.info));
                 download_buffer.offset -= Common::AlignUp(image.unswizzled_size_bytes, 64);
@@ -1466,14 +1468,14 @@ void TextureCache<P>::PopAsyncFlushes() {
         }
         size_t total_size_bytes = 0;
         for (const PendingDownload& download_info : download_ids) {
-            if (download_info.is_swizzle) {
+            if (download_info.is_swizzle && !download_info.dropped) {
                 total_size_bytes += slot_images[download_info.object_id].unswizzled_size_bytes;
             }
         }
         auto download_map = runtime.DownloadStagingBuffer(total_size_bytes);
         const size_t original_offset = download_map.offset;
         for (const PendingDownload& download_info : download_ids) {
-            if (!download_info.is_swizzle) {
+            if (!download_info.is_swizzle || download_info.dropped) {
                 continue;
             }
             Image& image = slot_images[download_info.object_id];
@@ -1486,7 +1488,7 @@ void TextureCache<P>::PopAsyncFlushes() {
         download_map.offset = original_offset;
         std::span<u8> download_span = download_map.mapped_span;
         for (const PendingDownload& download_info : download_ids) {
-            if (!download_info.is_swizzle) {
+            if (!download_info.is_swizzle || download_info.dropped) {
                 continue;
             }
             const ImageBase& image = slot_images[download_info.object_id];
@@ -3975,10 +3977,20 @@ u64 TextureCache<P>::HostSizeBytes(const ImageBase& image) const noexcept {
 
 template <class P>
 void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
-    // A download queued for it would read a slot reused by another image.
+    // A download queued for it would read a slot reused by another image. One already committed
+    // keeps its place in the staging buffer and is skipped when the fence releases.
     std::erase_if(uncommitted_downloads, [image_id](const PendingDownload& pending) {
         return pending.is_swizzle && pending.object_id == image_id;
     });
+    for (std::vector<PendingDownload>& downloads : committed_downloads) {
+        for (PendingDownload& pending : downloads) {
+            if (pending.is_swizzle && !pending.dropped && pending.object_id == image_id) {
+                pending.dropped = true;
+                pending.dropped_bytes =
+                    Common::AlignUp(slot_images[image_id].unswizzled_size_bytes, 64);
+            }
+        }
+    }
     ImageBase& image = slot_images[image_id];
     for (const auto& async_decode : async_decodes) {
         if (async_decode->image_id == image_id) {
