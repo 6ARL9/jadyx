@@ -430,6 +430,7 @@ void TextureCache<P>::TickFrame() {
                  slot_images.size());
     }
 
+    LogRepeatReads();
     runtime.TickFrame();
     ++frame_tick;
     ReportImageChurn();
@@ -1080,10 +1081,89 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
             auto& image_view = slot_image_views[image_view_id];
             image_view.flags |= ImageViewFlagBits::PreemtiveDownload;
         }
+        if (image.info.forced_flushed) {
+            NoteRepeatRead(image, cpu_addr, size);
+        }
         area->preemtive &= image.info.forced_flushed;
         image.info.forced_flushed = true;
     });
     return area;
+}
+
+template <class P>
+void TextureCache<P>::NoteRepeatRead(const ImageBase& image, DAddr cpu_addr, u64 size) {
+    RepeatReadStats* stats = nullptr;
+    for (size_t index = 0; index < repeat_read_images; ++index) {
+        if (repeat_reads[index].cpu_addr == image.cpu_addr) {
+            stats = &repeat_reads[index];
+            break;
+        }
+    }
+    if (!stats) {
+        if (repeat_read_images < MAX_REPEAT_READ_IMAGES) {
+            stats = &repeat_reads[repeat_read_images++];
+        } else {
+            // An image the CPU stopped reading over the last 30 s gives its place up.
+            for (RepeatReadStats& entry : repeat_reads) {
+                if (entry.reads == 0) {
+                    stats = &entry;
+                    break;
+                }
+            }
+            if (!stats) {
+                ++repeat_reads_other;
+                return;
+            }
+        }
+        *stats = RepeatReadStats{.cpu_addr = image.cpu_addr,
+                                 .format = image.info.format,
+                                 .width = image.info.size.width,
+                                 .height = image.info.size.height,
+                                 .bytes = image.unswizzled_size_bytes,
+                                 .min_offset = ~u64{}};
+    }
+    const u64 offset = cpu_addr > image.cpu_addr ? cpu_addr - image.cpu_addr : 0;
+    if (stats->reads == 0) {
+        stats->min_offset = ~u64{};
+        stats->max_end = 0;
+    }
+    ++stats->reads;
+    ++stats->total_reads;
+    stats->min_offset = (std::min)(stats->min_offset, offset);
+    stats->max_end = (std::max)(stats->max_end, offset + size);
+}
+
+template <class P>
+void TextureCache<P>::LogRepeatReads() {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - repeat_reads_logged < std::chrono::seconds(30)) {
+        return;
+    }
+    repeat_reads_logged = now;
+    std::string text;
+    for (size_t index = 0; index < repeat_read_images; ++index) {
+        RepeatReadStats& stats = repeat_reads[index];
+        if (stats.reads == 0) {
+            continue;
+        }
+        const bool kept = VideoCore::ReadImagesKept() &&
+                          stats.bytes <= VideoCore::READ_IMAGE_KEPT_BYTES;
+        text += fmt::format("{}{:#x} {} {}x{}: {} reads ({} in all), bytes {:#x}-{:#x} of {} KiB, {}",
+                            text.empty() ? "" : "; ", stats.cpu_addr, stats.format,
+                            stats.width, stats.height, stats.reads, stats.total_reads,
+                            stats.min_offset, stats.max_end, stats.bytes >> 10,
+                            kept ? "kept current" : "not kept current");
+        stats.reads = 0;
+    }
+    if (!text.empty() || repeat_reads_other != 0) {
+        LOG_INFO(HW_GPU,
+                 "Texture cache: CPU reads of images it read before, over 30 s (no flush, they read "
+                 "the last download): {}{}",
+                 text.empty() ? std::string{"none listed"} : text,
+                 repeat_reads_other ? fmt::format("; {} reads of other images", repeat_reads_other)
+                                    : std::string{});
+        repeat_reads_other = 0;
+    }
 }
 
 template <class P>

@@ -746,6 +746,28 @@ private:
     u64 frame_tick = 0;
     FramebufferLookup last_framebuffer_lookup;
     bool logged_read_image_kept{};
+
+    /// CPU reads of images the CPU had read before (no flush: they read what the last download
+    /// left in guest memory), by image, logged every 30 s: how often a game reads them again and
+    /// which bytes, to tell an image it keeps reading from one it read once.
+    struct RepeatReadStats {
+        DAddr cpu_addr{};
+        VideoCore::Surface::PixelFormat format{};
+        u32 width{};
+        u32 height{};
+        u64 bytes{};
+        u64 reads{};
+        u64 min_offset{};
+        u64 max_end{};
+        u64 total_reads{};
+    };
+    static constexpr size_t MAX_REPEAT_READ_IMAGES = 8;
+    std::array<RepeatReadStats, MAX_REPEAT_READ_IMAGES> repeat_reads{};
+    size_t repeat_read_images{};
+    u64 repeat_reads_other{};
+    std::chrono::steady_clock::time_point repeat_reads_logged{};
+    void NoteRepeatRead(const ImageBase& image, DAddr cpu_addr, u64 size);
+    void LogRepeatReads();
     u64 replaced_resized_images = 0;
     u64 reclaimed_overlaps = 0;
     std::array<u64, 6> diag_join{};
