@@ -483,6 +483,13 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config) {
                           (config.rom_learn ? "on" : "off"));
                 continue;
             }
+            if (line == "core_nudge_follow=0" || line == "core_nudge_follow=1") {
+                config.core_nudge_follow = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: core nudge counts lateness from the game's frame "
+                                      "rate "} +
+                          (config.core_nudge_follow ? "on" : "off"));
+                continue;
+            }
             if (line == "core_nudge=0" || line == "core_nudge=1") {
                 config.core_nudge = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: core nudge "} + (config.core_nudge ? "on" : "off"));

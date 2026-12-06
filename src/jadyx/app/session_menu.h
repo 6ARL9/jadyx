@@ -83,6 +83,10 @@ private:
         work();
         if (!was_paused) ResumeGuest();
     }
+    /// Writes what every guest thread runs and waits on to the diag (Kernel::GuestProbe), with the
+    /// guest running under the menu for the second it takes: a game that still draws but no longer
+    /// plays (characters frozen, the controller ignored) shows nothing to the freeze watch.
+    void ProbeGuest();
     void DrawMenu();
     void SyncKeyboard();
     void KeyboardPress(std::optional<KeyboardReply> reply);

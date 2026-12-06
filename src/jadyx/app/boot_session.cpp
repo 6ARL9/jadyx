@@ -617,9 +617,11 @@ void GameSession::StartGuest() {
                                          .stall_stride = 1,
                                          .threads = "CPUCore",
                                          .stall_only = true,
-                                         .nudge_only = true});
+                                         .nudge_only = true,
+                                         .follow_frame_rate = config.core_nudge_follow});
         WriteDiag("step: core nudge on, the emulated cores every 2 ms while a frame is " +
-                  std::to_string(config.core_nudge_ms) + " ms late");
+                  std::to_string(config.core_nudge_ms) + " ms late" +
+                  (config.core_nudge_follow ? " (at 60 fps; later for a slower game)" : ""));
     }
     // Run the guest. CpuManager spins up guest threads; dynarmic compiles + executes their code.
     // A resume's screen stays over it until the game presents.

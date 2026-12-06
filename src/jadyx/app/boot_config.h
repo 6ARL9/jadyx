@@ -284,6 +284,9 @@ struct BootConfig {
     bool core_nudge{};
     /// "core_nudge_ms=": how late a frame is before the cores are nudged (10-100).
     u32 core_nudge_ms{22};
+    /// "core_nudge_follow=1": core_nudge_ms is how late a frame is at 60 fps; a game at 30 fps is
+    /// late 16.7 ms later (Common::SamplingProfiler::Options::follow_frame_rate).
+    bool core_nudge_follow{};
     /// "scratch_release_s=N" (0-600): the large upload scratch of the texture cache goes back to
     /// the system after N seconds unused (VideoCommon::scratch_release_seconds; 0 keeps it).
     u32 scratch_release_s{};

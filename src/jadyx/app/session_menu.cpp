@@ -19,6 +19,7 @@
 #include "common/string_util.h"
 #include "core/core.h"
 #include "core/file_sys/control_metadata.h"
+#include "core/hle/kernel/guest_probe.h"
 #include "core/loader/loader.h"
 #include "core/memory/cheat_engine.h"
 #include "input_common/drivers/virtual_amiibo.h"
@@ -87,6 +88,15 @@ void SessionMenu::ResumeGuest() {
     if (!guest_paused) return;
     void(system.Run());
     guest_paused = false;
+}
+
+void SessionMenu::ProbeGuest() {
+    if (memory_edit_open) return;
+    const bool was_paused = guest_paused;
+    ResumeGuest();
+    std::string report = Kernel::GuestProbe::Report(system.Kernel(), 3, std::chrono::milliseconds{300});
+    if (was_paused) PauseGuest();
+    WriteDiag("menu: guest probe with the screenshot:\n" + report);
 }
 
 void SessionMenu::DrawMenu() {
@@ -570,6 +580,7 @@ void SessionMenu::SaveMenuScreenshot() {
         if (const auto name = SaveScreenshot(game_frame, folder)) {
             menu->SetScreenshotNote(I18n::Format(I18n::Text::MenuScreenshotSaved, {*name}));
             WriteDiag("menu: screenshot saved as " + I18n::ToUtf8(*name));
+            ProbeGuest();
         } else {
             menu->SetScreenshotNote(std::wstring{I18n::Tr(I18n::Text::MenuScreenshotFailed)});
             WriteDiag("menu: screenshot could not be saved");

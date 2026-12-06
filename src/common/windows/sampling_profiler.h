@@ -49,6 +49,11 @@ struct Options {
     /// likeliest reason is that a resumed thread is placed again by the scheduler, away from a
     /// busy SMT sibling it was stuck next to. Writes no file; logs its counts every window.
     bool nudge_only{};
+    /// The lateness counts from the game's own frame period instead of 60 fps: stall_ms is how late
+    /// a frame is at 60 fps, and a game whose frames come every 33 ms (30 fps) is late past
+    /// stall_ms + 16.7 ms. The period is the median of the last 8 frame intervals (from 12 ms).
+    /// Without it, every frame of a 30 fps game passes 22 ms and the cores are nudged all the time.
+    bool follow_frame_rate{};
     /// File the windows are appended to; truncated by Start.
     std::filesystem::path output;
 };

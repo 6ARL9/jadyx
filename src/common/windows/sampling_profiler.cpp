@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -36,6 +37,33 @@ constexpr u32 STATE_STRIDE = 25;
 constexpr u64 SLOW_CAPTURE_NS = CaptureBackoff::SLOW_NS;
 
 std::atomic<u64> g_last_frame_ns{};
+/// The last frame intervals, for Options::follow_frame_rate.
+constexpr u32 FRAME_INTERVALS = 8;
+std::array<std::atomic<u64>, FRAME_INTERVALS> g_frame_intervals{};
+std::atomic<u32> g_frame_interval_slot{};
+/// Intervals shorter than this are a frame presented twice in a row, not the game's period.
+constexpr u64 MIN_FRAME_PERIOD_NS = 12'000'000;
+constexpr u64 MAX_FRAME_PERIOD_NS = 100'000'000;
+constexpr u64 PERIOD_60_FPS_NS = 16'666'667;
+
+/// The game's frame period: the median of the recent intervals that are not a double present.
+u64 GameFramePeriodNs() {
+    std::array<u64, FRAME_INTERVALS> values{};
+    size_t count = 0;
+    for (const std::atomic<u64>& interval : g_frame_intervals) {
+        const u64 value = interval.load(std::memory_order_relaxed);
+        if (value >= MIN_FRAME_PERIOD_NS) {
+            values[count++] = value;
+        }
+    }
+    if (count == 0) {
+        return PERIOD_60_FPS_NS;
+    }
+    // The lower median: one quick frame after a late one, or one hitch, does not move it.
+    const auto middle = values.begin() + (count - 1) / 2;
+    std::nth_element(values.begin(), middle, values.begin() + count);
+    return std::min(*middle, MAX_FRAME_PERIOD_NS);
+}
 
 u64 NowNs() {
     return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -483,6 +511,8 @@ private:
         state_queries = 0;
         state_queries_ns = 0;
         stall_ticks = 0;
+        late_ns_sum = 0;
+        late_ns_samples = 0;
         for (ThreadEntry* entry : threads) {
             entry->window_cpu_start = CpuTime100ns(entry->handle);
             entry->running_samples = 0;
@@ -498,7 +528,16 @@ private:
         // A frame late by far: every thread, blocked or not, so the stacks show what holds it up.
         // Cycles are read every tick, so "ran" means since the previous tick.
         const u64 frame = g_last_frame_ns.load(std::memory_order_relaxed);
-        if (frame != 0 && NowNs() - frame > stall_ns) {
+        u64 late_ns = stall_ns;
+        if (options.follow_frame_rate) {
+            const u64 period = GameFramePeriodNs();
+            if (period > PERIOD_60_FPS_NS) {
+                late_ns += period - PERIOD_60_FPS_NS;
+            }
+            late_ns_sum += late_ns;
+            ++late_ns_samples;
+        }
+        if (frame != 0 && NowNs() - frame > late_ns) {
             ++stall_ticks;
             const bool sample = ++stall_tick_counter % options.stall_stride == 0;
             if (sample && !options.nudge_only) {
@@ -772,10 +811,16 @@ private:
 
     void WriteWindow() {
         if (options.nudge_only) {
+            const double late_ms =
+                late_ns_samples ? static_cast<double>(late_ns_sum) / 1e6 /
+                                      static_cast<double>(late_ns_samples)
+                                : static_cast<double>(options.stall_ms);
             LOG_INFO(Common,
-                     "core nudge: {} ticks with a frame over {} ms late, {} threads nudged "
+                     "core nudge: {} ticks with a frame over {:.1f} ms late{}, {} threads nudged "
                      "({:.1f} us held on average, {:.1f} us at most)",
-                     stall_ticks, options.stall_ms, suspensions,
+                     stall_ticks, late_ms,
+                     options.follow_frame_rate ? " (following the game's frame rate)" : "",
+                     suspensions,
                      suspensions ? static_cast<double>(suspended_ns) / 1e3 /
                                        static_cast<double>(suspensions)
                                  : 0.0,
@@ -1115,6 +1160,9 @@ private:
     std::vector<DWORD64> frame_pool;
     u64 stall_ns{};
     u64 stall_ticks{};
+    /// follow_frame_rate: the lateness used by each tick of the window, to report its average.
+    u64 late_ns_sum{};
+    u64 late_ns_samples{};
     u32 stall_tick_counter{};
     NtQuerySystemInformationFn query_system_information{};
     std::vector<u8> state_buffer;
@@ -1220,7 +1268,13 @@ void SetGuestCodeReader(GuestCodeReader reader, u64 code_base) {
 }
 
 void NoteFrame() {
-    g_last_frame_ns.store(NowNs(), std::memory_order_relaxed);
+    const u64 now = NowNs();
+    const u64 previous = g_last_frame_ns.exchange(now, std::memory_order_relaxed);
+    if (previous != 0 && now > previous) {
+        const u32 slot =
+            g_frame_interval_slot.fetch_add(1, std::memory_order_relaxed) % FRAME_INTERVALS;
+        g_frame_intervals[slot].store(now - previous, std::memory_order_relaxed);
+    }
 }
 
 u64 LastFrameNs() {
