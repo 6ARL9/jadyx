@@ -65,6 +65,22 @@ void PinCurrentThread(const char* name);
 /// Returns how many threads moved.
 std::size_t RepinNamedThreads();
 
+/// The guest core the map places by name ("CPUCore_<n>", the first such entry: the one given a
+/// physical core of its own), or -1 when the map places none.
+[[nodiscard]] int MappedGuestCore();
+
+/// Gives the map's place of MappedGuestCore() to guest core `core` instead (an entry already
+/// naming `core` takes the old name), then places every named thread again. Returns false, with
+/// nothing changed, when the pin is not a map, the map places no guest core or already this one.
+bool MoveMappedGuestCore(int core);
+
+/// boot.cfg "cpu_pin_follow=1": the place MappedGuestCore() has follows the emulated core that is
+/// busiest (runs guest code the most, its idle waits left out) over the last windows. Call
+/// FollowBusiestGuestCore often (every composite): it measures every 5 s and moves after three
+/// windows in a row, then holds still for 30 s. Returns a line to log when it measured.
+void SetCpuPinFollow(bool follow);
+[[nodiscard]] std::string FollowBusiestGuestCore();
+
 /// The physical cores and logical processors the plan uses, and the threads placed so far.
 [[nodiscard]] std::string CpuPinReport();
 

@@ -490,6 +490,9 @@ struct BootConfig {
     Common::Windows::CpuPin cpu_pin{Common::Windows::CpuPin::Map};
     /// A cpu_pin key in boot.cfg: it wins over the fixed core map setting.
     bool cpu_pin_from_boot_cfg{};
+    /// "cpu_pin_follow=1": the map's place for a guest core follows the busiest emulated core
+    /// (Common::Windows::FollowBusiestGuestCore).
+    bool cpu_pin_follow{};
     /// Settings > Graphics "Fixed core map" (the game's own over the global one): the topology
     /// map instead of the default, which pins only the GPU thread.
     bool fixed_core_map{};

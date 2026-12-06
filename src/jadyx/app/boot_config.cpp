@@ -842,6 +842,13 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config) {
                 WriteDiag("boot.cfg: cpu_pin " + value);
                 continue;
             }
+            if (line == "cpu_pin_follow=0" || line == "cpu_pin_follow=1") {
+                config.cpu_pin_follow = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: the guest core with a physical core of its own "
+                                      "follows the busiest one "} +
+                          (config.cpu_pin_follow ? "on" : "off"));
+                continue;
+            }
             if (line == "cpu_pin=topology" || line.starts_with("cpu_pin=map:")) {
                 const std::string_view map = line == "cpu_pin=topology" ?
                     Common::Windows::CpuPinTopology : std::string_view{line}.substr(12);

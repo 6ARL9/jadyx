@@ -17,6 +17,7 @@
 #include "video_core/renderer_d3d12/diagnostics/d3d12_wave_selftest.h"
 #include "common/settings.h"
 #ifdef _WIN32
+#include "common/windows/cpu_pin.h"
 #include "common/windows/sampling_profiler.h"
 #endif
 #include "core/frontend/emu_window.h"
@@ -341,6 +342,14 @@ void RendererD3D12::Composite(std::span<const Tegra::FramebufferConfig> framebuf
             if (black_watch) {
                 black_watch->Poll(scheduler);
             }
+#ifdef _WIN32
+            // cpu_pin_follow: measures every 5 s, moves a guest core's place when another core
+            // has been the busiest for three windows.
+            if (const std::string follow = Common::Windows::FollowBusiestGuestCore();
+                !follow.empty()) {
+                LOG_INFO(Render, "D3D12: {}", follow);
+            }
+#endif
             const auto present_end = std::chrono::steady_clock::now();
             using Ms = std::chrono::duration<double, std::milli>;
             RecordPacing(Ms(wait_end - wait_start).count(), Ms(present_end - wait_end).count());

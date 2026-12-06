@@ -221,6 +221,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
                                         : "step: core map GPU thread only, the rest float");
     }
     Common::Windows::SetCpuPin(config.cpu_pin);
+    Common::Windows::SetCpuPinFollow(config.cpu_pin_follow);
     if (config.cpu_probe) Jadyx::RunCpuProbe(WriteDiag);
     ApplyHeadlessBootSettings(config.null_renderer ? BootSurface{} : surface);
     // After the System settings, which turn the overlay on when the player has it on.

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -9,11 +10,13 @@
 #include <cstring>
 #include <charconv>
 #include <mutex>
+#include <string>
 #include <string_view>
 #include <vector>
 
 #include <windows.h>
 
+#include "common/host_stalls.h"
 #include "common/windows/cpu_pin.h"
 
 namespace Common::Windows {
@@ -419,6 +422,166 @@ std::string NamedThreadCpuReport(std::size_t limit) {
                   uses[i].thread->where;
     }
     return report;
+}
+
+int MappedGuestCore() {
+    std::scoped_lock lk{g_placed_mutex};
+    for (const MapEntry& entry : g_map) {
+        if (entry.name.starts_with("CPUCore_")) {
+            return GuestCore(entry.name.c_str());
+        }
+    }
+    return -1;
+}
+
+bool MoveMappedGuestCore(int core) {
+    if (g_pin.load(std::memory_order_relaxed) != CpuPin::Map || core < 0) {
+        return false;
+    }
+    {
+        std::scoped_lock lk{g_placed_mutex};
+        const auto own = std::find_if(g_map.begin(), g_map.end(), [](const MapEntry& entry) {
+            return entry.name.starts_with("CPUCore_");
+        });
+        if (own == g_map.end()) {
+            return false;
+        }
+        const std::string name = "CPUCore_" + std::to_string(core);
+        if (own->name == name) {
+            return false;
+        }
+        for (MapEntry& entry : g_map) {
+            if (entry.name == name) {
+                entry.name = own->name;
+            }
+        }
+        own->name = name;
+    }
+    RepinNamedThreads();
+    return true;
+}
+
+namespace {
+
+struct Follow {
+    static constexpr std::uint64_t WINDOW_US = 5'000'000;
+    static constexpr int WINDOWS_TO_MOVE = 3;
+    static constexpr int HOLD_WINDOWS = 6;
+    /// The busiest core must run this much more of the time than the one placed now.
+    static constexpr double MARGIN = 0.08;
+    /// And at least this much: below it no core limits the frame.
+    static constexpr double FLOOR = 0.5;
+
+    std::mutex mutex;
+    std::uint64_t last_us{};
+    std::array<std::uint64_t, Common::HostStalls::NUM_CORES> last_idle{};
+    std::array<double, Common::HostStalls::NUM_CORES> average{};
+    bool primed{};
+    int candidate{-1};
+    int streak{};
+    int hold{};
+    std::uint64_t moves{};
+    std::uint64_t windows{};
+};
+
+std::atomic<bool> g_follow{false};
+Follow g_follow_state;
+
+} // namespace
+
+void SetCpuPinFollow(bool follow) {
+    // Each game starts over: a library session runs several in one process.
+    std::scoped_lock lk{g_follow_state.mutex};
+    g_follow_state.last_us = 0;
+    g_follow_state.average = {};
+    g_follow_state.primed = false;
+    g_follow_state.candidate = -1;
+    g_follow_state.streak = 0;
+    g_follow_state.hold = 0;
+    g_follow_state.moves = 0;
+    g_follow_state.windows = 0;
+    g_follow.store(follow, std::memory_order_relaxed);
+}
+
+std::string FollowBusiestGuestCore() {
+    if (!g_follow.load(std::memory_order_relaxed) ||
+        g_pin.load(std::memory_order_relaxed) != CpuPin::Map) {
+        return {};
+    }
+    Follow& state = g_follow_state;
+    const std::uint64_t now = Common::HostStalls::NowUs();
+    std::unique_lock lk{state.mutex, std::try_to_lock};
+    if (!lk.owns_lock() || (state.last_us != 0 && now - state.last_us < Follow::WINDOW_US)) {
+        return {};
+    }
+    constexpr std::size_t CORES = Common::HostStalls::NUM_CORES;
+    std::array<std::uint64_t, CORES> idle{};
+    for (std::size_t core = 0; core < CORES; ++core) {
+        idle[core] = Common::HostStalls::IdleUs(core, now);
+    }
+    if (state.last_us == 0) {
+        state.last_us = now;
+        state.last_idle = idle;
+        return {};
+    }
+    const double span = static_cast<double>(now - state.last_us);
+    std::array<double, CORES> busy{};
+    for (std::size_t core = 0; core < CORES; ++core) {
+        const std::uint64_t idled =
+            idle[core] >= state.last_idle[core] ? idle[core] - state.last_idle[core] : 0;
+        busy[core] = std::clamp(1.0 - static_cast<double>(idled) / span, 0.0, 1.0);
+        state.average[core] = state.primed ? 0.5 * state.average[core] + 0.5 * busy[core]
+                                           : busy[core];
+    }
+    state.primed = true;
+    state.last_us = now;
+    state.last_idle = idle;
+    ++state.windows;
+
+    const int holder = MappedGuestCore();
+    std::size_t best = 0;
+    for (std::size_t core = 1; core < CORES; ++core) {
+        if (state.average[core] > state.average[best]) {
+            best = core;
+        }
+    }
+    std::string moved;
+    if (state.hold > 0) {
+        --state.hold;
+        state.streak = 0;
+    } else if (holder >= 0 && static_cast<int>(best) != holder &&
+               state.average[best] >= Follow::FLOOR &&
+               state.average[best] >=
+                   state.average[static_cast<std::size_t>(holder) % CORES] + Follow::MARGIN) {
+        state.streak = state.candidate == static_cast<int>(best) ? state.streak + 1 : 1;
+        state.candidate = static_cast<int>(best);
+        if (state.streak >= Follow::WINDOWS_TO_MOVE &&
+            MoveMappedGuestCore(static_cast<int>(best))) {
+            ++state.moves;
+            state.streak = 0;
+            state.hold = Follow::HOLD_WINDOWS;
+            moved = " | moved: guest core " + std::to_string(best) + " gets the place of core " +
+                    std::to_string(holder);
+        }
+    } else {
+        state.streak = 0;
+        state.candidate = -1;
+    }
+    if (moved.empty() && state.windows % 6 != 1) {
+        return {};
+    }
+    std::string line = "core follow: emulated cores busy";
+    for (std::size_t core = 0; core < CORES; ++core) {
+        line += " " + std::to_string(core) + "=" +
+                std::to_string(static_cast<int>(busy[core] * 100.0 + 0.5)) + "%";
+    }
+    line += " (averaged";
+    for (std::size_t core = 0; core < CORES; ++core) {
+        line += " " + std::to_string(static_cast<int>(state.average[core] * 100.0 + 0.5)) + "%";
+    }
+    line += "), own place: guest core " + std::to_string(MappedGuestCore()) + ", " +
+            std::to_string(state.moves) + " moves" + moved;
+    return line;
 }
 
 std::string CpuPinReport() {
