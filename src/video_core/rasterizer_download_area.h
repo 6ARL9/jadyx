@@ -30,6 +30,23 @@ inline void SetExactGpuReads(bool enabled) {
     exact_gpu_reads.store(enabled, std::memory_order_relaxed);
 }
 
+/// boot.cfg "read_images_kept=1": an image the guest CPU has read (a luminance readback, a small
+/// ring of them) is downloaded again after every GPU write to it, up to READ_IMAGE_KEPT_BYTES. The
+/// first read of an image flushes it and marks it read; later reads find no flush to do and rely
+/// on downloads queued when the image is bound as a render target, which other writes (blits,
+/// compute, a render target bound once and drawn to every frame) never queue: the guest then read
+/// the first frame's values for the whole session.
+inline std::atomic<bool> read_images_kept{false};
+inline constexpr u64 READ_IMAGE_KEPT_BYTES = 256 * 1024;
+
+inline bool ReadImagesKept() {
+    return read_images_kept.load(std::memory_order_relaxed);
+}
+
+inline void SetReadImagesKept(bool enabled) {
+    read_images_kept.store(enabled, std::memory_order_relaxed);
+}
+
 /// Advanced before every fence and syncpoint the GPU thread signals while exact GPU reads are on. A
 /// CPU read that skips the flush check because an earlier read checked the same area must not skip
 /// it once the guest can have learned of GPU work done after that check.

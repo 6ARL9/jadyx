@@ -4,6 +4,7 @@
 #include "video_core/renderer_d3d12/d3d12_texture_cache_internal.h"
 
 #include <algorithm>
+#include <atomic>
 #include <iterator>
 #include <utility>
 #include <boost/container/small_vector.hpp>
@@ -1375,6 +1376,24 @@ void TextureCacheRuntime::BlitWithinImage(ImageView& dst, ImageView& src,
         TypelessFamily(src_format.srv) != TypelessFamily(image.ResourceFormat())) {
         WarnOnce(logged_self_blit, "blit within one {} image ({} -> {}) skipped", image_format,
                  src.format, dst.format);
+        // What the skipped blits are (a shadow atlas copying one cascade into another, a depth
+        // downsample): the first few, with their rectangles and levels.
+        static std::atomic<u32> described{0};
+        if (described.fetch_add(1, std::memory_order_relaxed) < 6) {
+            const CopyPlace src_place = ViewCopyPlace(image, src);
+            const CopyPlace dst_place = ViewCopyPlace(image, dst);
+            LOG_INFO(Render,
+                     "D3D12: skipped blit within one {} image {}x{} ({} levels, {} layers): "
+                     "subresource {} ({},{})-({},{}) of {}x{} -> subresource {} ({},{})-({},{}) "
+                     "of {}x{}, {} filter",
+                     image_format, image.info.size.width, image.info.size.height,
+                     image.info.resources.levels, image.info.resources.layers,
+                     src_place.subresource, src_region.start.x, src_region.start.y,
+                     src_region.end.x, src_region.end.y, src_place.width, src_place.height,
+                     dst_place.subresource, dst_region.start.x, dst_region.start.y,
+                     dst_region.end.x, dst_region.end.y, dst_place.width, dst_place.height,
+                     filter == Tegra::Engines::Fermi2D::Filter::Bilinear ? "bilinear" : "point");
+        }
         return;
     }
     const s32 dst_width = dst_region.end.x - dst_region.start.x;

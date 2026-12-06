@@ -842,6 +842,13 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config) {
                 WriteDiag("boot.cfg: cpu_pin " + value);
                 continue;
             }
+            if (line == "read_images_kept=0" || line == "read_images_kept=1") {
+                config.read_images_kept = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: images the CPU reads downloaded again after each "
+                                      "GPU write "} +
+                          (config.read_images_kept ? "on" : "off"));
+                continue;
+            }
             if (line == "cheat_restore=0" || line == "cheat_restore=1") {
                 config.cheat_restore = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: cheats turned off give the game's code its own "

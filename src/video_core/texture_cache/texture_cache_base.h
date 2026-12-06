@@ -599,6 +599,9 @@ private:
     /// Mark an image as modified from the GPU
     void MarkModification(ImageBase& image) noexcept;
 
+    /// read_images_kept: queues a download of an image the CPU reads, after a GPU write to it.
+    void QueueReadImageDownload(ImageId image_id);
+
     /// Synchronize image aliases, copying data if needed
     void SynchronizeAliases(ImageId image_id);
 
@@ -738,6 +741,7 @@ private:
     u64 modification_tick = 0;
     u64 frame_tick = 0;
     FramebufferLookup last_framebuffer_lookup;
+    bool logged_read_image_kept{};
     u64 replaced_resized_images = 0;
     u64 reclaimed_overlaps = 0;
     std::array<u64, 6> diag_join{};

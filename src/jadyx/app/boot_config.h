@@ -496,6 +496,9 @@ struct BootConfig {
     /// "cheat_restore=1": when the cheat list changes, the game's code gets its own bytes back
     /// where cheats wrote it (Core::Memory::SetCheatRestore).
     bool cheat_restore{};
+    /// "read_images_kept=1": images the CPU reads are downloaded again after each GPU write
+    /// (VideoCore::SetReadImagesKept).
+    bool read_images_kept{};
     /// Settings > Graphics "Fixed core map" (the game's own over the global one): the topology
     /// map instead of the default, which pins only the GPU thread.
     bool fixed_core_map{};

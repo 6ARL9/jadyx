@@ -27,6 +27,7 @@
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/perf_counters.h"
 #include "video_core/present_diag.h"
+#include "video_core/rasterizer_download_area.h"
 #include "video_core/frame_trace.h"
 #include "video_core/readback_trace.h"
 #include "video_core/texture_cache/blit_coverage.h"
@@ -462,6 +463,7 @@ typename P::ImageView& TextureCache<P>::GetImageView(u32 index) noexcept {
 template <class P>
 void TextureCache<P>::MarkModification(ImageId id) noexcept {
     MarkModification(slot_images[id]);
+    QueueReadImageDownload(id);
 }
 
 template <class P>
@@ -3973,6 +3975,10 @@ u64 TextureCache<P>::HostSizeBytes(const ImageBase& image) const noexcept {
 
 template <class P>
 void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
+    // A download queued for it would read a slot reused by another image.
+    std::erase_if(uncommitted_downloads, [image_id](const PendingDownload& pending) {
+        return pending.is_swizzle && pending.object_id == image_id;
+    });
     ImageBase& image = slot_images[image_id];
     for (const auto& async_decode : async_decodes) {
         if (async_decode->image_id == image_id) {
@@ -4216,8 +4222,35 @@ void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool 
     }
     if (is_modification) {
         MarkModification(image);
+        QueueReadImageDownload(image_id);
     }
     lru_cache.Touch(image.lru_index, frame_tick);
+}
+
+template <class P>
+void TextureCache<P>::QueueReadImageDownload(ImageId image_id) {
+    if constexpr (IMPLEMENTS_ASYNC_DOWNLOADS) {
+        const Image& image = slot_images[image_id];
+        if (!image.info.forced_flushed || !VideoCore::ReadImagesKept() ||
+            image.unswizzled_size_bytes > VideoCore::READ_IMAGE_KEPT_BYTES) {
+            return;
+        }
+        for (const PendingDownload& pending : uncommitted_downloads) {
+            if (pending.is_swizzle && pending.object_id == image_id) {
+                return;
+            }
+        }
+        uncommitted_downloads.emplace_back(PendingDownload{true, 0, image_id});
+        VideoCore::Perf::Add(VideoCore::Perf::Counter::ReadImagesKept, 1);
+        if (!logged_read_image_kept) {
+            logged_read_image_kept = true;
+            LOG_INFO(HW_GPU,
+                     "Texture cache: the CPU reads {} {}x{} at {:#x}; it is downloaded again after "
+                     "each GPU write (read_images_kept)",
+                     image.info.format, image.info.size.width, image.info.size.height,
+                     image.cpu_addr);
+        }
+    }
 }
 
 template <class P>

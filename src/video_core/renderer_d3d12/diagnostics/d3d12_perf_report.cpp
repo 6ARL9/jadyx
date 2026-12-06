@@ -343,7 +343,8 @@ std::string DescribeFrameChain(const VideoCore::Perf::Snapshot& d) {
         "left after GPU writes, {} slow loads would be inline ({} mismatches), {} flushes of "
         "unmarked memory | display: {} presents, {} over 25 ms apart ({:.1f} ms past a vblank); "
         "DXGI showed {} images in {} vblanks | screen: {} black frames sampled, {} composites "
-        "held, {} other images picked, {} GPU-drawn images replaced by guest memory",
+        "held, {} other images picked, {} GPU-drawn images replaced by guest memory, {} downloads "
+        "of images the CPU reads",
         get(Counter::GuestFramesQueued), get(Counter::Vsyncs), get(Counter::VsyncsLost),
         get(Counter::VsyncFrames), Ms(d, Counter::VsyncComposeWaitUs), get(Counter::Composites),
         average_ms(Counter::CompositeLatencyUs, Counter::Composites), get(Counter::CompositesLate),
@@ -363,7 +364,7 @@ std::string DescribeFrameChain(const VideoCore::Perf::Snapshot& d) {
         get(Counter::DisplayPresents), get(Counter::DisplayLatePresents),
         Ms(d, Counter::DisplayLateUs), get(Counter::DisplayShown), get(Counter::DisplayVblanks),
         get(Counter::BlackFrames), get(Counter::PresentHolds), get(Counter::PresentRepicks),
-        get(Counter::GpuContentsReplaced)) +
+        get(Counter::GpuContentsReplaced), get(Counter::ReadImagesKept)) +
         " | " + DescribeGuestExits(d);
 }
 
