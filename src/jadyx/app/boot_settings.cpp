@@ -22,6 +22,7 @@
 #include "common/windows/cpu_pin.h"
 #include "common/windows/timed_wait_profile.h"
 #include "common/windows/timer_resolution.h"
+#include "core/memory/cheat_engine.h"
 #include "core/hle/service/filesystem/fsp/fs_i_storage.h"
 #include "core/arm/cpu_profile.h"
 #include "core/arm/dynarmic/arm_dynarmic.h"
@@ -222,6 +223,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     }
     Common::Windows::SetCpuPin(config.cpu_pin);
     Common::Windows::SetCpuPinFollow(config.cpu_pin_follow);
+    Core::Memory::SetCheatRestore(config.cheat_restore);
     if (config.cpu_probe) Jadyx::RunCpuProbe(WriteDiag);
     ApplyHeadlessBootSettings(config.null_renderer ? BootSurface{} : surface);
     // After the System settings, which turn the overlay on when the player has it on.

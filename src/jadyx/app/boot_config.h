@@ -493,6 +493,9 @@ struct BootConfig {
     /// "cpu_pin_follow=1": the map's place for a guest core follows the busiest emulated core
     /// (Common::Windows::FollowBusiestGuestCore).
     bool cpu_pin_follow{};
+    /// "cheat_restore=1": when the cheat list changes, the game's code gets its own bytes back
+    /// where cheats wrote it (Core::Memory::SetCheatRestore).
+    bool cheat_restore{};
     /// Settings > Graphics "Fixed core map" (the game's own over the global one): the topology
     /// map instead of the default, which pins only the GPU thread.
     bool fixed_core_map{};

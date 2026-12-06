@@ -842,6 +842,13 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config) {
                 WriteDiag("boot.cfg: cpu_pin " + value);
                 continue;
             }
+            if (line == "cheat_restore=0" || line == "cheat_restore=1") {
+                config.cheat_restore = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: cheats turned off give the game's code its own "
+                                      "bytes back "} +
+                          (config.cheat_restore ? "on" : "off"));
+                continue;
+            }
             if (line == "cpu_pin_follow=0" || line == "cpu_pin_follow=1") {
                 config.cpu_pin_follow = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: the guest core with a physical core of its own "

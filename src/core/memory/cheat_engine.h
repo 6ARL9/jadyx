@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -31,9 +32,87 @@ struct EventType;
 
 namespace Core::Memory {
 
+/// boot.cfg "cheat_restore=1": what the cheats wrote into the game's code (its modules: the main
+/// one and the others in the code region) goes back to the game's own bytes when the cheat list
+/// changes, where the game has not changed them since. A cheat turned off stops writing but
+/// leaves its last values in memory; a patched instruction or a setting the game reads (a frame
+/// rate cap, a resolution) stays in effect until the game itself writes it. Writes into the heap
+/// stay: those are game state (health, money) the player keeps. The cheats still on write their
+/// bytes again in the same tick.
+void SetCheatRestore(bool enabled);
+[[nodiscard]] bool CheatRestore();
+
+/// The game's own bytes under what the cheats wrote. Timing thread only (the VM's).
+class CheatWrites {
+public:
+    /// Bytes kept at most; later writes are not undone.
+    static constexpr size_t MAX_BYTES = 64 * 1024;
+
+    /// Before the VM writes size bytes at address: keeps the bytes there now the first time.
+    void BeforeWrite(VAddr address, const u8* current, const void* data, u64 size);
+
+    struct Result {
+        u64 restored{}; ///< bytes given back to the game
+        u64 changed{};  ///< bytes the game wrote since: left as they are
+        u64 runs{};     ///< places (contiguous runs) restored
+        bool overflowed{};
+    };
+    /// Writes the game's bytes back where memory still holds what the cheats wrote, through
+    /// write(address, data, size); read(address, data, size) reads memory. Forgets them all.
+    template <typename Read, typename Write>
+    Result Restore(Read&& read, Write&& write);
+
+    [[nodiscard]] bool Empty() const noexcept {
+        return bytes.empty();
+    }
+
+private:
+    struct Byte {
+        u8 original;
+        u8 written;
+    };
+    std::map<VAddr, Byte> bytes;
+    bool overflowed{};
+};
+
+template <typename Read, typename Write>
+CheatWrites::Result CheatWrites::Restore(Read&& read, Write&& write) {
+    Result result{.overflowed = overflowed};
+    auto it = bytes.begin();
+    while (it != bytes.end()) {
+        // One run of consecutive addresses at a time: read once, write once.
+        const VAddr start = it->first;
+        std::vector<Byte> run;
+        for (VAddr next = start; it != bytes.end() && it->first == next; ++it, ++next) {
+            run.push_back(it->second);
+        }
+        std::vector<u8> now(run.size());
+        read(start, now.data(), now.size());
+        std::vector<u8> back = now;
+        bool any = false;
+        for (size_t i = 0; i < run.size(); ++i) {
+            if (now[i] == run[i].written) {
+                back[i] = run[i].original;
+                any |= back[i] != now[i];
+                ++result.restored;
+            } else {
+                ++result.changed;
+            }
+        }
+        if (any) {
+            write(start, back.data(), back.size());
+            ++result.runs;
+        }
+    }
+    bytes.clear();
+    overflowed = false;
+    return result;
+}
+
 class StandardVmCallbacks : public DmntCheatVm::Callbacks {
 public:
-    StandardVmCallbacks(System& system_, const CheatProcessMetadata& metadata_);
+    StandardVmCallbacks(System& system_, const CheatProcessMetadata& metadata_,
+                        CheatWrites& writes_);
     ~StandardVmCallbacks() override;
 
     void MemoryReadUnsafe(VAddr address, void* data, u64 size) override;
@@ -44,13 +123,19 @@ public:
     void DebugLog(u8 id, u64 value) override;
     void CommandLog(std::string_view data) override;
 
+    /// Gives the game's code back its own bytes (cheat_restore); see CheatWrites::Restore.
+    CheatWrites::Result RestoreWrites();
+
 private:
     bool IsAddressInRange(VAddr address) const;
+    /// The game's code: its main module and the code region the others are in.
+    bool IsCodeAddress(VAddr address) const;
 
     Kernel::KProcess* GetProcess() const;
 
     const CheatProcessMetadata& metadata;
     Core::System& system;
+    CheatWrites& writes;
     mutable Kernel::KProcess* cached_process{};
     mutable u64 cached_process_id{};
 };
@@ -71,6 +156,8 @@ public:
 private:
     void FrameCallback(std::chrono::nanoseconds ns_late);
 
+    CheatWrites writes; ///< Before vm: its callbacks keep a reference.
+    StandardVmCallbacks* callbacks{};
     DmntCheatVm vm;
     CheatProcessMetadata metadata;
 

@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstring>
 #include <locale>
 #include "common/hex_util.h"
 #include "common/swap.h"
@@ -24,10 +25,34 @@
 namespace Core::Memory {
 namespace {
 constexpr auto CHEAT_ENGINE_NS = std::chrono::nanoseconds{1000000000 / 12};
+std::atomic<bool> cheat_restore{false};
 } // Anonymous namespace
 
-StandardVmCallbacks::StandardVmCallbacks(System& system_, const CheatProcessMetadata& metadata_)
-    : metadata{metadata_}, system{system_} {}
+void SetCheatRestore(bool enabled) {
+    cheat_restore.store(enabled, std::memory_order_relaxed);
+}
+
+bool CheatRestore() {
+    return cheat_restore.load(std::memory_order_relaxed);
+}
+
+void CheatWrites::BeforeWrite(VAddr address, const u8* current, const void* data, u64 size) {
+    const auto* const written = static_cast<const u8*>(data);
+    for (u64 i = 0; i < size; ++i) {
+        const auto [it, inserted] = bytes.try_emplace(address + i, Byte{current[i], written[i]});
+        if (!inserted) {
+            it->second.written = written[i];
+        } else if (bytes.size() > MAX_BYTES) {
+            // Past the cap the write still happens; it just is not undone.
+            bytes.erase(it);
+            overflowed = true;
+        }
+    }
+}
+
+StandardVmCallbacks::StandardVmCallbacks(System& system_, const CheatProcessMetadata& metadata_,
+                                         CheatWrites& writes_)
+    : metadata{metadata_}, system{system_}, writes{writes_} {}
 
 StandardVmCallbacks::~StandardVmCallbacks() = default;
 
@@ -64,9 +89,40 @@ void StandardVmCallbacks::MemoryWriteUnsafe(VAddr address, const void* data, u64
         return;
     }
 
+    if (size <= 8 && CheatRestore() && IsCodeAddress(address)) {
+        u8 current[8]{};
+        process->GetMemory().ReadBlock(address, current, size);
+        writes.BeforeWrite(address, current, data, size);
+    }
     if (process->GetMemory().WriteBlock(address, data, size)) {
         Core::InvalidateInstructionCacheRange(process, address, size);
     }
+}
+
+bool StandardVmCallbacks::IsCodeAddress(VAddr in) const {
+    const auto inside = [in](const MemoryRegionExtents& extents) {
+        return in >= extents.base && in < extents.base + extents.size;
+    };
+    // The code region holds the heap and alias regions on some layouts: those stay out.
+    return (inside(metadata.main_nso_extents) || inside(metadata.aslr_extents)) &&
+           !inside(metadata.heap_extents) && !inside(metadata.alias_extents);
+}
+
+CheatWrites::Result StandardVmCallbacks::RestoreWrites() {
+    auto* const process = this->GetProcess();
+    if (process == nullptr) {
+        return writes.Restore([](VAddr, u8* data, size_t size) { std::memset(data, 0, size); },
+                              [](VAddr, const u8*, size_t) {});
+    }
+    return writes.Restore(
+        [process](VAddr address, u8* data, size_t size) {
+            process->GetMemory().ReadBlock(address, data, size);
+        },
+        [process](VAddr address, const u8* data, size_t size) {
+            if (process->GetMemory().WriteBlock(address, data, size)) {
+                Core::InvalidateInstructionCacheRange(process, address, size);
+            }
+        });
 }
 
 u64 StandardVmCallbacks::HidKeysDown() {
@@ -131,9 +187,19 @@ bool StandardVmCallbacks::IsAddressInRange(VAddr in) const {
     return true;
 }
 
+namespace {
+std::unique_ptr<StandardVmCallbacks> MakeCallbacks(System& system, const CheatProcessMetadata& metadata,
+                                                   CheatWrites& writes,
+                                                   StandardVmCallbacks*& raw) {
+    auto callbacks = std::make_unique<StandardVmCallbacks>(system, metadata, writes);
+    raw = callbacks.get();
+    return callbacks;
+}
+} // Anonymous namespace
+
 CheatEngine::CheatEngine(System& system_, std::vector<CheatEntry> cheats_,
                          const std::array<u8, 0x20>& build_id_)
-    : vm{std::make_unique<StandardVmCallbacks>(system_, metadata)},
+    : vm{MakeCallbacks(system_, metadata, writes, callbacks)},
       cheats(std::move(cheats_)), core_timing{system_.CoreTiming()}, system{system_} {
     metadata.main_nso_build_id = build_id_;
 }
@@ -195,6 +261,16 @@ void CheatEngine::FrameCallback(std::chrono::nanoseconds ns_late) {
         return;
     }
     if (is_pending_reload.exchange(false)) {
+        if (!writes.Empty()) {
+            // The game's code gets its own bytes back before the new list runs; the cheats
+            // still on write theirs again just below, in this same tick.
+            const CheatWrites::Result result = callbacks->RestoreWrites();
+            LOG_INFO(CheatEngine,
+                     "Cheats changed: {} bytes of the game's code given back in {} places, {} "
+                     "left as the game rewrote them{}",
+                     result.restored, result.runs, result.changed,
+                     result.overflowed ? "; some writes were past the limit and stay" : "");
+        }
         std::scoped_lock lock{cheats_mutex};
         if (!vm.LoadProgram(cheats)) {
             LOG_ERROR(CheatEngine, "Enabled cheats need {} opcodes, more than the VM holds ({})",
