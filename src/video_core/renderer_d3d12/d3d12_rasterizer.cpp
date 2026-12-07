@@ -30,6 +30,7 @@
 #include "video_core/renderer_d3d12/d3d12_async_pipelines.h"
 #include "video_core/renderer_d3d12/d3d12_barrier_batch.h"
 #include "video_core/renderer_d3d12/d3d12_draw_metrics.h"
+#include "video_core/renderer_d3d12/d3d12_guest_lock_gate.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_key_tracking.h"
 #include "video_core/renderer_d3d12/d3d12_rasterizer.h"
 #include "video_core/geometry_hunt.h"
@@ -52,7 +53,7 @@ public:
             return;
         }
         const auto start = std::chrono::steady_clock::now();
-        mutex.lock();
+        GuestLockGate::LockAsGuest(mutex);
         const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
                             std::chrono::steady_clock::now() - start)
                             .count();
@@ -471,6 +472,7 @@ void RasterizerD3D12::DrawRun(bool is_indexed, u32 instance_count,
         DrawVertexTextureRuns(*pipeline, is_indexed, instance_count);
         return;
     }
+    GuestLockGate::LetGuestsIn();
     const DrawMetrics::CacheLockTimer lock_timer;
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
     lock_timer.Locked();
@@ -907,6 +909,7 @@ void RasterizerD3D12::DispatchCompute() {
         }
         NoteComputeDispatch(hash, count);
     }
+    GuestLockGate::LetGuestsIn();
     std::scoped_lock lock{texture_cache.mutex, buffer_cache.mutex};
     PipelineBindings bindings;
     std::vector<TracedBuffer> full_buffers;
@@ -1322,6 +1325,7 @@ void RasterizerD3D12::BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAdd
         buffer_cache.BindGraphicsUniformBuffer(stage, index, address, size);
         return;
     }
+    GuestLockGate::LetGuestsIn();
     std::scoped_lock lock{buffer_cache.mutex};
     buffer_cache.BindGraphicsUniformBuffer(stage, index, address, size);
 }

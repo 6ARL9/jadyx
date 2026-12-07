@@ -11,6 +11,7 @@
 #include "video_core/memory_manager.h"
 #include "video_core/perf_counters.h"
 #include "video_core/renderer_d3d12/d3d12_log.h"
+#include "video_core/renderer_d3d12/d3d12_guest_lock_gate.h"
 #include "video_core/renderer_d3d12/d3d12_rasterizer.h"
 #include "video_core/renderer_d3d12/d3d12_scheduler.h"
 
@@ -28,6 +29,7 @@ void RasterizerD3D12::DrawTexture() {
     SCOPE_EXIT {
         gpu.TickWork();
     };
+    GuestLockGate::LetGuestsIn();
     std::scoped_lock lock{texture_cache.mutex};
     texture_cache.SynchronizeDescriptors(false);
     texture_cache.UpdateRenderTargets(false);
@@ -113,6 +115,7 @@ void RasterizerD3D12::Clear(u32 layer_count) {
         hunt.Outcome(Hunt::Outcome::Conditional);
         return;
     }
+    GuestLockGate::LetGuestsIn();
     std::scoped_lock lock{texture_cache.mutex};
     texture_cache.UpdateRenderTargets(true);
     const Framebuffer* const framebuffer = texture_cache.GetFramebuffer();

@@ -602,6 +602,7 @@ if (ENABLE_D3D12)
         renderer_d3d12/d3d12_resource_utils.cpp
         renderer_d3d12/d3d12_resource_utils.h
         renderer_d3d12/d3d12_rasterizer.cpp
+        renderer_d3d12/d3d12_guest_lock_gate.h
         renderer_d3d12/d3d12_rasterizer.h
         renderer_d3d12/d3d12_rasterizer_clear.cpp
         renderer_d3d12/d3d12_rasterizer_indirect.cpp

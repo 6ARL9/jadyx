@@ -36,6 +36,17 @@ inline void SetExactGpuReads(bool enabled) {
 /// on downloads queued when the image is bound as a render target, which other writes (blits,
 /// compute, a render target bound once and drawn to every frame) never queue: the guest then read
 /// the first frame's values for the whole session.
+/// boot.cfg "guest_lock_first=1" (D3D12::GuestLockGate).
+inline std::atomic<bool> guest_lock_first{false};
+
+inline bool GuestLockFirst() {
+    return guest_lock_first.load(std::memory_order_relaxed);
+}
+
+inline void SetGuestLockFirst(bool enabled) {
+    guest_lock_first.store(enabled, std::memory_order_relaxed);
+}
+
 inline std::atomic<bool> read_images_kept{false};
 /// boot.cfg "read_images_kept_kib=N": the largest image kept current (256 KiB unless set). Bayonetta 2
 /// reads a ring of four 3.6 MiB depth images along with its 32x32 luminance ring.

@@ -849,6 +849,13 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config) {
                 WriteDiag("boot.cfg: cpu_pin " + value);
                 continue;
             }
+            if (line == "guest_lock_first=0" || line == "guest_lock_first=1") {
+                config.guest_lock_first = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: a guest core waiting for a cache lock gets it "
+                                      "before the next draw "} +
+                          (config.guest_lock_first ? "on" : "off"));
+                continue;
+            }
             if (line.starts_with("read_images_kept_kib=")) {
                 const unsigned long parsed =
                     std::strtoul(line.substr(line.find('=') + 1).c_str(), nullptr, 10);

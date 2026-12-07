@@ -318,6 +318,8 @@ enum class Counter : size_t {
     ReadImagesKept,         ///< read_images_kept: downloads queued for images the CPU reads
     ReadImagesKeptBytes,    ///< their bytes
     ReadImagesKeptUs,       ///< time the GPU thread spent writing them to guest memory
+    GpuLetGuestsIn,         ///< guest_lock_first: times the GPU thread let a waiting guest lock first
+    GpuLetGuestsInUs,       ///< and the time it waited for that
     Count,
 };
 

@@ -160,6 +160,7 @@ void BlackWatch::Poll(Scheduler& scheduler) {
 void BlackWatch::Process(const Slot& slot, const u8* data) {
     u32 bright = 0;
     u32 luma_sum = 0;
+    u32 dark = 0;
     for (u32 sample = 0; sample < SAMPLES; ++sample) {
         const u8* const row = data + sample * SAMPLE_STRIDE;
         u32 sum = 0;
@@ -169,6 +170,17 @@ void BlackWatch::Process(const Slot& slot, const u8* data) {
         const u32 mean = sum / SAMPLE_PIXELS;
         luma_sum += mean;
         bright += mean > DARK_LUMA ? 1 : 0;
+        dark += mean < 16 ? 1 : 0;
+    }
+    if (bright > BRIGHT_ALLOWED) {
+        const u32 frame_luma = luma_sum / SAMPLES;
+        const size_t bucket = frame_luma < 16 ? 0 : frame_luma < 32 ? 1 : frame_luma < 64 ? 2
+                              : frame_luma < 128 ? 3 : 4;
+        ++luma_buckets[bucket];
+        lit_luma_sum += frame_luma;
+        ++lit_frames;
+        dark_samples += dark;
+        lit_samples += SAMPLES;
     }
     const Result result{
         .time = slot.time,
@@ -293,6 +305,24 @@ void BlackWatch::LogSummary() {
              sampled, black_frames, runs, longest_ms, in_run ? ", one under way" : "", holds_total,
              VideoCore::Perf::ReadCounter(Counter::PresentRepicks),
              VideoCore::Perf::ReadCounter(Counter::GpuContentsReplaced));
+    if (lit_frames != 0) {
+        const auto percent = [this](u64 count) {
+            return 100.0 * static_cast<double>(count) / static_cast<double>(lit_frames);
+        };
+        LOG_INFO(Render,
+                 "D3D12 brightness over the last minute: {} frames not black, mean luma {:.1f} of "
+                 "255; frames by mean luma: under 16 {:.0f}%, 16-31 {:.0f}%, 32-63 {:.0f}%, "
+                 "64-127 {:.0f}%, 128+ {:.0f}%; {:.0f}% of the samples under 16",
+                 lit_frames, static_cast<double>(lit_luma_sum) / static_cast<double>(lit_frames),
+                 percent(luma_buckets[0]), percent(luma_buckets[1]), percent(luma_buckets[2]),
+                 percent(luma_buckets[3]), percent(luma_buckets[4]),
+                 100.0 * static_cast<double>(dark_samples) / static_cast<double>(lit_samples));
+    }
+    luma_buckets = {};
+    lit_luma_sum = 0;
+    lit_frames = 0;
+    dark_samples = 0;
+    lit_samples = 0;
 }
 
 } // namespace D3D12

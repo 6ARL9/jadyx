@@ -106,6 +106,13 @@ private:
 
     u64 sampled{};
     u64 black_frames{};
+    /// How bright the frames that were not black were since the last summary: frames by mean luma
+    /// (display values 0-255) under 16, 32, 64, 128 and from 128; their mean; the samples under 16.
+    std::array<u64, 5> luma_buckets{};
+    u64 lit_luma_sum{};
+    u64 lit_frames{};
+    u64 dark_samples{};
+    u64 lit_samples{};
     u64 runs{};
     double longest_ms{};
     u64 last_cache_frame{};

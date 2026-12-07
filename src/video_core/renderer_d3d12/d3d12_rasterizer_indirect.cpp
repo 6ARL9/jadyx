@@ -12,6 +12,7 @@
 #include "video_core/memory_manager.h"
 #include "video_core/perf_counters.h"
 #include "video_core/renderer_d3d12/d3d12_draw_metrics.h"
+#include "video_core/renderer_d3d12/d3d12_guest_lock_gate.h"
 #include "video_core/renderer_d3d12/d3d12_rasterizer.h"
 #include "video_core/renderer_d3d12/d3d12_resource_utils.h"
 #include "video_core/renderer_d3d12/d3d12_scheduler.h"
@@ -97,6 +98,7 @@ void RasterizerD3D12::DrawIndirect() {
                       pipeline->Key().unique_hashes[5]);
         return;
     }
+    GuestLockGate::LetGuestsIn();
     const DrawMetrics::CacheLockTimer lock_timer;
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
     lock_timer.Locked();
@@ -397,6 +399,7 @@ void RasterizerD3D12::DrawByteCount(const IndirectParams& params) {
                       pipeline->Key().unique_hashes[5]);
         return;
     }
+    GuestLockGate::LetGuestsIn();
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
     // With the indirect state set, Configure also synchronizes the byte count.
     PipelineBindings bindings;

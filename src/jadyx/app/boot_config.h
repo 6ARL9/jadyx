@@ -505,6 +505,9 @@ struct BootConfig {
     /// "read_images_kept_kib=N" (4-16384): the largest image read_images_kept keeps current
     /// (VideoCore::SetReadImageKeptBytes); 256 KiB unless set.
     u32 read_images_kept_kib{256};
+    /// "guest_lock_first=1": a guest core waiting for a cache lock gets it before the GPU thread's
+    /// next draw (D3D12::GuestLockGate).
+    bool guest_lock_first{};
     /// Settings > Graphics "Fixed core map" (the game's own over the global one): the topology
     /// map instead of the default, which pins only the GPU thread.
     bool fixed_core_map{};
