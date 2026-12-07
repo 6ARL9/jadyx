@@ -316,6 +316,8 @@ enum class Counter : size_t {
     VicUs,                  ///< and the time in them
     VicNoFrame,             ///< VIC runs with no new decoded frame (the last one shown again)
     ReadImagesKept,         ///< read_images_kept: downloads queued for images the CPU reads
+    ReadImagesKeptBytes,    ///< their bytes
+    ReadImagesKeptUs,       ///< time the GPU thread spent writing them to guest memory
     Count,
 };
 

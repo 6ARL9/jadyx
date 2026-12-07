@@ -4,7 +4,6 @@
 #include <windows.h>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -37,33 +36,10 @@ constexpr u32 STATE_STRIDE = 25;
 constexpr u64 SLOW_CAPTURE_NS = CaptureBackoff::SLOW_NS;
 
 std::atomic<u64> g_last_frame_ns{};
-/// The last frame intervals, for Options::follow_frame_rate.
-constexpr u32 FRAME_INTERVALS = 8;
-std::array<std::atomic<u64>, FRAME_INTERVALS> g_frame_intervals{};
-std::atomic<u32> g_frame_interval_slot{};
-/// Intervals shorter than this are a frame presented twice in a row, not the game's period.
-constexpr u64 MIN_FRAME_PERIOD_NS = 12'000'000;
-constexpr u64 MAX_FRAME_PERIOD_NS = 100'000'000;
+/// The game's swap interval (vblanks per frame it asks for), for Options::follow_frame_rate.
+std::atomic<u32> g_swap_interval{1};
 constexpr u64 PERIOD_60_FPS_NS = 16'666'667;
-
-/// The game's frame period: the median of the recent intervals that are not a double present.
-u64 GameFramePeriodNs() {
-    std::array<u64, FRAME_INTERVALS> values{};
-    size_t count = 0;
-    for (const std::atomic<u64>& interval : g_frame_intervals) {
-        const u64 value = interval.load(std::memory_order_relaxed);
-        if (value >= MIN_FRAME_PERIOD_NS) {
-            values[count++] = value;
-        }
-    }
-    if (count == 0) {
-        return PERIOD_60_FPS_NS;
-    }
-    // The lower median: one quick frame after a late one, or one hitch, does not move it.
-    const auto middle = values.begin() + (count - 1) / 2;
-    std::nth_element(values.begin(), middle, values.begin() + count);
-    return std::min(*middle, MAX_FRAME_PERIOD_NS);
-}
+constexpr u32 MAX_SWAP_INTERVAL = 4;
 
 u64 NowNs() {
     return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -530,10 +506,11 @@ private:
         const u64 frame = g_last_frame_ns.load(std::memory_order_relaxed);
         u64 late_ns = stall_ns;
         if (options.follow_frame_rate) {
-            const u64 period = GameFramePeriodNs();
-            if (period > PERIOD_60_FPS_NS) {
-                late_ns += period - PERIOD_60_FPS_NS;
-            }
+            // A game that asks for 30 fps is late 16.7 ms later; one at 60 fps that runs slower
+            // is not, so the nudge still acts on its long frames.
+            const u32 swap_interval =
+                std::clamp<u32>(g_swap_interval.load(std::memory_order_relaxed), 1, MAX_SWAP_INTERVAL);
+            late_ns += u64{swap_interval - 1} * PERIOD_60_FPS_NS;
             late_ns_sum += late_ns;
             ++late_ns_samples;
         }
@@ -1268,13 +1245,11 @@ void SetGuestCodeReader(GuestCodeReader reader, u64 code_base) {
 }
 
 void NoteFrame() {
-    const u64 now = NowNs();
-    const u64 previous = g_last_frame_ns.exchange(now, std::memory_order_relaxed);
-    if (previous != 0 && now > previous) {
-        const u32 slot =
-            g_frame_interval_slot.fetch_add(1, std::memory_order_relaxed) % FRAME_INTERVALS;
-        g_frame_intervals[slot].store(now - previous, std::memory_order_relaxed);
-    }
+    g_last_frame_ns.store(NowNs(), std::memory_order_relaxed);
+}
+
+void NoteSwapInterval(u32 swap_interval) {
+    g_swap_interval.store(swap_interval, std::memory_order_relaxed);
 }
 
 u64 LastFrameNs() {

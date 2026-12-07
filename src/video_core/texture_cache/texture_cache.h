@@ -1065,6 +1065,7 @@ template <class P>
 std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(DAddr cpu_addr,
                                                                                u64 size) {
     std::optional<VideoCore::RasterizerDownloadArea> area{};
+    bool page_probe = false;
     ForEachImageInRegion(cpu_addr, size, [&](ImageId, ImageBase& image) {
         if (False(image.flags & ImageFlagBits::GpuModified)) {
             return;
@@ -1082,16 +1083,22 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
             image_view.flags |= ImageViewFlagBits::PreemtiveDownload;
         }
         if (image.info.forced_flushed) {
-            NoteRepeatRead(image, cpu_addr, size);
+            page_probe |= NoteRepeatRead(image, cpu_addr, size);
         }
         area->preemtive &= image.info.forced_flushed;
         image.info.forced_flushed = true;
     });
+    if (area && area->preemtive && page_probe) {
+        // Only the page read: a read of another page of the image comes here too, and shows how
+        // much of it the CPU reads (the per-core area cache hides reads inside the area it holds).
+        area->start_address = Common::AlignDown(cpu_addr, Core::Memory::YUZU_PAGESIZE);
+        area->end_address = Common::AlignUp(cpu_addr + size, Core::Memory::YUZU_PAGESIZE);
+    }
     return area;
 }
 
 template <class P>
-void TextureCache<P>::NoteRepeatRead(const ImageBase& image, DAddr cpu_addr, u64 size) {
+bool TextureCache<P>::NoteRepeatRead(const ImageBase& image, DAddr cpu_addr, u64 size) {
     RepeatReadStats* stats = nullptr;
     for (size_t index = 0; index < repeat_read_images; ++index) {
         if (repeat_reads[index].cpu_addr == image.cpu_addr) {
@@ -1112,7 +1119,7 @@ void TextureCache<P>::NoteRepeatRead(const ImageBase& image, DAddr cpu_addr, u64
             }
             if (!stats) {
                 ++repeat_reads_other;
-                return;
+                return false;
             }
         }
         *stats = RepeatReadStats{.cpu_addr = image.cpu_addr,
@@ -1131,6 +1138,11 @@ void TextureCache<P>::NoteRepeatRead(const ImageBase& image, DAddr cpu_addr, u64
     ++stats->total_reads;
     stats->min_offset = (std::min)(stats->min_offset, offset);
     stats->max_end = (std::max)(stats->max_end, offset + size);
+    if (stats->page_probes < PAGE_PROBES) {
+        ++stats->page_probes;
+        return true;
+    }
+    return false;
 }
 
 template <class P>
@@ -1147,13 +1159,14 @@ void TextureCache<P>::LogRepeatReads() {
             continue;
         }
         const bool kept = VideoCore::ReadImagesKept() &&
-                          stats.bytes <= VideoCore::READ_IMAGE_KEPT_BYTES;
+                          stats.bytes <= VideoCore::ReadImageKeptBytes();
         text += fmt::format("{}{:#x} {} {}x{}: {} reads ({} in all), bytes {:#x}-{:#x} of {} KiB, {}",
                             text.empty() ? "" : "; ", stats.cpu_addr, stats.format,
                             stats.width, stats.height, stats.reads, stats.total_reads,
                             stats.min_offset, stats.max_end, stats.bytes >> 10,
                             kept ? "kept current" : "not kept current");
         stats.reads = 0;
+        stats.page_probes = 0;
     }
     if (!text.empty() || repeat_reads_other != 0) {
         LOG_INFO(HW_GPU,
@@ -1516,7 +1529,14 @@ void TextureCache<P>::PopAsyncFlushes() {
                 std::span<u8> download_span =
                     download_buffer.mapped_span.subspan(download_buffer.offset);
                 const VideoCommon::GeoHunt::WriterScope geo_writer{VideoCommon::GeoHunt::Writer::TextureDownload};
+                const auto swizzle_start = std::chrono::steady_clock::now();
                 SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, download_span, swizzle_data_buffer);
+                if (download_info.kept) {
+                    VideoCore::Perf::Add(VideoCore::Perf::Counter::ReadImagesKeptUs,
+                                         static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                                              std::chrono::steady_clock::now() - swizzle_start)
+                                                              .count()));
+                }
                 ReadbackTrace::Log("image async", image.cpu_addr, image.unswizzled_size_bytes,
                                    download_span.first((std::min<size_t>)(
                                        download_span.size(), image.unswizzled_size_bytes)),
@@ -4324,7 +4344,7 @@ void TextureCache<P>::QueueReadImageDownload(ImageId image_id) {
     if constexpr (IMPLEMENTS_ASYNC_DOWNLOADS) {
         const Image& image = slot_images[image_id];
         if (!image.info.forced_flushed || !VideoCore::ReadImagesKept() ||
-            image.unswizzled_size_bytes > VideoCore::READ_IMAGE_KEPT_BYTES) {
+            image.unswizzled_size_bytes > VideoCore::ReadImageKeptBytes()) {
             return;
         }
         for (const PendingDownload& pending : uncommitted_downloads) {
@@ -4332,8 +4352,10 @@ void TextureCache<P>::QueueReadImageDownload(ImageId image_id) {
                 return;
             }
         }
-        uncommitted_downloads.emplace_back(PendingDownload{true, 0, image_id});
+        uncommitted_downloads.emplace_back(
+            PendingDownload{.is_swizzle = true, .async_buffer_id = 0, .object_id = image_id, .kept = true});
         VideoCore::Perf::Add(VideoCore::Perf::Counter::ReadImagesKept, 1);
+        VideoCore::Perf::Add(VideoCore::Perf::Counter::ReadImagesKeptBytes, image.unswizzled_size_bytes);
         if (!logged_read_image_kept) {
             logged_read_image_kept = true;
             LOG_INFO(HW_GPU,

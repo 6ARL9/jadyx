@@ -849,6 +849,18 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config) {
                 WriteDiag("boot.cfg: cpu_pin " + value);
                 continue;
             }
+            if (line.starts_with("read_images_kept_kib=")) {
+                const unsigned long parsed =
+                    std::strtoul(line.substr(line.find('=') + 1).c_str(), nullptr, 10);
+                if (parsed >= 4 && parsed <= 16384) {
+                    config.read_images_kept_kib = static_cast<u32>(parsed);
+                    WriteDiag("boot.cfg: images the CPU reads kept current up to " +
+                              std::to_string(parsed) + " KiB");
+                } else {
+                    WriteDiag("boot.cfg: invalid " + line + " (4-16384), ignored");
+                }
+                continue;
+            }
             if (line == "read_images_kept=0" || line == "read_images_kept=1") {
                 config.read_images_kept = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: images the CPU reads downloaded again after each "

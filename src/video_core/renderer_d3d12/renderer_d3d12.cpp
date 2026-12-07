@@ -229,6 +229,8 @@ void RendererD3D12::Composite(std::span<const Tegra::FramebufferConfig> framebuf
     last_framebuffers.assign(framebuffers.begin(), framebuffers.end());
 #ifdef _WIN32
     Common::SamplingProfiler::NoteFrame();
+    Common::SamplingProfiler::NoteSwapInterval(static_cast<u32>(
+        std::max(1, VideoCore::Perf::guest_swap_interval.load(std::memory_order_relaxed))));
 #endif
     if (!present_failed) {
         try {

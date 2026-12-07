@@ -344,7 +344,7 @@ std::string DescribeFrameChain(const VideoCore::Perf::Snapshot& d) {
         "unmarked memory | display: {} presents, {} over 25 ms apart ({:.1f} ms past a vblank); "
         "DXGI showed {} images in {} vblanks | screen: {} black frames sampled, {} composites "
         "held, {} other images picked, {} GPU-drawn images replaced by guest memory, {} downloads "
-        "of images the CPU reads",
+        "of images the CPU reads ({:.1f} MiB, written back in {:.1f} ms)",
         get(Counter::GuestFramesQueued), get(Counter::Vsyncs), get(Counter::VsyncsLost),
         get(Counter::VsyncFrames), Ms(d, Counter::VsyncComposeWaitUs), get(Counter::Composites),
         average_ms(Counter::CompositeLatencyUs, Counter::Composites), get(Counter::CompositesLate),
@@ -364,7 +364,9 @@ std::string DescribeFrameChain(const VideoCore::Perf::Snapshot& d) {
         get(Counter::DisplayPresents), get(Counter::DisplayLatePresents),
         Ms(d, Counter::DisplayLateUs), get(Counter::DisplayShown), get(Counter::DisplayVblanks),
         get(Counter::BlackFrames), get(Counter::PresentHolds), get(Counter::PresentRepicks),
-        get(Counter::GpuContentsReplaced), get(Counter::ReadImagesKept)) +
+        get(Counter::GpuContentsReplaced), get(Counter::ReadImagesKept),
+        static_cast<double>(get(Counter::ReadImagesKeptBytes)) / (1024.0 * 1024.0),
+        static_cast<double>(get(Counter::ReadImagesKeptUs)) / 1000.0) +
         " | " + DescribeGuestExits(d);
 }
 

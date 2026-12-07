@@ -502,6 +502,9 @@ struct BootConfig {
     /// "read_images_kept=1": images the CPU reads are downloaded again after each GPU write
     /// (VideoCore::SetReadImagesKept).
     bool read_images_kept{};
+    /// "read_images_kept_kib=N" (4-16384): the largest image read_images_kept keeps current
+    /// (VideoCore::SetReadImageKeptBytes); 256 KiB unless set.
+    u32 read_images_kept_kib{256};
     /// Settings > Graphics "Fixed core map" (the game's own over the global one): the topology
     /// map instead of the default, which pins only the GPU thread.
     bool fixed_core_map{};

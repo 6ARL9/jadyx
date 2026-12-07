@@ -37,7 +37,17 @@ inline void SetExactGpuReads(bool enabled) {
 /// compute, a render target bound once and drawn to every frame) never queue: the guest then read
 /// the first frame's values for the whole session.
 inline std::atomic<bool> read_images_kept{false};
-inline constexpr u64 READ_IMAGE_KEPT_BYTES = 256 * 1024;
+/// boot.cfg "read_images_kept_kib=N": the largest image kept current (256 KiB unless set). Bayonetta 2
+/// reads a ring of four 3.6 MiB depth images along with its 32x32 luminance ring.
+inline std::atomic<u64> read_image_kept_bytes{256 * 1024};
+
+inline u64 ReadImageKeptBytes() {
+    return read_image_kept_bytes.load(std::memory_order_relaxed);
+}
+
+inline void SetReadImageKeptBytes(u64 bytes) {
+    read_image_kept_bytes.store(bytes, std::memory_order_relaxed);
+}
 
 inline bool ReadImagesKept() {
     return read_images_kept.load(std::memory_order_relaxed);

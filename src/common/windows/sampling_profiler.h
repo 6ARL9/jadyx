@@ -49,10 +49,12 @@ struct Options {
     /// likeliest reason is that a resumed thread is placed again by the scheduler, away from a
     /// busy SMT sibling it was stuck next to. Writes no file; logs its counts every window.
     bool nudge_only{};
-    /// The lateness counts from the game's own frame period instead of 60 fps: stall_ms is how late
-    /// a frame is at 60 fps, and a game whose frames come every 33 ms (30 fps) is late past
-    /// stall_ms + 16.7 ms. The period is the median of the last 8 frame intervals (from 12 ms).
-    /// Without it, every frame of a 30 fps game passes 22 ms and the cores are nudged all the time.
+    /// The lateness counts from the frame rate the game asks for (its swap interval, NoteSwapInterval)
+    /// instead of 60 fps: stall_ms is how late a frame is at 60 fps, and a game at 30 fps is late
+    /// past stall_ms + 16.7 ms. Without it, every frame of a 30 fps game passes 22 ms and the cores
+    /// are nudged all the time. Not the measured frame rate: a 60 fps game running at 45 fps is
+    /// still late past stall_ms (0.4.4.42 measured it, and Bayonetta 2's slow parts lost the
+    /// nudges and some 10 fps).
     bool follow_frame_rate{};
     /// File the windows are appended to; truncated by Start.
     std::filesystem::path output;
@@ -71,6 +73,10 @@ void Stop();
 /// without a processor: the "threadstate" lines tell which), and the system's view of each
 /// thread's state is counted. Cheap; safe before Start.
 void NoteFrame();
+
+/// The game's swap interval (vblanks per frame it asks for: 1 for 60 fps, 2 for 30 fps), for
+/// Options::follow_frame_rate.
+void NoteSwapInterval(u32 swap_interval);
 
 /// Steady-clock time of the last NoteFrame, in ns; 0 before the first frame.
 [[nodiscard]] u64 LastFrameNs();

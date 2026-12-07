@@ -699,6 +699,8 @@ private:
         /// image now. The aligned bytes it took in the staging buffer, so the offsets still add up.
         bool dropped{};
         size_t dropped_bytes{};
+        /// Queued by read_images_kept: its write-back is timed.
+        bool kept{};
     };
 
     Common::SlotVector<Image> slot_images;
@@ -760,13 +762,18 @@ private:
         u64 min_offset{};
         u64 max_end{};
         u64 total_reads{};
+        /// Reads of this window answered with the page read instead of the whole image, so the next
+        /// read of another page is seen too (PAGE_PROBES at most).
+        u32 page_probes{};
     };
+    static constexpr u32 PAGE_PROBES = 64;
     static constexpr size_t MAX_REPEAT_READ_IMAGES = 8;
     std::array<RepeatReadStats, MAX_REPEAT_READ_IMAGES> repeat_reads{};
     size_t repeat_read_images{};
     u64 repeat_reads_other{};
     std::chrono::steady_clock::time_point repeat_reads_logged{};
-    void NoteRepeatRead(const ImageBase& image, DAddr cpu_addr, u64 size);
+    /// Returns whether this read should be answered with its page only (a page probe).
+    bool NoteRepeatRead(const ImageBase& image, DAddr cpu_addr, u64 size);
     void LogRepeatReads();
     u64 replaced_resized_images = 0;
     u64 reclaimed_overlaps = 0;

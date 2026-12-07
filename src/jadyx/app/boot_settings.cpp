@@ -225,6 +225,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     Common::Windows::SetCpuPinFollow(config.cpu_pin_follow);
     Core::Memory::SetCheatRestore(config.cheat_restore);
     VideoCore::SetReadImagesKept(config.read_images_kept);
+    VideoCore::SetReadImageKeptBytes(u64{config.read_images_kept_kib} * 1024);
     if (config.cpu_probe) Jadyx::RunCpuProbe(WriteDiag);
     ApplyHeadlessBootSettings(config.null_renderer ? BootSurface{} : surface);
     // After the System settings, which turn the overlay on when the player has it on.
