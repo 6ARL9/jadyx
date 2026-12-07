@@ -497,6 +497,8 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     VideoCommon::CpuWriteQueue::SetMergeWrites(config.cpu_write_merge);
     VideoCommon::CpuWriteQueue::SetTryFirst(config.cpu_write_try_first);
     Common::DisplayClock::follow.store(config.vsync_follow_display, std::memory_order_relaxed);
+    Common::DisplayClock::audio_follow.store(config.audio_follow_display,
+                                             std::memory_order_relaxed);
     Tegra::Texture::SetSharedImageTasks(config.image_tasks_shared);
     VideoCommon::PresentDiag::present_pick.store(config.present_pick, std::memory_order_relaxed);
     VideoCommon::PresentDiag::present_hold.store(config.present_hold, std::memory_order_relaxed);

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <chrono>
+
 #include <array>
 #include <memory>
 #include <mutex>
@@ -54,6 +56,16 @@ private:
     u32 max_frames{};
     std::vector<float> planes;  ///< GameChannels planes of max_frames; sized once at start.
     std::vector<s16> scratch;   ///< One stream's interleaved 5.1 for a period; sized once.
+    /// The device's frames when the guest's are played at Common::DisplayClock::AudioRate():
+    /// GameChannels planes of max_frames, linearly interpolated from `planes`.
+    std::vector<float> resampled;
+    std::array<float, Surround::GameChannels> history{};        ///< Each plane's last guest frame,
+    std::array<float, Surround::GameChannels> history_before{}; ///< and the one before it.
+    double rate_carry{};       ///< The fraction of a guest frame owed to the next period.
+    u64 guest_frames_played{}; ///< Guest and device frames since the last log line.
+    u64 device_frames_played{};
+    std::chrono::steady_clock::time_point rate_logged{};
+    void Resample(u32 guest_frames, u32 device_frames);
     bool render_attempted{};
     bool com_initialized{}; ///< By TryCreate's thread; released there, as XAudio2Sink does.
     unsigned long com_thread_id{};

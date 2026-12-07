@@ -3,6 +3,7 @@
 
 #include "audio_core/sink/spatial_sink.h"
 
+#include <cmath>
 #include <algorithm>
 #include <span>
 
@@ -15,6 +16,7 @@
 #include "audio_core/common/common.h"
 #include "audio_core/sink/null_sink.h"
 #include "audio_core/sink/realtime_pacer.h"
+#include "common/display_clock.h"
 #include "audio_core/sink/sink_stream.h"
 #include "audio_core/sink/surround_mix.h"
 #include "common/logging.h"
@@ -231,6 +233,7 @@ bool SpatialSink::StartRendering() {
         render_stream.Reset();
     }
     planes.assign(std::size_t{max_frames} * Surround::GameChannels, 0.0F);
+    resampled.assign(std::size_t{max_frames} * Surround::GameChannels, 0.0F);
     scratch.assign(std::size_t{max_frames} * Surround::GameChannels, 0);
     render_thread = std::jthread{[this](std::stop_token stop_token) { RenderLoop(stop_token); }};
     return render_stream != nullptr;
@@ -271,21 +274,91 @@ bool SpatialSink::RenderPeriod() {
         return false;
     }
     frames = std::min(frames, max_frames);
+    // audio_follow_display: as many guest frames as the display's pace asks for this period.
+    u32 guest_frames = frames;
+    const double rate = Common::DisplayClock::AudioRate();
+    if (rate != 1.0 && frames != 0) {
+        const double wanted = rate_carry + static_cast<double>(frames) * rate;
+        guest_frames = std::clamp<u32>(static_cast<u32>(wanted), 1, max_frames);
+        rate_carry = wanted - static_cast<double>(guest_frames);
+    } else {
+        rate_carry = 0.0;
+    }
     {
         std::scoped_lock lock{mutex};
-        MixStreams(frames);
+        MixStreams(guest_frames);
+    }
+    const float* source = planes.data();
+    if (guest_frames != frames) {
+        Resample(guest_frames, frames);
+        source = resampled.data();
+    } else if (guest_frames != 0) {
+        for (std::size_t channel = 0; channel < history.size(); ++channel) {
+            const float* const plane = planes.data() + channel * max_frames;
+            history_before[channel] = guest_frames > 1 ? plane[guest_frames - 2] : history[channel];
+            history[channel] = plane[guest_frames - 1];
+        }
+    }
+    guest_frames_played += guest_frames;
+    device_frames_played += frames;
+    if (const auto now = std::chrono::steady_clock::now();
+        rate != 1.0 && now - rate_logged >= std::chrono::minutes{1}) {
+        rate_logged = now;
+        LOG_INFO(Audio_Sink,
+                 "Spatial sound: guest audio played at {:.5f} of the device rate to follow the "
+                 "display ({} guest frames in {} device frames since the last line)",
+                 rate, guest_frames_played, device_frames_played);
+        guest_frames_played = 0;
+        device_frames_played = 0;
     }
     for (std::size_t channel = 0; channel < bed.size(); ++channel) {
         BYTE* buffer{};
         UINT32 bytes{};
         if (SUCCEEDED(bed[channel]->GetBuffer(&buffer, &bytes))) {
             Surround::WritePlane(
-                std::span<const float>{planes.data() + channel * max_frames, frames},
+                std::span<const float>{source + channel * max_frames, frames},
                 std::span<float>{reinterpret_cast<float*>(buffer), bytes / sizeof(float)});
         }
     }
     static_cast<void>(render_stream->EndUpdatingAudioObjects());
     return true;
+}
+
+void SpatialSink::Resample(const u32 guest_frames, const u32 device_frames) {
+    // Device frame k sits at guest position (k + 1) * guest / device - 1, -1 being the previous
+    // period's last frame: the last device frame is the last guest frame, so periods join. Four
+    // point (Catmull-Rom) interpolation: linear dulled high frequencies by up to 2 dB as the
+    // position's fraction swept 0-1 about 48 times a second.
+    const double step = static_cast<double>(guest_frames) / static_cast<double>(device_frames);
+    const s64 last = static_cast<s64>(guest_frames) - 1;
+    for (std::size_t channel = 0; channel < history.size(); ++channel) {
+        const float* const in = planes.data() + channel * max_frames;
+        float* const out = resampled.data() + channel * max_frames;
+        const auto sample = [&](s64 index) {
+            if (index < -1) {
+                return history_before[channel];
+            }
+            if (index < 0) {
+                return history[channel];
+            }
+            return in[index > last ? last : index];
+        };
+        for (u32 k = 0; k < device_frames; ++k) {
+            const double position = static_cast<double>(k + 1) * step - 1.0;
+            const s64 index = static_cast<s64>(std::floor(position));
+            const float t = static_cast<float>(position - static_cast<double>(index));
+            const float x0 = sample(index - 1);
+            const float x1 = sample(index);
+            const float x2 = sample(index + 1);
+            const float x3 = sample(index + 2);
+            out[k] = x1 + 0.5F * t *
+                              (x2 - x0 +
+                               t * (2.0F * x0 - 5.0F * x1 + 4.0F * x2 - x3 +
+                                    t * (3.0F * (x1 - x2) + x3 - x0)));
+        }
+        history_before[channel] = guest_frames > 1 ? in[last - 1] : history[channel];
+        history[channel] = in[last];
+    }
 }
 
 void SpatialSink::MixStreams(const u32 frames) {

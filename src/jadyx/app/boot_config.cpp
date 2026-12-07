@@ -645,6 +645,12 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config) {
                           (config.image_tasks_shared ? "on" : "off"));
                 continue;
             }
+            if (line == "audio_follow_display=0" || line == "audio_follow_display=1") {
+                config.audio_follow_display = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: audio played at the display's pace "} +
+                          (config.audio_follow_display ? "on" : "off"));
+                continue;
+            }
             if (line == "vsync_follow_display=0" || line == "vsync_follow_display=1") {
                 config.vsync_follow_display = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: emulated vsync follows the display's measured "
