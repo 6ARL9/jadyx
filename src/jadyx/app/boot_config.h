@@ -511,6 +511,9 @@ struct BootConfig {
     /// "guest_lock_first=1": a guest core waiting for a cache lock gets it before the GPU thread's
     /// next draw (D3D12::GuestLockGate).
     bool guest_lock_first{};
+    /// "download_slices=1": the fence thread lands buffer downloads a slice at a time and lets the
+    /// cache locks go between slices (VideoCore::SetDownloadSlices).
+    bool download_slices{};
     /// Settings > Graphics "Fixed core map" (the game's own over the global one): the topology
     /// map instead of the default, which pins only the GPU thread.
     bool fixed_core_map{};

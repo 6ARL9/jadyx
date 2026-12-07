@@ -32,7 +32,8 @@ inline void Log(const char* kind, u64 address, u64 size, std::span<const u8> dat
     if (count > 400 && (count & 127) != 0) {
         return;
     }
-    const std::span<const u8> checked = data.first((std::min)(data.size(), size_t{1} << 20));
+    // The fence thread lands downloads with the cache locks held: 64 KiB is enough to tell.
+    const std::span<const u8> checked = data.first((std::min)(data.size(), size_t{64} << 10));
     u64 nonzero{};
     u64 hash = 0xcbf29ce484222325ULL;
     for (const u8 byte : checked) {

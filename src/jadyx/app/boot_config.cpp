@@ -855,6 +855,13 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config) {
                 WriteDiag("boot.cfg: cpu_pin " + value);
                 continue;
             }
+            if (line == "download_slices=0" || line == "download_slices=1") {
+                config.download_slices = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: GPU buffer writes landed in guest memory in "
+                                      "slices, letting the cache locks go between them "} +
+                          (config.download_slices ? "on" : "off"));
+                continue;
+            }
             if (line == "guest_lock_first=0" || line == "guest_lock_first=1") {
                 config.guest_lock_first = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: a guest core waiting for a cache lock gets it "

@@ -355,7 +355,9 @@ private:
         {
             VideoCore::FrameTrace::ScopedSpan lock_span{
                 VideoCore::FrameTrace::Event::FenceFlushLockLong, trace_fence, trace_fence != 0};
-            std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
+            std::unique_lock buffer_lock{buffer_cache.mutex, std::defer_lock};
+            std::unique_lock texture_lock{texture_cache.mutex, std::defer_lock};
+            std::lock(buffer_lock, texture_lock);
             lock_span.Finish();
             {
                 const VideoCore::FrameTrace::ScopedSpan span{
@@ -365,7 +367,16 @@ private:
             {
                 const VideoCore::FrameTrace::ScopedSpan span{
                     VideoCore::FrameTrace::Event::FenceBufferFlushLong, trace_fence, trace_fence != 0};
-                buffer_cache.PopAsyncFlushes();
+                // download_slices: between slices the guest cores and the GPU thread take the
+                // locks they are waiting for (VideoCore::DownloadSlices).
+                const u64 slice_bytes =
+                    VideoCore::DownloadSlices() ? VideoCore::DOWNLOAD_SLICE_BYTES : 0;
+                buffer_cache.PopAsyncBuffersSliced(slice_bytes, [&] {
+                    texture_lock.unlock();
+                    buffer_lock.unlock();
+                    std::this_thread::yield();
+                    std::lock(buffer_lock, texture_lock);
+                });
             }
         }
         const VideoCore::FrameTrace::ScopedSpan span{

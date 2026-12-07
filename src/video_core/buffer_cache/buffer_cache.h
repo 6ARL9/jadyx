@@ -889,6 +889,12 @@ void BufferCache<P>::PopAsyncFlushes() {
 
 template <class P>
 void BufferCache<P>::PopAsyncBuffers() {
+    PopAsyncBuffersSliced(0, [] {});
+}
+
+template <class P>
+template <typename LetGo>
+void BufferCache<P>::PopAsyncBuffersSliced(u64 slice_bytes, LetGo&& let_go) {
     if (async_buffers.empty()) {
         return;
     }
@@ -896,6 +902,7 @@ void BufferCache<P>::PopAsyncBuffers() {
         async_buffers.pop_front();
         return;
     }
+    // Deque fronts: appending at the back (the GPU thread, between slices) leaves them in place.
     auto& downloads = pending_downloads.front();
     auto& async_buffer = async_buffers.front();
     const u64 merge_record = pending_records.front();
@@ -915,12 +922,11 @@ void BufferCache<P>::PopAsyncBuffers() {
             func(cursor, end);
         }
     };
-    for (const auto& copy : downloads) {
-        const DAddr device_addr = static_cast<DAddr>(copy.src_offset);
-        const u64 dst_offset = copy.dst_offset - base_offset;
-        const u8* read_mapped_memory = base + dst_offset;
-        async_downloads.ForEachInRange(device_addr, copy.size, [&](DAddr range_start,
-                                                                   DAddr range_end, s32) {
+    u64 landed = 0;
+    // [from, from + size) of the copy that downloaded device_addr's range into read_mapped_memory.
+    // Slices of a copy land and leave async_downloads exactly as the whole copy would.
+    const auto land = [&](DAddr device_addr, const u8* read_mapped_memory, DAddr from, u64 size) {
+        async_downloads.ForEachInRange(from, size, [&](DAddr range_start, DAddr range_end, s32) {
             for_each_current(range_start, range_end, [&](DAddr start, DAddr end) {
                 if (ReadbackTrace::WriteOriginsEnabled() &&
                     memory_tracker.IsRegionCpuModified(start, end - start)) {
@@ -931,15 +937,48 @@ void BufferCache<P>::PopAsyncBuffers() {
                 }
                 LandDownload(start, end - start, &read_mapped_memory[start - device_addr],
                              merge_record);
+                landed += end - start;
                 ReadbackTrace::Log("buffer async", start, end - start,
                                    {&read_mapped_memory[start - device_addr], end - start});
             });
         });
-        async_downloads.Subtract(device_addr, copy.size, [&](DAddr range_start, DAddr range_end) {
+        async_downloads.Subtract(from, size, [&](DAddr range_start, DAddr range_end) {
             for_each_current(range_start, range_end, [&](DAddr start, DAddr end) {
                 SubtractGpuModified(start, end - start);
             });
         });
+    };
+    using Clock = std::chrono::steady_clock;
+    auto held_since = Clock::now();
+    u64 held_us = 0;
+    u64 since_let_go = 0;
+    u64 slices = 0;
+    const auto note_held = [&] {
+        held_us += static_cast<u64>(
+            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - held_since).count());
+    };
+    for (const auto& copy : downloads) {
+        const DAddr device_addr = static_cast<DAddr>(copy.src_offset);
+        const u64 dst_offset = copy.dst_offset - base_offset;
+        const u8* read_mapped_memory = base + dst_offset;
+        if (slice_bytes == 0) {
+            land(device_addr, read_mapped_memory, device_addr, copy.size);
+            continue;
+        }
+        for (u64 done = 0; done < copy.size;) {
+            const u64 size = (std::min)(slice_bytes - (std::min)(since_let_go, slice_bytes - 1),
+                                        copy.size - done);
+            land(device_addr, read_mapped_memory, device_addr + done, size);
+            done += size;
+            since_let_go += size;
+            if (since_let_go >= slice_bytes) {
+                since_let_go = 0;
+                note_held();
+                let_go();
+                ++slices;
+                held_since = Clock::now();
+            }
+        }
     }
     async_buffers_death_ring.emplace_back(*async_buffer);
     async_buffers.pop_front();
@@ -948,6 +987,10 @@ void BufferCache<P>::PopAsyncBuffers() {
     superseded_downloads.pop_front();
     download_shadow.Retire(merge_record);
     ApplyKeptCpuWrites();
+    note_held();
+    VideoCore::Perf::Add(VideoCore::Perf::Counter::BufferLandedBytes, landed);
+    VideoCore::Perf::Add(VideoCore::Perf::Counter::BufferLandUs, held_us);
+    VideoCore::Perf::Add(VideoCore::Perf::Counter::BufferLandSlices, slices);
 }
 
 template <class P>

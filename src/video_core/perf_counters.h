@@ -320,6 +320,9 @@ enum class Counter : size_t {
     ReadImagesKeptUs,       ///< time the GPU thread spent writing them to guest memory
     GpuLetGuestsIn,         ///< guest_lock_first: times the GPU thread let a waiting guest lock first
     GpuLetGuestsInUs,       ///< and the time it waited for that
+    BufferLandedBytes,      ///< GPU buffer writes the fence thread landed in guest memory
+    BufferLandUs,           ///< and the time it held the cache locks for them
+    BufferLandSlices,       ///< download_slices: times it let the cache locks go between slices
     Count,
 };
 

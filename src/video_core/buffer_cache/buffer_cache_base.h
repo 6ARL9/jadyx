@@ -339,6 +339,11 @@ public:
     /// Pop asynchronous downloads
     void PopAsyncFlushes();
     void PopAsyncBuffers();
+    /// PopAsyncBuffers landing about `slice_bytes` at a time (0: all at once), calling `let_go`
+    /// between slices, which may let the cache locks go and take them again. Only the thread that
+    /// pops calls it; others only append to the queues, which keeps the fronts it holds in place.
+    template <typename LetGo>
+    void PopAsyncBuffersSliced(u64 slice_bytes, LetGo&& let_go);
 
     /// Puts downloaded bytes in guest memory. With a baseline, only the words the GPU changed.
     void LandDownload(DAddr start, u64 size, const u8* incoming, u64 record);

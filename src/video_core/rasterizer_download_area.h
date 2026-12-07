@@ -30,12 +30,6 @@ inline void SetExactGpuReads(bool enabled) {
     exact_gpu_reads.store(enabled, std::memory_order_relaxed);
 }
 
-/// boot.cfg "read_images_kept=1": an image the guest CPU has read (a luminance readback, a small
-/// ring of them) is downloaded again after every GPU write to it, up to READ_IMAGE_KEPT_BYTES. The
-/// first read of an image flushes it and marks it read; later reads find no flush to do and rely
-/// on downloads queued when the image is bound as a render target, which other writes (blits,
-/// compute, a render target bound once and drawn to every frame) never queue: the guest then read
-/// the first frame's values for the whole session.
 /// boot.cfg "guest_lock_first=1" (D3D12::GuestLockGate).
 inline std::atomic<bool> guest_lock_first{false};
 
@@ -47,6 +41,29 @@ inline void SetGuestLockFirst(bool enabled) {
     guest_lock_first.store(enabled, std::memory_order_relaxed);
 }
 
+/// boot.cfg "download_slices=1": the fence thread lands the GPU's buffer writes in guest memory
+/// DOWNLOAD_SLICE_BYTES at a time and lets the cache locks go between slices. Each fence downloads
+/// every buffer range the GPU wrote; Bayonetta 3 writes 10-15 MiB a frame while playing, and
+/// landing it (a three-way merge with the CPU's writes) held both cache locks for several ms at a
+/// time: the guest cores waited 1.2-1.5 s of every 7 s window for them when reading memory the GPU
+/// writes, in the windows where the downloads ran at 600-1000 MiB/s and only there.
+inline std::atomic<bool> download_slices{false};
+inline constexpr u64 DOWNLOAD_SLICE_BYTES = 256 * 1024;
+
+inline bool DownloadSlices() {
+    return download_slices.load(std::memory_order_relaxed);
+}
+
+inline void SetDownloadSlices(bool enabled) {
+    download_slices.store(enabled, std::memory_order_relaxed);
+}
+
+/// boot.cfg "read_images_kept=1": an image the guest CPU has read (a luminance readback, a small
+/// ring of them) is downloaded again after every GPU write to it, up to READ_IMAGE_KEPT_BYTES. The
+/// first read of an image flushes it and marks it read; later reads find no flush to do and rely
+/// on downloads queued when the image is bound as a render target, which other writes (blits,
+/// compute, a render target bound once and drawn to every frame) never queue: the guest then read
+/// the first frame's values for the whole session.
 inline std::atomic<bool> read_images_kept{false};
 /// boot.cfg "read_images_kept_kib=N": the largest image kept current (256 KiB unless set). Bayonetta 2
 /// reads a ring of four 3.6 MiB depth images along with its 32x32 luminance ring.
