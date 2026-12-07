@@ -76,6 +76,10 @@ struct CheatNumber {
 /// `entry`'s numbers, each once, in the order the cheat first writes them.
 [[nodiscard]] std::vector<CheatNumber> CheatNumbers(const CheatEntry& entry);
 
+/// `bits` of a `width`-byte store read as a float (4) or double (8) with at most three decimals,
+/// as CheatNumber::decimal says of a cheat's own value.
+[[nodiscard]] bool CheatValueReadsAsDecimal(u64 bits, u32 width);
+
 /// A number the player changed: the stores of `original` in the cheats named `name` write `value`.
 struct CheatValue {
     std::string name;

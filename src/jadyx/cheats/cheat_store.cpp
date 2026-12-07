@@ -61,8 +61,10 @@ CheatCatalog LoadCatalog(const std::filesystem::path& title_dir, const BuildId& 
     sets.reserve(files.size());
     for (auto& file : files) {
         const auto category = CategoryOfMod(file.mod);
+        const auto dir = FromUtf8(file.toggles_dir->GetFullPath());
         sets.push_back({std::move(file.mod), category, std::move(file.cheats),
-                        FromUtf8(file.toggles_dir->GetFullPath()) / FromUtf8(file.toggles_name)});
+                        dir / FromUtf8(file.toggles_name), std::move(file.values),
+                        dir / FromUtf8(file.values_name)});
     }
     return CheatCatalog{std::move(sets)};
 }
@@ -83,6 +85,14 @@ bool InstallDbCheats(const std::filesystem::path& title_dir, CheatCategory categ
 bool SaveToggles(const CheatSet& set) {
     const std::string existing = ReadWholeFile(set.toggles).value_or(std::string{});
     return WriteIfChanged(set.toggles, MergeCheatToggles(existing, set.cheats));
+}
+
+bool SaveValues(const CheatSet& set) {
+    const auto existing = ReadWholeFile(set.values_file);
+    const std::string text = MergeCheatValues(existing.value_or(std::string{}), set.cheats, set.values);
+    // No file until a number is changed.
+    if (!existing && text.empty()) return true;
+    return WriteIfChanged(set.values_file, text);
 }
 
 } // namespace Jadyx::Cheats

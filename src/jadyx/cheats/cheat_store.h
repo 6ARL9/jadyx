@@ -39,4 +39,7 @@ bool InstallDbCheats(const std::filesystem::path& title_dir, CheatCategory categ
 /// Saves `set`'s toggles, keeping those of the game's other builds.
 bool SaveToggles(const CheatSet& set);
 
+/// Saves the numbers the player changed in `set`, keeping those of the game's other builds.
+bool SaveValues(const CheatSet& set);
+
 } // namespace Jadyx::Cheats

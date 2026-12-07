@@ -604,7 +604,7 @@ struct GameMenuSurface::Impl : UiPainter {
             const bool active = i == page.selected;
             const bool on = catalog.Enabled(cheats[i]);
             Round(x, top, width, S::CheatHeight, 14, active ? Palette::Text : Palette::Row);
-            Type(Utf8ToUtf16(catalog.Name(cheats[i])), TypeRole::Body, x + 18, top + 15, width - 18 - 80,
+            Type(Cheats::CheatRowLabel(catalog, cheats[i]), TypeRole::Body, x + 18, top + 15, width - 18 - 80,
                  active ? Palette::OnAccent : on ? Palette::Text : Palette::TextHint);
             RowSwitch(x + width - 52 - 14, top + 12, on, active);
         }
@@ -631,9 +631,65 @@ struct GameMenuSurface::Impl : UiPainter {
              TextAlign::Center, 5);
     }
 
+    /// A cheat's number on Memory Edit's pad, in place of the list.
+    void DrawCheatValueEditor(const Cheats::CheatsView& view) {
+        using S = Screen;
+        const Cheats::CheatValueEditor& editor = *view.page.editor;
+        const Cheats::ValueEditorText text = Cheats::DescribeValueEditor(view.session.Catalog(), editor);
+        DrawPanel(UiIcon::Cheats, I18n::Tr(Text::CheatValueEdit), text.cheat);
+        const float x = S::InnerX;
+        const float width = S::InnerWidth - 10;
+        Round(x, 168, width, 56, 14, Palette::Row);
+        Type(text.field, TypeRole::HeadlineMedium, x + 16, 180, width - 32,
+             text.typed ? Palette::Text : Palette::TextSecondary, 1, TextAlign::Trailing);
+        if (text.numbers > 1) {
+            const auto [previous, previous_tint] = Key(L"LB", ButtonColor::Neutral);
+            const auto [next, next_tint] = Key(L"RB", ButtonColor::Neutral);
+            Badge(previous, x + BadgeWidth(previous) / 2, 245, previous_tint);
+            Badge(next, x + width - BadgeWidth(next) / 2, 245, next_tint);
+        }
+        Type(text.kind, TypeRole::Label, x + 44, 236, width - 88, Palette::TextSecondary, 1, TextAlign::Center);
+        constexpr float PadTop = 274;
+        constexpr float KeyHeight = 50;
+        constexpr float KeyStride = 56;
+        constexpr float KeyGap = 8;
+        const float key_width = (width - KeyGap * (MemoryEdit::PAD_COLUMNS - 1)) / MemoryEdit::PAD_COLUMNS;
+        for (std::size_t i = 0; i < MemoryEdit::PAD_KEYS.size(); ++i) {
+            const float key_x = x + static_cast<float>(i % MemoryEdit::PAD_COLUMNS) * (key_width + KeyGap);
+            const float key_y = PadTop + static_cast<float>(i / MemoryEdit::PAD_COLUMNS) * KeyStride;
+            const bool active = i == editor.key;
+            Round(key_x, key_y, key_width, KeyHeight, 12, active ? Palette::Text : Palette::Row);
+            const wchar_t letter[2]{static_cast<wchar_t>(MemoryEdit::PAD_KEYS[i]), L'\0'};
+            Type(letter, TypeRole::BodyLarge, key_x, key_y + 12, key_width, active ? Palette::OnAccent : Palette::Text, 1,
+                 TextAlign::Center);
+        }
+        float y = 506;
+        y += Type(text.values, TypeRole::Label, x, y, width, Palette::Text) + 6;
+        const std::wstring_view note = !view.notice.empty() ? view.notice : std::wstring_view{text.note};
+        if (!note.empty())
+            Type(note, TypeRole::Label, x, y, width, text.warns || !view.notice.empty() ? Palette::Warning : Palette::TextHint,
+                 1, TextAlign::Leading, 3);
+        if (text.numbers > 1) {
+            Prompts({{L"A", ButtonColor::A, I18n::Tr(Text::TypeKey)},
+                     {L"X", ButtonColor::X, I18n::Tr(Text::DeleteKey)},
+                     {L"Y", ButtonColor::Y, I18n::Tr(Text::CheatValueApply)},
+                     {L"LB", ButtonColor::Neutral, I18n::Tr(Text::CheatValueOther)},
+                     {L"B", ButtonColor::B, I18n::Tr(Text::Back)}});
+        } else {
+            Prompts({{L"A", ButtonColor::A, I18n::Tr(Text::TypeKey)},
+                     {L"X", ButtonColor::X, I18n::Tr(Text::DeleteKey)},
+                     {L"Y", ButtonColor::Y, I18n::Tr(Text::CheatValueApply)},
+                     {L"B", ButtonColor::B, I18n::Tr(Text::Back)}});
+        }
+    }
+
     void DrawCheats(const Cheats::CheatsView& view, const GameMenuScene& scene) {
         using S = Screen;
         DrawScene(scene);
+        if (view.page.editor && Cheats::EditorValid(*view.page.editor, view.session.Catalog())) {
+            DrawCheatValueEditor(view);
+            return;
+        }
         const auto& session = view.session;
         const auto& catalog = session.Catalog();
         std::size_t on = 0;
@@ -674,10 +730,25 @@ struct GameMenuSurface::Impl : UiPainter {
              TextAlign::Leading, 2);
 
         const bool tabs = Cheats::CheatTabCount(catalog) > 1;
-        if (tabs) {
+        // Menu changes the selected cheat's number, when it writes one.
+        const bool numbers = Cheats::SelectedHasNumbers(view.page, catalog);
+        if (tabs && numbers) {
+            Prompts({{L"A", ButtonColor::A, I18n::Tr(Text::ToggleCheat)},
+                     {L"Menu", ButtonColor::Neutral, I18n::Tr(Text::CheatValueEdit)},
+                     {L"X", ButtonColor::X, I18n::Tr(Text::AllCheats)},
+                     {L"LB", ButtonColor::Neutral, I18n::Tr(Text::Category)},
+                     {L"Y", ButtonColor::Y, I18n::Tr(Text::Refresh)},
+                     {L"B", ButtonColor::B, I18n::Tr(Text::Back)}});
+        } else if (tabs) {
             Prompts({{L"A", ButtonColor::A, I18n::Tr(Text::ToggleCheat)},
                      {L"X", ButtonColor::X, I18n::Tr(Text::AllCheats)},
                      {L"LB", ButtonColor::Neutral, I18n::Tr(Text::Category)},
+                     {L"Y", ButtonColor::Y, I18n::Tr(Text::Refresh)},
+                     {L"B", ButtonColor::B, I18n::Tr(Text::Back)}});
+        } else if (numbers) {
+            Prompts({{L"A", ButtonColor::A, I18n::Tr(Text::ToggleCheat)},
+                     {L"Menu", ButtonColor::Neutral, I18n::Tr(Text::CheatValueEdit)},
+                     {L"X", ButtonColor::X, I18n::Tr(Text::AllCheats)},
                      {L"Y", ButtonColor::Y, I18n::Tr(Text::Refresh)},
                      {L"B", ButtonColor::B, I18n::Tr(Text::Back)}});
         } else {

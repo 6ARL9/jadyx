@@ -7,6 +7,7 @@
 // in-game menu share this model; the loader reads the same files through FileSys::ReadCheatFiles,
 // and the engine gets Program() when cheats change while the game runs.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -48,6 +49,9 @@ struct CheatSet {
     CheatCategory category{CheatCategory::Mine};
     std::vector<Core::Memory::CheatEntry> cheats;
     std::filesystem::path toggles;
+    /// Numbers the player changed (`values.txt` beside the toggles); `cheats` keep their own.
+    std::vector<Core::Memory::CheatValue> values;
+    std::filesystem::path values_file;
 };
 
 /// A cheat of the catalog: its set and its entry there (never 0, the master cheat).
@@ -140,10 +144,50 @@ public:
         return result;
     }
 
-    /// The cheat list the engine runs, in the loader's order.
+    /// The numbers `ref` writes as it is, which the player can change.
+    [[nodiscard]] std::vector<Core::Memory::CheatNumber> Numbers(CheatRef ref) const {
+        return Core::Memory::CheatNumbers(Entry(ref));
+    }
+    /// What the cheat writes for `number` now: the player's value, or its own.
+    [[nodiscard]] std::uint64_t Value(CheatRef ref, const Core::Memory::CheatNumber& number) const {
+        const std::string_view name = Name(ref);
+        for (const auto& value : sets[ref.set].values)
+            if (value.name == name && value.original == number.value) return value.value;
+        return number.value;
+    }
+    /// The player changed one of its numbers.
+    [[nodiscard]] bool Edited(CheatRef ref) const {
+        const std::string_view name = Name(ref);
+        for (const auto& value : sets[ref.set].values)
+            if (value.name == name) return true;
+        return false;
+    }
+    /// Makes `ref` write `value` where it writes `original`; its own value takes the change back.
+    ToggleResult SetValue(CheatRef ref, std::uint64_t original, std::uint64_t value) {
+        auto& values = sets[ref.set].values;
+        const std::string_view name = Name(ref);
+        const auto found = std::find_if(values.begin(), values.end(), [&](const auto& entry) {
+            return entry.name == name && entry.original == original;
+        });
+        if (found == values.end()) {
+            if (value == original) return ToggleResult::Unchanged;
+            values.push_back({std::string{name}, original, value});
+            return ToggleResult::Changed;
+        }
+        if (found->value == value) return ToggleResult::Unchanged;
+        if (value == original) values.erase(found);
+        else found->value = value;
+        return ToggleResult::Changed;
+    }
+
+    /// The cheat list the engine runs, in the loader's order, with the player's numbers.
     [[nodiscard]] std::vector<Core::Memory::CheatEntry> Program() const {
         std::vector<Core::Memory::CheatEntry> program;
-        for (const CheatSet& set : sets) program.insert(program.end(), set.cheats.begin(), set.cheats.end());
+        for (const CheatSet& set : sets) {
+            const std::size_t first = program.size();
+            program.insert(program.end(), set.cheats.begin(), set.cheats.end());
+            Core::Memory::ApplyCheatValues(std::span{program}.subspan(first), set.values);
+        }
         return program;
     }
 
@@ -171,6 +215,26 @@ inline std::string MergeCheatToggles(std::string_view existing,
         if (!known) text += "[" + toggle.name + (toggle.enabled ? "]\ntrue\n" : "]\nfalse\n");
     }
     return text;
+}
+
+/// `values.txt` for `cheats` and the player's `values`, keeping those in `existing` of numbers its
+/// cheats do not write (other builds of the game share the file, as they share toggles.txt).
+inline std::string MergeCheatValues(std::string_view existing,
+                                    std::span<const Core::Memory::CheatEntry> cheats,
+                                    std::span<const Core::Memory::CheatValue> values) {
+    std::vector<Core::Memory::CheatValue> merged{values.begin(), values.end()};
+    for (const auto& value : Core::Memory::ParseCheatValues(existing)) {
+        // A cheat of this build owns the entry when it writes that number; another build's cheat
+        // of the same name may write another one.
+        bool known = false;
+        for (std::size_t i = 1; i < cheats.size() && !known; ++i) {
+            if (Core::Memory::CheatName(cheats[i]) != value.name) continue;
+            for (const auto& number : Core::Memory::CheatNumbers(cheats[i]))
+                known = known || number.value == value.original;
+        }
+        if (!known) merged.push_back(value);
+    }
+    return Core::Memory::FormatCheatValues(merged);
 }
 
 } // namespace Jadyx::Cheats

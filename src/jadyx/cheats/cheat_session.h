@@ -53,6 +53,9 @@ public:
     /// Change cheats and save their files' toggles.
     ToggleResult Toggle(CheatRef ref);
     ToggleResult SetCategory(CheatCategory category, bool enabled);
+    /// Makes `ref` write `value` where it writes `original` and saves it; a cheat that was off is
+    /// turned on, as changing its number is asking for it (unless the engine has no room).
+    ToggleResult SetValue(CheatRef ref, std::uint64_t original, std::uint64_t value);
 
     /// Asks the database again, after it could not be reached.
     void Retry();
@@ -62,6 +65,7 @@ public:
 private:
     void Start(bool online);
     void Save(std::uint32_t set);
+    void SaveNumbers(std::uint32_t set);
 
     CheatGame game;
     std::filesystem::path title_dir;

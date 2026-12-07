@@ -34,7 +34,9 @@ void LibrarySession::HandleGameOptions(TimePoint now) {
         (cheats_active && Cheats::CheatTabCount(cheat_session->Catalog()) > 0);
     const bool manager_busy = (mods_active && mod_session->Busy()) ||
         (content_session && content_session->Busy());
-    const bool manager_modal = mods_active && mods_page.screen != Mods::ModsScreen::List;
+    // The cheats' value editor holds the bumpers and triggers too.
+    const bool manager_modal = (mods_active && mods_page.screen != Mods::ModsScreen::List) ||
+                               (cheats_active && cheats_page.editor.has_value());
     if (actions & (PreviousTab | NextTab)) {
         if (can_switch && !manager_modal) {
             requested_game_option = actions & PreviousTab ?
@@ -351,6 +353,10 @@ void LibrarySession::HandleCheatsPane(TimePoint now) {
             if (!cheat_session->Saved()) Notify(now, T::CheatsSaveFailed);
             else options_notice.clear();
             break;
+        case CheatsEffect::ValueChanged:
+            Notify(now, cheat_session->Saved() ? T::CheatValueSaved : T::CheatsSaveFailed);
+            break;
+        case CheatsEffect::NoNumbers: Notify(now, T::CheatValueNone); break;
         case CheatsEffect::OverBudget: Notify(now, T::CheatsOverBudget); break;
         case CheatsEffect::Refresh: cheat_session->Retry(); break;
         case CheatsEffect::Back:
@@ -365,7 +371,7 @@ void LibrarySession::HandleCheatsPane(TimePoint now) {
     if (requested_manager_tab) {
         std::array<Cheats::CheatCategory, Cheats::CategoryCount> storage;
         const auto tabs = Cheats::CheatTabs(cheat_session->Catalog(), storage);
-        if (*requested_manager_tab < tabs.size()) {
+        if (*requested_manager_tab < tabs.size() && !cheats_page.editor) {
             for (std::size_t i = 0; i < tabs.size() && cheats_page.category != tabs[*requested_manager_tab]; ++i)
                 send(0, MenuAction::NextTab);
         }
@@ -373,11 +379,15 @@ void LibrarySession::HandleCheatsPane(TimePoint now) {
     }
     send(Up, MenuAction::Up);
     send(Down, MenuAction::Down);
-    send(Left | PreviousManagerTab, MenuAction::PreviousTab);
-    send(Right | NextManagerTab, MenuAction::NextTab);
+    send(Left, MenuAction::Left);
+    send(Right, MenuAction::Right);
+    send(PreviousManagerTab, MenuAction::PreviousTab);
+    send(NextManagerTab, MenuAction::NextTab);
     send(Play, MenuAction::Confirm);
     send(Swap | AddFolder, MenuAction::Alternate);
     send(Refresh, MenuAction::Refresh);
+    // Menu: change the selected cheat's number (only with the list in focus).
+    if (cheat_session && game_options.focus == GameOptionsFocus::Content) send(Options, MenuAction::Menu);
     if (cheat_session) send(Quit, MenuAction::Back);
     dirty = true;
 }

@@ -352,6 +352,10 @@ std::optional<u64> ParseHex(std::string_view text) {
 }
 } // namespace
 
+bool CheatValueReadsAsDecimal(u64 bits, u32 width) {
+    return ReadsAsDecimal(bits & WidthMask(width), width);
+}
+
 std::vector<CheatNumber> CheatNumbers(const CheatEntry& entry) {
     std::vector<CheatNumber> numbers;
     for (const Store& store : Stores(entry.definition)) {

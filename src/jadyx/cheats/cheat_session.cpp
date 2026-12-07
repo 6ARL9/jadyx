@@ -135,6 +135,23 @@ ToggleResult CheatSession::SetCategory(CheatCategory category, bool enabled) {
     return result;
 }
 
+ToggleResult CheatSession::SetValue(CheatRef ref, std::uint64_t original, std::uint64_t value) {
+    const ToggleResult result = catalog.SetValue(ref, original, value);
+    if (result != ToggleResult::Changed) return result;
+    SaveNumbers(ref.set);
+    const bool numbers_saved = saved;
+    if (!catalog.Enabled(ref) && catalog.Set(ref, true) == ToggleResult::Changed) {
+        Save(ref.set);
+        saved = saved && numbers_saved;
+    }
+    return result;
+}
+
+void CheatSession::SaveNumbers(std::uint32_t set) {
+    ++shared->edits;
+    saved = SaveValues(catalog.Sets()[set]);
+}
+
 void CheatSession::Save(std::uint32_t set) {
     ++shared->edits;
     saved = SaveToggles(catalog.Sets()[set]);

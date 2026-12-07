@@ -2991,13 +2991,26 @@ private:
             Round(0, body_bottom, 1280, 720 - body_bottom, 0, Palette::Canvas);
             Round(40, GameOptionsLayout::FooterLine, 1200, 1, 0, Palette::Graphite);
             Cheats::DrawCheatsStatus(*this, manager, x, y);
-            if (view.page.focus == GameOptionsFocus::Content) {
+            const auto& catalog = view.cheats->Catalog();
+            if (view.page.focus == GameOptionsFocus::Content && view.cheats_page.editor &&
+                Cheats::EditorValid(*view.cheats_page.editor, catalog)) {
+                // The value editor: A types the key, X deletes, Y saves, the triggers pick a number.
+                float next = 56;
+                next += ControlPrompt(Navigation::Play, Tr(T::TypeKey), next, footer);
+                next += ControlPrompt(Navigation::AddFolder, Tr(T::DeleteKey), next, footer);
+                next += ControlPrompt(Navigation::Refresh, Tr(T::CheatValueApply), next, footer);
+                if (catalog.Numbers(view.cheats_page.editor->cheat).size() > 1)
+                    internal_prompt(Tr(T::CheatValueOther), next);
+                back_prompt(Tr(T::Back));
+            } else if (view.page.focus == GameOptionsFocus::Content) {
                 float next = 56;
                 next += ControlPrompt(Navigation::Play, Tr(T::ToggleCheat), next, footer);
                 next += ControlPrompt(Navigation::AddFolder, Tr(T::AllCheats), next, footer);
-                if (Cheats::CheatTabCount(view.cheats->Catalog()) > 1)
+                if (Cheats::CheatTabCount(catalog) > 1)
                     next += internal_prompt(Tr(T::Category), next);
-                ControlPrompt(Navigation::Refresh, Tr(T::Refresh), next, footer);
+                next += ControlPrompt(Navigation::Refresh, Tr(T::Refresh), next, footer);
+                if (Cheats::SelectedHasNumbers(view.cheats_page, catalog))
+                    ControlPrompt(Navigation::Options, Tr(T::CheatValueEdit), next, footer);
                 back_prompt(Tr(T::Back));
             }
         } else if (view.page.page == GameOption::Mods && view.mods && view.mods_page) {

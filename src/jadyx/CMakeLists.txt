@@ -172,6 +172,7 @@ add_executable(jadyx WIN32
     cheats/cheat_db.h
     cheats/cheat_fetcher.cpp
     cheats/cheat_fetcher.h
+    cheats/cheat_number.h
     cheats/cheat_session.cpp
     cheats/cheat_session.h
     cheats/cheat_store.cpp

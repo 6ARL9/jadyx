@@ -31,8 +31,82 @@ std::wstring_view SourceText(CheatSource source) {
     return {};
 }
 
+ValueEditorText DescribeValueEditor(const CheatCatalog& catalog, const CheatValueEditor& editor) {
+    ValueEditorText out;
+    if (!EditorValid(editor, catalog)) return out;
+    const auto numbers = catalog.Numbers(editor.cheat);
+    const auto& number = numbers[editor.number];
+    const std::uint64_t current = catalog.Value(editor.cheat, number);
+    out.cheat = Utf8ToUtf16(catalog.Name(editor.cheat));
+    out.numbers = numbers.size();
+    out.typed = !editor.text.empty();
+    out.field = out.typed ? GroupDigits(editor.text) + L"_" : FormatCheatNumber(current, number);
+    const bool decimal = ShowsAsDecimal(current, number) || editor.text.find('.') != std::string::npos;
+    out.kind = I18n::Tr(decimal ? Text::CheatValueDecimal : Text::CheatValueWhole);
+    if (numbers.size() > 1)
+        out.kind += L" \u00B7 " + I18n::Format(Text::CheatValueNumber, {std::to_wstring(editor.number + 1),
+                                                                        std::to_wstring(numbers.size())});
+    out.values = I18n::Format(Text::CheatValueNow, {FormatCheatNumber(current, number)});
+    if (current != number.value)
+        out.values += L" \u00B7 " + I18n::Format(Text::CheatValueOriginal, {FormatCheatNumber(number.value, number)});
+    out.warns = editor.error != NumberError::None;
+    switch (editor.error) {
+    case NumberError::None:
+        if ((number.width == 4 || number.width == 8) && !decimal)
+            out.note = I18n::Tr(Text::CheatValuePointHint);
+        break;
+    case NumberError::Empty: out.note = I18n::Tr(Text::CheatValueEmpty); break;
+    case NumberError::Invalid: out.note = I18n::Tr(Text::CheatValueInvalid); break;
+    case NumberError::TooBig: out.note = I18n::Format(Text::CheatValueTooBig, {LargestCheatNumber(number)}); break;
+    case NumberError::NoDecimals: out.note = I18n::Tr(Text::CheatValueNoDecimals); break;
+    }
+    return out;
+}
+
 namespace {
 using L = CheatsLayout;
+
+/// The value editor in place of the list: what is being changed on the left, the pad on the right.
+void DrawValueEditor(UiPainter& paint, const CheatsView& view, float x, float y) {
+    const CheatValueEditor& editor = *view.page.editor;
+    const ValueEditorText text = DescribeValueEditor(view.session.Catalog(), editor);
+    const float left = x + L::Margin;
+    const float width = 600;
+    const float top = y + L::RowTop + 6;
+    paint.Type(text.cheat, TypeRole::HeadlineSmall, left, top, width, Palette::Text);
+    paint.Round(left, top + 44, width, 64, 16, Palette::Row);
+    paint.Type(text.field, TypeRole::HeadlineMedium, left + 20, top + 58, width - 40,
+               text.typed ? Palette::Text : Palette::TextSecondary, 1, TextAlign::Trailing);
+    float line = top + 124;
+    if (text.numbers > 1) {
+        const float badge = paint.BadgeWidth(view.previous_tab);
+        paint.Badge(view.previous_tab, left + badge / 2, line + 10, Palette::Text);
+        paint.Type(text.kind, TypeRole::LabelLarge, left + badge + 10, line, width - 2 * badge - 20,
+                   Palette::TextSecondary, 1, TextAlign::Center);
+        paint.Badge(view.next_tab, left + width - paint.BadgeWidth(view.next_tab) / 2, line + 10, Palette::Text);
+    } else {
+        paint.Type(text.kind, TypeRole::LabelLarge, left, line, width, Palette::TextSecondary);
+    }
+    line += 36;
+    paint.Type(text.values, TypeRole::Body, left, line, width, Palette::Text);
+    line += 32;
+    if (!text.note.empty())
+        paint.Type(text.note, TypeRole::Body, left, line, width, text.warns ? Palette::Warning : Palette::TextHint,
+                   1, TextAlign::Leading, 3);
+    // The pad: the same keys as Memory Edit's.
+    constexpr float KeyWidth = 120, KeyHeight = 64, KeyGap = 10;
+    const float pad_left = x + L::Width - L::Margin - (KeyWidth * MemoryEdit::PAD_COLUMNS +
+                                                      KeyGap * (MemoryEdit::PAD_COLUMNS - 1));
+    for (std::size_t i = 0; i < MemoryEdit::PAD_KEYS.size(); ++i) {
+        const float key_x = pad_left + static_cast<float>(i % MemoryEdit::PAD_COLUMNS) * (KeyWidth + KeyGap);
+        const float key_y = top + static_cast<float>(i / MemoryEdit::PAD_COLUMNS) * (KeyHeight + KeyGap);
+        const bool active = i == editor.key && view.content_focused;
+        paint.Round(key_x, key_y, KeyWidth, KeyHeight, 14, active ? Palette::Accent : Palette::Row);
+        const wchar_t letter[2]{static_cast<wchar_t>(MemoryEdit::PAD_KEYS[i]), L'\0'};
+        paint.Type(letter, TypeRole::HeadlineSmall, key_x, key_y + 16, KeyWidth,
+                   active ? Palette::OnAccent : Palette::Text, 1, TextAlign::Center);
+    }
+}
 
 /// Tabs with how many of their cheats are on; LB and RB beside them when there is a choice.
 void DrawTabs(UiPainter& paint, const CheatCatalog& catalog, CheatCategory current, float x, float y, bool focused, std::wstring_view previous, std::wstring_view next) {
@@ -77,7 +151,7 @@ void DrawList(UiPainter& paint, const CheatCatalog& catalog, const CheatsPage& p
         const bool active = i == page.selected && focused;
         const bool on = catalog.Enabled(cheats[i]);
         paint.SelectionCard(left, top, row_width, L::RowHeight, active, 12);
-        paint.Type(Utf8ToUtf16(catalog.Name(cheats[i])), TypeRole::BodyLarge, left + 24, top + 6,
+        paint.Type(CheatRowLabel(catalog, cheats[i]), TypeRole::BodyLarge, left + 24, top + 6,
                    row_width - 130, on || active ? Palette::Text : Palette::TextHint);
         paint.Switch(left + row_width - 76, top + 5, on, active);
         if (i >= page.first && i < page.first + L::VisibleRows)
@@ -149,7 +223,8 @@ void DrawCheatsPanel(UiPainter& paint, const CheatsView& view, float x, float y)
         DrawEmpty(paint, view.session, x, y);
     } else {
         DrawTabs(paint, catalog, view.page.category, x, y + L::TabsTop, view.tabs_focused, view.previous_tab, view.next_tab);
-        DrawList(paint, catalog, view.page, x, y, view.content_focused, view.scroll);
+        if (view.page.editor && EditorValid(*view.page.editor, catalog)) DrawValueEditor(paint, view, x, y);
+        else DrawList(paint, catalog, view.page, x, y, view.content_focused, view.scroll);
     }
 
 }

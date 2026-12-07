@@ -292,13 +292,18 @@ void SessionMenu::HandleCheatsAction(MenuAction action) {
     cheats_notice.clear();
     const CheatsEffect effect = Cheats::HandleCheatsInput(cheats_page, *cheats, *pressed,
                                                           GameMenuSurface::CheatRows);
-    if (effect == CheatsEffect::Changed) {
+    if (effect == CheatsEffect::Changed || effect == CheatsEffect::ValueChanged) {
         // Hot: the engine (created now if the game booted without cheats) runs
         // the new list from its next tick.
         system.EnsureCheatEngine().Reload(cheats->Catalog().Program());
-        WriteDiag("menu: cheats changed, " + std::to_string(cheats->Catalog().UsedWords()) +
-                  " VM words");
+        WriteDiag(std::string{effect == CheatsEffect::ValueChanged ? "menu: cheat value changed, "
+                                                                   : "menu: cheats changed, "} +
+                  std::to_string(cheats->Catalog().UsedWords()) + " VM words");
         if (!cheats->Saved()) cheats_notice = I18n::Tr(I18n::Text::CheatsSaveFailed);
+        else if (effect == CheatsEffect::ValueChanged)
+            cheats_notice = I18n::Tr(I18n::Text::CheatValueSaved);
+    } else if (effect == CheatsEffect::NoNumbers) {
+        cheats_notice = I18n::Tr(I18n::Text::CheatValueNone);
     } else if (effect == CheatsEffect::OverBudget) {
         cheats_notice = I18n::Tr(I18n::Text::CheatsOverBudget);
     } else if (effect == CheatsEffect::Refresh) {
