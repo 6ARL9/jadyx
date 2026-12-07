@@ -63,4 +63,34 @@ void ApplyCheatToggles(std::span<CheatEntry> cheats, std::span<const CheatToggle
 /// `toggles.txt` for `cheats` as TextCheatParser returns them (the master cheat is left out).
 [[nodiscard]] std::string FormatCheatToggles(std::span<const CheatEntry> cheats);
 
+/// A number a cheat writes as it is (the VM's static stores, opcodes 0 and 6), which the player
+/// can change. A store into the game's code that reads as a machine instruction is a patch, not a
+/// number, and is left out.
+struct CheatNumber {
+    u64 value{};   ///< As the cheat has it, cut to the store's width.
+    u32 width{};   ///< Bytes written (1, 2, 4 or 8): the narrowest of its stores.
+    u32 stores{};  ///< How many stores write it.
+    bool decimal{}; ///< Its bits read as a float (width 4) or a double (width 8) with few decimals.
+};
+
+/// `entry`'s numbers, each once, in the order the cheat first writes them.
+[[nodiscard]] std::vector<CheatNumber> CheatNumbers(const CheatEntry& entry);
+
+/// A number the player changed: the stores of `original` in the cheats named `name` write `value`.
+struct CheatValue {
+    std::string name;
+    u64 original{};
+    u64 value{};
+
+    bool operator==(const CheatValue&) const = default;
+};
+
+/// `values.txt`, next to `toggles.txt`: `[Name]` followed by `original=value` lines, in hex.
+[[nodiscard]] std::vector<CheatValue> ParseCheatValues(std::string_view text);
+[[nodiscard]] std::string FormatCheatValues(std::span<const CheatValue> values);
+
+/// Rewrites the stores `values` name, in every cheat of that name. The bits a store does not
+/// write stay as they were.
+void ApplyCheatValues(std::span<CheatEntry> cheats, std::span<const CheatValue> values);
+
 } // namespace Core::Memory

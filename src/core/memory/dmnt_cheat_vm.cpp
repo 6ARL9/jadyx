@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2019 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+
 #include "common/assert.h"
 #include "common/scope_exit.h"
 #include "core/memory/dmnt_cheat_types.h"
@@ -632,6 +634,25 @@ bool DmntCheatVm::DecodeNextOpcode(CheatVmOpcode& out) {
 
     // End decoding.
     return valid;
+}
+
+std::vector<DmntCheatVm::DecodedOpcode> DmntCheatVm::Decode(std::span<const u32> words) {
+    // A VM of its own, never run: only its decoder is used.
+    const auto vm = std::make_unique<DmntCheatVm>(nullptr);
+    vm->num_opcodes = std::min(words.size(), vm->program.size());
+    std::copy_n(words.begin(), vm->num_opcodes, vm->program.begin());
+    vm->instruction_ptr = 0;
+    vm->decode_success = true;
+    std::vector<DecodedOpcode> out;
+    while (vm->instruction_ptr < vm->num_opcodes) {
+        const std::size_t start = vm->instruction_ptr;
+        CheatVmOpcode opcode{};
+        if (!vm->DecodeNextOpcode(opcode)) {
+            break;
+        }
+        out.push_back({start, vm->instruction_ptr - start, opcode});
+    }
+    return out;
 }
 
 void DmntCheatVm::SkipConditionalBlock(bool is_if) {

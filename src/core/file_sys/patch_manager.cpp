@@ -93,15 +93,19 @@ std::string ReadText(const VirtualFile& file) {
     return text;
 }
 
-/// Parses `file` and applies the toggles in `toggles_dir`/`toggles_name`, when present.
+/// Parses `file` and applies the toggles in `toggles_dir`/`toggles_name`, when present; reads the
+/// numbers the player changed from `toggles_dir`/`values_name` without applying them.
 CheatFile ReadCheatFile(std::string mod, const VirtualFile& file, const VirtualDir& toggles_dir,
-                        std::string toggles_name) {
+                        std::string toggles_name, std::string values_name) {
     CheatFile out{.mod = std::move(mod), .toggles_dir = toggles_dir,
-                  .toggles_name = std::move(toggles_name)};
+                  .toggles_name = std::move(toggles_name), .values_name = std::move(values_name)};
     out.cheats = Core::Memory::TextCheatParser{}.Parse(ReadText(file));
     if (const auto toggles = toggles_dir->GetFile(out.toggles_name)) {
         Core::Memory::ApplyCheatToggles(out.cheats,
                                         Core::Memory::ParseCheatToggles(ReadText(toggles)));
+    }
+    if (const auto values = toggles_dir->GetFile(out.values_name)) {
+        out.values = Core::Memory::ParseCheatValues(ReadText(values));
     }
     return out;
 }
@@ -522,7 +526,7 @@ std::vector<CheatFile> ReadCheatFiles(const VirtualDir& title_load_dir,
             }
         }
         if (file != nullptr) {
-            out.push_back(ReadCheatFile(mod_dir->GetName(), file, cheats_dir, "toggles.txt"));
+            out.push_back(ReadCheatFile(mod_dir->GetName(), file, cheats_dir, "toggles.txt", "values.txt"));
         }
     }
     // Uncareless user-friendly loading of patches (must start with 'cheat_')
@@ -530,7 +534,7 @@ std::vector<CheatFile> ReadCheatFiles(const VirtualDir& title_load_dir,
     for (const auto& file : title_load_dir->GetFiles()) {
         const auto name = file->GetName();
         if (name.starts_with("cheat_") && name.ends_with(".txt") && is_enabled(name)) {
-            out.push_back(ReadCheatFile(name, file, title_load_dir, name + ".toggles"));
+            out.push_back(ReadCheatFile(name, file, title_load_dir, name + ".toggles", name + ".values"));
         }
     }
     return out;
@@ -543,7 +547,8 @@ std::vector<Core::Memory::CheatEntry> PatchManager::CreateCheatList(const BuildI
         return {};
     }
     std::vector<Core::Memory::CheatEntry> out;
-    for (const auto& file : ReadCheatFiles(load_dir, build_id_, GetDisabledAddons())) {
+    for (auto& file : ReadCheatFiles(load_dir, build_id_, GetDisabledAddons())) {
+        Core::Memory::ApplyCheatValues(file.cheats, file.values);
         out.insert(out.end(), file.cheats.begin(), file.cheats.end());
     }
     return out;

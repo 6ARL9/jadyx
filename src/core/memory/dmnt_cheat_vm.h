@@ -6,9 +6,10 @@
 
 #pragma once
 
+#include <memory>
+#include <span>
 #include <variant>
 #include <vector>
-#include <memory>
 
 #include <fmt/printf.h>
 #include "common/common_types.h"
@@ -299,6 +300,15 @@ public:
 
     bool LoadProgram(const std::vector<CheatEntry>& cheats);
     void Execute(const CheatProcessMetadata& metadata);
+
+    /// One opcode of a cheat as the VM reads it: its first word and how many words it takes.
+    struct DecodedOpcode {
+        std::size_t start{};
+        std::size_t size{};
+        CheatVmOpcode opcode{};
+    };
+    /// Reads `words` the way the VM does, up to the first word it cannot decode.
+    static std::vector<DecodedOpcode> Decode(std::span<const u32> words);
 
 private:
     std::unique_ptr<Callbacks> callbacks;

@@ -15,6 +15,7 @@
 #include "common/common_types.h"
 #include "core/file_sys/nca_metadata.h"
 #include "core/file_sys/vfs/vfs_types.h"
+#include "core/memory/cheat_text.h"
 #include "core/memory/dmnt_cheat_types.h"
 
 namespace Core {
@@ -61,6 +62,9 @@ struct CheatFile {
     std::vector<Core::Memory::CheatEntry> cheats; ///< As TextCheatParser returns them.
     VirtualDir toggles_dir;                       ///< Where the toggles file is (or would be).
     std::string toggles_name;
+    /// Numbers the player changed (`values.txt`, beside the toggles); `cheats` still have theirs.
+    std::vector<Core::Memory::CheatValue> values;
+    std::string values_name;
 };
 
 // A centralized class to manage patches to games.
