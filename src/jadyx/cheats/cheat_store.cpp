@@ -61,10 +61,10 @@ CheatCatalog LoadCatalog(const std::filesystem::path& title_dir, const BuildId& 
     sets.reserve(files.size());
     for (auto& file : files) {
         const auto category = CategoryOfMod(file.mod);
-        const auto dir = FromUtf8(file.toggles_dir->GetFullPath());
+        const auto toggles_dir = FromUtf8(file.toggles_dir->GetFullPath());
         sets.push_back({std::move(file.mod), category, std::move(file.cheats),
-                        dir / FromUtf8(file.toggles_name), std::move(file.values),
-                        dir / FromUtf8(file.values_name)});
+                        toggles_dir / FromUtf8(file.toggles_name), std::move(file.values),
+                        toggles_dir / FromUtf8(file.values_name)});
     }
     return CheatCatalog{std::move(sets)};
 }
