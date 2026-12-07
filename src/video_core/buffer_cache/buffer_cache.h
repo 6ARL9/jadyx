@@ -889,12 +889,11 @@ void BufferCache<P>::PopAsyncFlushes() {
 
 template <class P>
 void BufferCache<P>::PopAsyncBuffers() {
-    PopAsyncBuffersSliced(0, [] {});
+    PopAsyncBuffersSliced(0, {});
 }
 
 template <class P>
-template <typename LetGo>
-void BufferCache<P>::PopAsyncBuffersSliced(u64 slice_bytes, LetGo&& let_go) {
+void BufferCache<P>::PopAsyncBuffersSliced(u64 slice_bytes, const std::function<void()>& let_go) {
     if (async_buffers.empty()) {
         return;
     }
@@ -961,7 +960,7 @@ void BufferCache<P>::PopAsyncBuffersSliced(u64 slice_bytes, LetGo&& let_go) {
         const DAddr device_addr = static_cast<DAddr>(copy.src_offset);
         const u64 dst_offset = copy.dst_offset - base_offset;
         const u8* read_mapped_memory = base + dst_offset;
-        if (slice_bytes == 0) {
+        if (slice_bytes == 0 || !let_go) {
             land(device_addr, read_mapped_memory, device_addr, copy.size);
             continue;
         }
