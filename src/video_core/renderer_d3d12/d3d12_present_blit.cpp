@@ -14,6 +14,8 @@
 #include "core/frontend/emu_window.h"
 #include "video_core/framebuffer_config.h"
 #include "video_core/host_shaders/blit_color_float_frag_spv.h"
+#include "video_core/host_shaders/d3d12_present_brightness_frag_spv.h"
+#include "video_core/renderer_d3d12/d3d12_output_brightness.h"
 #include "video_core/host_shaders/full_screen_triangle_vert_spv.h"
 #include "video_core/present_diag.h"
 #include "video_core/renderer_d3d12/d3d12_resource_utils.h"
@@ -61,8 +63,10 @@ bool RendererD3D12::CreateBlitPipeline() {
         };
         D3D12_ROOT_PARAMETER params[4]{};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        // {tex_scale, tex_offset} for the vertex stage, then the brightness exponent (word 4);
+        // eight words, the 16-byte rows the pixel stage's constant buffer covers.
         params[0].Constants = {.ShaderRegister = 0, .RegisterSpace = PUSH_CONSTANT_SPACE,
-                               .Num32BitValues = 4};
+                               .Num32BitValues = 8};
         params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         params[1].Constants = {.ShaderRegister = 0, .RegisterSpace = RUNTIME_DATA_SPACE,
@@ -121,6 +125,41 @@ bool RendererD3D12::CreateBlitPipeline() {
             auto& pipeline = blit_pipelines[static_cast<size_t>(blending)];
             ThrowIfFailed(dev->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&pipeline)),
                           "CreateGraphicsPipelineState");
+        }
+        // Output brightness: the same pipelines with the pixel stage that raises the image to a
+        // power. Without them the image goes to the screen as it is.
+        try {
+            const std::array<ShaderCompiler::PipelineStage, 2> brightness_stages{{
+                {FULL_SCREEN_TRIANGLE_VERT_SPV, DXIL_SPIRV_SHADER_VERTEX},
+                {D3D12_PRESENT_BRIGHTNESS_FRAG_SPV, DXIL_SPIRV_SHADER_FRAGMENT},
+            }};
+            auto brightness = shader_compiler.CompilePipeline(brightness_stages, {});
+            const std::vector<u8> brightness_vs = std::move(brightness[0].dxil);
+            const std::vector<u8> brightness_ps = std::move(brightness[1].dxil);
+            pso.VS = {brightness_vs.data(), brightness_vs.size()};
+            pso.PS = {brightness_ps.data(), brightness_ps.size()};
+            for (const Tegra::BlendMode blending : BLEND_MODES) {
+                auto& target = pso.BlendState.RenderTarget[0];
+                target = D3D12_RENDER_TARGET_BLEND_DESC{};
+                target.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+                if (blending != Tegra::BlendMode::Opaque) {
+                    target.BlendEnable = TRUE;
+                    target.SrcBlend = blending == Tegra::BlendMode::Premultiplied
+                                          ? D3D12_BLEND_ONE
+                                          : D3D12_BLEND_SRC_ALPHA;
+                    target.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+                    target.BlendOp = D3D12_BLEND_OP_ADD;
+                    target.SrcBlendAlpha = D3D12_BLEND_ONE;
+                    target.DestBlendAlpha = D3D12_BLEND_ZERO;
+                    target.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+                }
+                ThrowIfFailed(dev->CreateGraphicsPipelineState(
+                                  &pso, IID_PPV_ARGS(&brightness_pipelines[static_cast<size_t>(blending)])),
+                              "CreateGraphicsPipelineState (output brightness)");
+            }
+        } catch (const std::exception& e) {
+            brightness_pipelines = {};
+            LOG_WARNING(Render, "D3D12: output brightness unavailable: {}", e.what());
         }
 
         const D3D12_SAMPLER_DESC sampler{
@@ -362,7 +401,21 @@ void RendererD3D12::RecordBlit(CommandStream* cmd, const CompositeLayer& layer,
                                                 crop.left, crop.bottom};
     cmd->SetGraphicsRootSignature(blit_root_signature.Get());
     // blit_pipelines is the per-blend-mode present pipeline, indexed by Tegra::BlendMode.
-    scheduler.SetPipelineState(blit_pipelines[static_cast<size_t>(layer.blending)].Get());
+    const size_t blend_index = static_cast<size_t>(layer.blending);
+    const u32 brightness = OutputBrightness();
+    if (brightness != logged_output_brightness) {
+        LOG_INFO(Render, "D3D12: output brightness {} (exponent {:.2f}){}", brightness,
+                 OUTPUT_BRIGHTNESS_EXPONENTS[brightness],
+                 brightness_pipelines[blend_index] ? "" : ", not available: image as it is");
+        logged_output_brightness = brightness;
+    }
+    if (brightness != 0 && brightness_pipelines[blend_index]) {
+        scheduler.SetPipelineState(brightness_pipelines[blend_index].Get());
+        const float exponent = OUTPUT_BRIGHTNESS_EXPONENTS[brightness];
+        cmd->SetGraphicsRoot32BitConstants(0, 1, &exponent, 4);
+    } else {
+        scheduler.SetPipelineState(blit_pipelines[blend_index].Get());
+    }
     cmd->SetGraphicsRoot32BitConstants(0, 4, tex_scale_offset.data(), 0);
     const u32 runtime_data[12]{};
     cmd->SetGraphicsRoot32BitConstants(1, 12, runtime_data, 0);

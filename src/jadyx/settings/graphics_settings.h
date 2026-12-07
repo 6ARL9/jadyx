@@ -98,6 +98,9 @@ struct GraphicsSettings {
     /// VideoCommon::SetAstcArrayRgbaCap: the most one ASTC array the Series misreads as BC may take
     /// as RGBA8 to fix it. Bigger misread arrays keep BC and the glitch.
     std::uint32_t astc_array_cap_mib{160};
+    /// D3D12::SetOutputBrightness: 0 shows the game's image as it is; 1-5 lift its dark tones on
+    /// the way to the screen, for a TV that shows the darkest shades as black.
+    std::uint32_t output_brightness{};
 
     bool operator==(const GraphicsSettings&) const = default;
 };
@@ -130,6 +133,11 @@ inline std::span<const std::uint32_t> SelectableTextureCaps() {
 
 inline std::span<const std::uint32_t> SelectableAstcArrayCaps() {
     static constexpr std::array<std::uint32_t, 8> values{64, 128, 160, 256, 384, 512, 768, 1024};
+    return values;
+}
+
+inline std::span<const std::uint32_t> SelectableOutputBrightness() {
+    static constexpr std::array<std::uint32_t, 6> values{0, 1, 2, 3, 4, 5};
     return values;
 }
 
@@ -169,6 +177,7 @@ struct GameGraphics {
     std::optional<bool> gpu_fast_paths;
     std::optional<bool> fixed_core_map;
     std::optional<std::uint32_t> astc_array_cap_mib;
+    std::optional<std::uint32_t> output_brightness;
     bool slow_guest_clock{}; ///< Only a game's own: there is no global setting to follow.
     bool exact_gpu_reads{};  ///< Only a game's own (VideoCore::SetExactGpuReads).
     GameAdvancedGraphics advanced;
@@ -208,6 +217,7 @@ inline GraphicsSettings ResolveGraphics(const GraphicsSettings& global, const Ga
         .gpu_fast_paths = game.gpu_fast_paths.value_or(global.gpu_fast_paths),
         .fixed_core_map = game.fixed_core_map.value_or(global.fixed_core_map),
         .astc_array_cap_mib = game.astc_array_cap_mib.value_or(global.astc_array_cap_mib),
+        .output_brightness = game.output_brightness.value_or(global.output_brightness),
     };
     if (resolved.frame_gen && IsFsr(resolved.upscaling)) {
         if (game.frame_gen && !game.upscaling) resolved.upscaling = Upscaling::Bilinear;
@@ -268,6 +278,10 @@ inline void StepGameFixedCoreMap(GameGraphics& game, bool back) {
 
 inline void StepGameAstcArrayCap(GameGraphics& game, bool back) {
     game.astc_array_cap_mib = StepChoice(game.astc_array_cap_mib, SelectableAstcArrayCaps(), back);
+}
+
+inline void StepGameOutputBrightness(GameGraphics& game, bool back) {
+    game.output_brightness = StepChoice(game.output_brightness, SelectableOutputBrightness(), back);
 }
 
 inline std::wstring OnOffText(bool on) {

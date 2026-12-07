@@ -56,6 +56,7 @@
 #include "video_core/semaphore_order.h"
 #include "video_core/renderer_d3d12/d3d12_async_pipelines.h"
 #include "video_core/renderer_d3d12/d3d12_frame_gen_pacer.h"
+#include "video_core/renderer_d3d12/d3d12_output_brightness.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_key_mode.h"
 
 #include "jadyx/app/boot_diag.h"
@@ -146,6 +147,7 @@ void ApplyGameGraphics(Core::System& system, const BootConfig& config, const Gam
     // Read by the texture cache at its next frame: in game it reloads the misread arrays the new
     // cap moves between BC and RGBA8.
     VideoCommon::RequestAstcArrayRgbaCap(u64{graphics.astc_array_cap_mib} << 20);
+    D3D12::SetOutputBrightness(graphics.output_brightness);
     VideoCore::SemaphoreOrder::SetMode(config.semaphore_order_strict
                                            ? VideoCore::SemaphoreOrder::Mode::Strict
                                            : VideoCore::SemaphoreOrder::Mode::Supersede);
@@ -164,7 +166,8 @@ void ApplyGameGraphics(Core::System& system, const BootConfig& config, const Gam
                                                                                                 : "wait"}) +
               ", GPU fence " +
               (config.gpu_fence ? std::string{"from boot.cfg"} : I18n::ToUtf8(I18n::Tr(GpuFenceText(graphics.gpu_fence)))) +
-              ", ASTC array RGBA8 cap " + std::to_string(graphics.astc_array_cap_mib) + " MiB");
+              ", ASTC array RGBA8 cap " + std::to_string(graphics.astc_array_cap_mib) + " MiB" +
+              ", output brightness " + std::to_string(graphics.output_brightness));
 }
 
 void ApplyRunningCoreMap(const BootConfig& config, bool fixed) {

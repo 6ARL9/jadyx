@@ -22,7 +22,8 @@
 namespace Jadyx {
 
 enum class GraphicsRow : std::size_t {
-    Upscaling, FrameGen, Shaders, GpuFence, AsyncRecord, CpuWriteQueue, GpuFastPaths, FixedCoreMap, AstcArrayCap, GuestClock, ExactGpuReads,
+    Upscaling, FrameGen, Shaders, GpuFence, AsyncRecord, CpuWriteQueue, GpuFastPaths, FixedCoreMap, AstcArrayCap, OutputBrightness,
+    GuestClock, ExactGpuReads,
     Anisotropy, TextureQuality, TextureMemory, GpuAccuracy, ShaderWorkers, ConsoleMode, ResetAdvanced,
     Count,
 };
@@ -45,7 +46,7 @@ inline constexpr std::size_t GraphicsSectionCount = 4;
 /// A section's rows in the order shown, the game-only ones included.
 inline std::span<const GraphicsRow> GraphicsSectionAllRows(GraphicsSection section) {
     using R = GraphicsRow;
-    static constexpr R image[]{R::Upscaling, R::FrameGen, R::Anisotropy, R::ConsoleMode};
+    static constexpr R image[]{R::Upscaling, R::FrameGen, R::OutputBrightness, R::Anisotropy, R::ConsoleMode};
     static constexpr R performance[]{R::Shaders,      R::ShaderWorkers, R::GuestClock,  R::AsyncRecord,
                                      R::GpuFastPaths, R::CpuWriteQueue, R::FixedCoreMap};
     static constexpr R fixes[]{R::GpuFence, R::GpuAccuracy, R::ExactGpuReads, R::AstcArrayCap};
@@ -187,6 +188,9 @@ inline bool ChangeGraphicsRow(GraphicsSettings& settings, GraphicsRow row, Graph
     case GraphicsRow::AstcArrayCap:
         settings.astc_array_cap_mib = StepAdvanced(settings.astc_array_cap_mib, SelectableAstcArrayCaps(), back);
         return true;
+    case GraphicsRow::OutputBrightness:
+        settings.output_brightness = StepAdvanced(settings.output_brightness, SelectableOutputBrightness(), back);
+        return true;
     default:
         break;
     }
@@ -223,6 +227,7 @@ inline bool ChangeGameGraphicsRow(GameGraphics& game, GraphicsRow row, GraphicsI
     case GraphicsRow::GpuFastPaths: StepGameGpuFastPaths(game, back); return true;
     case GraphicsRow::FixedCoreMap: StepGameFixedCoreMap(game, back); return true;
     case GraphicsRow::AstcArrayCap: StepGameAstcArrayCap(game, back); return true;
+    case GraphicsRow::OutputBrightness: StepGameOutputBrightness(game, back); return true;
     case GraphicsRow::GuestClock: game.slow_guest_clock = !game.slow_guest_clock; return true;
     case GraphicsRow::ExactGpuReads: game.exact_gpu_reads = !game.exact_gpu_reads; return true;
     case GraphicsRow::Anisotropy: advanced.anisotropy = StepAdvanced(advanced.anisotropy, SelectableAnisotropy(), back); return true;
@@ -299,6 +304,7 @@ inline I18n::Text GraphicsRowTitle(GraphicsRow row) {
     case GraphicsRow::GpuFastPaths: return Text::GpuFastPaths;
     case GraphicsRow::FixedCoreMap: return Text::FixedCoreMap;
     case GraphicsRow::AstcArrayCap: return Text::AstcArrayCap;
+    case GraphicsRow::OutputBrightness: return Text::OutputBrightness;
     case GraphicsRow::GuestClock: return Text::SlowGuestClock;
     case GraphicsRow::ExactGpuReads: return Text::ExactGpuReads;
     case GraphicsRow::Anisotropy: return Text::AdvancedAnisotropy;
@@ -329,6 +335,7 @@ inline std::optional<GraphicsGainCost> GraphicsRowGainCost(GraphicsRow row) {
     case GraphicsRow::GpuFastPaths: return G{Text::GpuFastPathsGain, Text::GpuFastPathsCost};
     case GraphicsRow::FixedCoreMap: return G{Text::FixedCoreMapGain, Text::FixedCoreMapCost};
     case GraphicsRow::AstcArrayCap: return G{Text::AstcArrayCapGain, Text::AstcArrayCapCost};
+    case GraphicsRow::OutputBrightness: return G{Text::OutputBrightnessGain, Text::OutputBrightnessCost};
     case GraphicsRow::GuestClock: return G{Text::SlowGuestClockGain, Text::SlowGuestClockCost};
     case GraphicsRow::ExactGpuReads: return G{Text::ExactGpuReadsGain, Text::ExactGpuReadsCost};
     case GraphicsRow::Anisotropy: return G{Text::AdvancedAnisotropyGain, Text::AdvancedAnisotropyCost};
@@ -361,6 +368,9 @@ inline std::wstring GraphicsRowValue(const GraphicsSettings& settings, GraphicsR
     case GraphicsRow::GpuFastPaths: return OnOffText(settings.gpu_fast_paths);
     case GraphicsRow::FixedCoreMap: return OnOffText(settings.fixed_core_map);
     case GraphicsRow::AstcArrayCap: return std::to_wstring(settings.astc_array_cap_mib) + L" MiB";
+    case GraphicsRow::OutputBrightness:
+        return settings.output_brightness == 0 ? std::wstring{I18n::Tr(I18n::Text::OutputBrightnessNormal)}
+                                               : L"+" + std::to_wstring(settings.output_brightness);
     default: return std::wstring{I18n::Tr(UpscalingText(settings.upscaling))};
     }
 }
@@ -404,6 +414,7 @@ inline bool HasGameOverride(const GameGraphics& game, GraphicsRow row) {
     case GraphicsRow::GpuFastPaths: return game.gpu_fast_paths.has_value();
     case GraphicsRow::FixedCoreMap: return game.fixed_core_map.has_value();
     case GraphicsRow::AstcArrayCap: return game.astc_array_cap_mib.has_value();
+    case GraphicsRow::OutputBrightness: return game.output_brightness.has_value();
     default: return game.upscaling.has_value();
     }
 }

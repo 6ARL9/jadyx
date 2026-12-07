@@ -39,6 +39,7 @@ set(SHADER_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/convert_non_msaa_to_msaa_depth_stencil.frag
     ${CMAKE_CURRENT_SOURCE_DIR}/convert_s8d24_to_abgr8.frag
     ${CMAKE_CURRENT_SOURCE_DIR}/d3d12_blit_ms_average.frag
+    ${CMAKE_CURRENT_SOURCE_DIR}/d3d12_present_brightness.frag
     ${CMAKE_CURRENT_SOURCE_DIR}/d3d12_blit_ms_depth.frag
     ${CMAKE_CURRENT_SOURCE_DIR}/d3d12_blit_ms_sample.frag
     ${CMAKE_CURRENT_SOURCE_DIR}/d3d12_blit_ms_sint.frag

@@ -244,6 +244,9 @@ private:
     /// One present blit pipeline per Tegra::BlendMode (Opaque, Premultiplied, Coverage): the blit
     /// is recorded once per guest layer, bottom layer first.
     std::array<ComPtr<ID3D12PipelineState>, 3> blit_pipelines;
+    /// The same, raising the image to the output brightness exponent (d3d12_output_brightness.h).
+    std::array<ComPtr<ID3D12PipelineState>, 3> brightness_pipelines;
+    u32 logged_output_brightness{};
     D3D12_CPU_DESCRIPTOR_HANDLE linear_sampler{};
     ComPtr<ID3D12Resource> guest_texture;
     D3D12_CPU_DESCRIPTOR_HANDLE guest_srv{};

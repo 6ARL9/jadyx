@@ -250,7 +250,7 @@ public:
         GlitchPage, GlitchCapture, GlitchA2cShader, GlitchPreciseWrites, GlitchArrayOwnMemory,
         GlitchArrayRewrite,
         GeoMark, GeoOobFix, PsoBoost, Chat, GfxFixedCoreMap, Motion, MotionView,
-        GyroSource, GyroShake, Rumble, RumbleStrength, GfxAstcArrayCap,
+        GyroSource, GyroShake, Rumble, RumbleStrength, GfxAstcArrayCap, GfxOutputBrightness,
         /// The controller page's entries into its own pages, and the Mouse page's first row.
         RightStickPage, MousePage, RumblePage, GyroPage, MouseUseRow,
         /// The Graphics page's entries into its sections (graphics_page.h).
@@ -609,7 +609,7 @@ private:
     /// The Handheld style forces the console's mode (uwp_input.cpp): there is nothing to choose.
     void UpdateGraphicsItems() {
         graphics = {GfxImagePage, GfxPerformancePage, GfxFixesPage, GfxMemoryPage};
-        graphics_image = {GfxUpscaling, GfxFrameGen};
+        graphics_image = {GfxUpscaling, GfxFrameGen, GfxOutputBrightness};
         if (settings.style != ConsoleControllerStyle::Handheld) graphics_image.push_back(GfxConsoleMode);
         graphics_performance = {GfxShaders, GfxGuestClock, GfxFixedCoreMap};
         graphics_fixes = {GfxGpuFence, GfxGpuAccuracy, GfxExactGpuReads, GfxAstcArrayCap};
@@ -629,6 +629,7 @@ private:
         case GfxConsoleMode: return GraphicsRow::ConsoleMode;
         case GfxFixedCoreMap: return GraphicsRow::FixedCoreMap;
         case GfxAstcArrayCap: return GraphicsRow::AstcArrayCap;
+        case GfxOutputBrightness: return GraphicsRow::OutputBrightness;
         default: return GraphicsRow::Upscaling;
         }
     }
@@ -773,7 +774,8 @@ private:
         case GfxShaders:
         case GfxGpuFence:
         case GfxFixedCoreMap:
-        case GfxAstcArrayCap: {
+        case GfxAstcArrayCap:
+        case GfxOutputBrightness: {
             // Whose value it is goes under the label: with the value it would not fit the row.
             const GraphicsRow row = RowOf(item);
             return {Tr(GraphicsRowTitle(row)),
@@ -991,7 +993,8 @@ private:
         case GfxGpuAccuracy:
         case GfxConsoleMode:
         case GfxFixedCoreMap:
-        case GfxAstcArrayCap: {
+        case GfxAstcArrayCap:
+        case GfxOutputBrightness: {
             const bool changed = ChangeGameGraphicsRow(
                 settings.graphics, RowOf(SelectedItem()),
                 back ? GraphicsInput::Left : confirm ? GraphicsInput::Confirm : GraphicsInput::Right);
