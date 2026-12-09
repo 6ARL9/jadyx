@@ -58,6 +58,23 @@ inline void SetDownloadSlices(bool enabled) {
     download_slices.store(enabled, std::memory_order_relaxed);
 }
 
+/// boot.cfg "buffer_downloads=read": each fence downloads only the GPU's buffer writes to pages the
+/// guest CPU has read (the pages GetFlushArea marked preflushable), as yuzu's design intends, not
+/// every buffer range the GPU wrote. Bayonetta 3 writes a 25 MiB pool every frame that the fence
+/// thread landed in guest memory at 700-750 MiB/s, holding the cache locks a quarter of the time.
+/// A write left on the GPU stays GPU-modified: a CPU read of it flushes it (and marks it read), a
+/// CPU write over it drops those bytes from the GPU marks as before, and a buffer the collector
+/// would delete is downloaded at the next fence first instead of at once.
+inline std::atomic<bool> buffer_downloads_read{false};
+
+inline bool BufferDownloadsRead() {
+    return buffer_downloads_read.load(std::memory_order_relaxed);
+}
+
+inline void SetBufferDownloadsRead(bool enabled) {
+    buffer_downloads_read.store(enabled, std::memory_order_relaxed);
+}
+
 /// boot.cfg "read_images_kept=1": an image the guest CPU has read (a luminance readback, a small
 /// ring of them) is downloaded again after every GPU write to it, up to READ_IMAGE_KEPT_BYTES. The
 /// first read of an image flushes it and marks it read; later reads find no flush to do and rely

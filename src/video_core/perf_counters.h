@@ -323,6 +323,9 @@ enum class Counter : size_t {
     BufferLandedBytes,      ///< GPU buffer writes the fence thread landed in guest memory
     BufferLandUs,           ///< and the time it held the cache locks for them
     BufferLandSlices,       ///< download_slices: times it let the cache locks go between slices
+    BufferDownloadBytes,    ///< GPU buffer writes queued for download at fences
+    BufferDownloadSkippedBytes, ///< buffer_downloads=read: GPU writes left on the GPU (unread pages)
+    BufferGcDeferred,       ///< buffer_downloads=read: buffers the collector kept for a later download
     Count,
 };
 

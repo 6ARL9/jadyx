@@ -514,6 +514,9 @@ struct BootConfig {
     /// "download_slices=1": the fence thread lands buffer downloads a slice at a time and lets the
     /// cache locks go between slices (VideoCore::SetDownloadSlices).
     bool download_slices{};
+    /// "buffer_downloads=read": fences download only the GPU's buffer writes to pages the guest
+    /// CPU has read (VideoCore::SetBufferDownloadsRead); "all" downloads every one.
+    bool buffer_downloads_read{};
     /// Settings > Graphics "Fixed core map" (the game's own over the global one): the topology
     /// map instead of the default, which pins only the GPU thread.
     bool fixed_core_map{};

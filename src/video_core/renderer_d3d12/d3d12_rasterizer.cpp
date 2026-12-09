@@ -1430,16 +1430,27 @@ bool RasterizerD3D12::MustFlushRegion(DAddr address, u64 size, VideoCommon::Cach
 VideoCore::RasterizerDownloadArea RasterizerD3D12::GetFlushArea(DAddr address, u64 size) {
     using VideoCore::Perf::Counter;
     const bool gpu_thread = scheduler.IsRecordingThread();
+    std::optional<VideoCore::RasterizerDownloadArea> texture_area;
     {
         GuestTimedLock lock{texture_cache.mutex, gpu_thread, Counter::GuestReadLockWaits,
                             Counter::GuestReadLockWaitUs};
-        if (auto area = texture_cache.GetFlushArea(address, size)) return *area;
+        texture_area = texture_cache.GetFlushArea(address, size);
+    }
+    // An image's answer used to settle the read. buffer_downloads=read leaves the GPU's buffer
+    // writes there until a read marks their pages, so the buffer cache sees this read too: its
+    // pages are marked read, and GPU bytes still only on the GPU are flushed now.
+    if (texture_area && (!VideoCore::BufferDownloadsRead() || !texture_area->preemtive)) {
+        return *texture_area;
     }
     {
         GuestTimedLock lock{buffer_cache.mutex, gpu_thread, Counter::GuestReadLockWaits,
                             Counter::GuestReadLockWaitUs};
-        if (auto area = buffer_cache.GetFlushArea(address, size)) return *area;
+        if (auto area = buffer_cache.GetFlushArea(address, size)) {
+            if (texture_area && area->preemtive) return *texture_area;
+            return *area;
+        }
     }
+    if (texture_area) return *texture_area;
     return {.start_address = Common::AlignDown(address, Core::DEVICE_PAGESIZE),
             .end_address = Common::AlignUp(address + size, Core::DEVICE_PAGESIZE),
             .preemtive = true};

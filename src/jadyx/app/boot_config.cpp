@@ -855,6 +855,12 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config) {
                 WriteDiag("boot.cfg: cpu_pin " + value);
                 continue;
             }
+            if (line == "buffer_downloads=read" || line == "buffer_downloads=all") {
+                config.buffer_downloads_read = line.ends_with("read");
+                WriteDiag(std::string{"boot.cfg: GPU buffer writes downloaded at fences: "} +
+                          (config.buffer_downloads_read ? "only pages the CPU has read" : "all"));
+                continue;
+            }
             if (line == "download_slices=0" || line == "download_slices=1") {
                 config.download_slices = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: GPU buffer writes landed in guest memory in "
