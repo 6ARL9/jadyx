@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <string>
 
@@ -22,6 +23,13 @@ class System;
 namespace AudioCore::Sink {
 
 constexpr char auto_device_name[] = "auto";
+
+/// "audio_recover=1" (boot.cfg; on unless set to 0): when the system's output stream fails or
+/// stops asking for periods, the sink keeps the guest's clock in silence and opens the stream again
+/// every few seconds. Off, the game stays silent until it is restarted (0.4.4.47 and earlier: the
+/// spatial stream failed once after 8 minutes of Breath of the Wild, HRESULT 0x8889010d, and the
+/// remaining 8.5 minutes had no sound).
+inline std::atomic<bool> recover_output{true};
 
 /**
  * This class is an interface for an audio sink, holds multiple output streams and is responsible

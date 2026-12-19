@@ -332,6 +332,9 @@ struct BootConfig {
     /// "audio_follow_display=1": with vsync_follow_display, the audio output plays the guest's samples
     /// at the display's pace too (Common::DisplayClock::AudioRate), so audio stays with video.
     bool audio_follow_display{};
+    /// "audio_recover=0": a failed or stalled audio output stays silent until the game restarts;
+    /// on (the default), the sink opens the output again (AudioCore::Sink::recover_output).
+    bool audio_recover{true};
     /// "image_tasks_shared=1": the thread that waits for the image workers (the ASTC alpha scan,
     /// split reads, unswizzling) takes the tasks none has begun (Tegra::Texture::ParallelTasks).
     bool image_tasks_shared{};

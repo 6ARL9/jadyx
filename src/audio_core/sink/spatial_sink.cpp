@@ -186,16 +186,38 @@ SpatialSink::~SpatialSink() {
 bool SpatialSink::StartRendering() {
     render_attempted = true;
     max_frames = FallbackFrames;
-    const WAVEFORMATEX format = ObjectFormat();
-
-    HRESULT result = client->IsAudioObjectFormatSupported(&format);
-    UINT32 period_frames{};
+    period_event = CreateEventExW(nullptr, nullptr, 0, EVENT_MODIFY_STATE | SYNCHRONIZE);
+    HRESULT result = period_event != nullptr ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+    u32 period_frames{};
     if (SUCCEEDED(result)) {
-        result = client->GetMaxFrameCount(&format, &period_frames);
+        result = OpenRenderStream(period_frames);
     }
+
     if (SUCCEEDED(result)) {
-        period_event = CreateEventExW(nullptr, nullptr, 0, EVENT_MODIFY_STATE | SYNCHRONIZE);
-        result = period_event != nullptr ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+        max_frames = std::max<u32>(period_frames, 1);
+        AudioObjectType native{};
+        static_cast<void>(client->GetNativeStaticObjectTypeMask(&native));
+        LOG_INFO(Service_Audio,
+                 "Spatial sound output ready (games 5.1 as speaker objects, {} frames per period, "
+                 "native bed mask {:#x})",
+                 max_frames, static_cast<u32>(native));
+    } else {
+        LOG_ERROR(Audio_Sink,
+                  "Spatial sound: render stream failed (HRESULT {:#010x}); using timed silent "
+                  "output",
+                  static_cast<u32>(result));
+    }
+    SizeBuffers();
+    render_thread = std::jthread{[this](std::stop_token stop_token) { RenderLoop(stop_token); }};
+    return render_stream != nullptr;
+}
+
+HRESULT SpatialSink::OpenRenderStream(u32& period_frames) {
+    const WAVEFORMATEX format = ObjectFormat();
+    HRESULT result = client->IsAudioObjectFormatSupported(&format);
+    UINT32 frames{};
+    if (SUCCEEDED(result)) {
+        result = client->GetMaxFrameCount(&format, &frames);
     }
     if (SUCCEEDED(result)) {
         SpatialAudioObjectRenderStreamActivationParams params{};
@@ -215,40 +237,108 @@ bool SpatialSink::StartRendering() {
     if (SUCCEEDED(result)) {
         result = render_stream->Start();
     }
-
-    if (SUCCEEDED(result)) {
-        max_frames = std::max<u32>(period_frames, 1);
-        AudioObjectType native{};
-        static_cast<void>(client->GetNativeStaticObjectTypeMask(&native));
-        LOG_INFO(Service_Audio,
-                 "Spatial sound output ready (games 5.1 as speaker objects, {} frames per period, "
-                 "native bed mask {:#x})",
-                 max_frames, static_cast<u32>(native));
-    } else {
-        LOG_ERROR(Audio_Sink,
-                  "Spatial sound: render stream failed (HRESULT {:#010x}); using timed silent "
-                  "output",
-                  static_cast<u32>(result));
-        bed = {};
-        render_stream.Reset();
+    if (FAILED(result)) {
+        ReleaseRenderStream();
     }
+    period_frames = frames;
+    return result;
+}
+
+void SpatialSink::ReleaseRenderStream() {
+    if (render_stream != nullptr) {
+        static_cast<void>(render_stream->Stop());
+    }
+    bed = {};
+    render_stream.Reset();
+}
+
+void SpatialSink::SizeBuffers() {
     planes.assign(std::size_t{max_frames} * Surround::GameChannels, 0.0F);
     resampled.assign(std::size_t{max_frames} * Surround::GameChannels, 0.0F);
     scratch.assign(std::size_t{max_frames} * Surround::GameChannels, 0);
-    render_thread = std::jthread{[this](std::stop_token stop_token) { RenderLoop(stop_token); }};
-    return render_stream != nullptr;
+}
+
+bool SpatialSink::TryRecover(const std::chrono::steady_clock::duration silent_for) {
+    ReleaseRenderStream();
+    ++recovery_attempts;
+    // The old client may be the broken part (an internal error, or the output device changed):
+    // ask for the default output's spatial client again.
+    ComPtr<ISpatialAudioClient> fresh = ActivateSpatialClient();
+    HRESULT result = E_NOINTERFACE;
+    if (fresh != nullptr) {
+        result = fresh->IsSpatialAudioStreamAvailable(
+            __uuidof(ISpatialAudioObjectRenderStream), nullptr);
+        if (result == S_OK) {
+            client = std::move(fresh);
+        } else if (SUCCEEDED(result)) {
+            result = E_NOINTERFACE;
+        }
+    }
+    u32 period_frames{};
+    if (SUCCEEDED(result)) {
+        ResetEvent(period_event); // No period of the old stream.
+        result = OpenRenderStream(period_frames);
+    }
+    const auto silent_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(silent_for).count();
+    if (FAILED(result)) {
+        if (recovery_attempts <= 3 || recovery_attempts % 12 == 0) {
+            LOG_WARNING(Audio_Sink,
+                        "Spatial sound: still no output after {} ms (attempt {}, HRESULT "
+                        "{:#010x}); trying again",
+                        silent_ms, recovery_attempts, static_cast<u32>(result));
+        }
+        return false;
+    }
+    if (period_frames > max_frames) {
+        max_frames = period_frames;
+        SizeBuffers();
+    }
+    history = {};
+    history_before = {};
+    rate_carry = 0.0;
+    ++recoveries;
+    LOG_INFO(Audio_Sink,
+             "Spatial sound: output back after {} ms of silence ({} attempt(s), {} frames per "
+             "period, recovery {} this run)",
+             silent_ms, recovery_attempts, period_frames, recoveries);
+    recovery_attempts = 0;
+    return true;
 }
 
 void SpatialSink::RenderLoop(std::stop_token stop_token) {
+    using Clock = std::chrono::steady_clock;
+    // Periods the system may skip before the stream counts as stalled (with audio_recover).
+    constexpr u32 StalledPeriods = 5;
     Common::SetCurrentThreadName("SpatialOutput");
     const HRESULT com_result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     bool live = render_stream != nullptr;
+    u32 missed_periods = 0;
+    Clock::time_point silent_since = Clock::now();
+    Clock::time_point next_try = silent_since + std::chrono::seconds{1};
     RealtimePacer pacer;
     while (!stop_token.stop_requested()) {
         if (live) {
-            if (WaitForSingleObjectEx(period_event, PeriodTimeoutMs, FALSE) == WAIT_OBJECT_0 &&
-                !RenderPeriod()) {
-                live = false; // Spatial sound turned off or device lost: keep the guest's clock.
+            const DWORD wait = WaitForSingleObjectEx(period_event, PeriodTimeoutMs, FALSE);
+            if (wait == WAIT_OBJECT_0) {
+                missed_periods = 0;
+                if (!RenderPeriod()) {
+                    live = false; // Spatial sound off or device lost: keep the guest's clock.
+                }
+            } else if (recover_output.load(std::memory_order_relaxed) &&
+                       ++missed_periods >= StalledPeriods) {
+                // The guest's audio stops with the periods: pace it as if the stream were gone.
+                LOG_ERROR(Audio_Sink,
+                          "Spatial sound: no period for {} ms; using timed silent output",
+                          missed_periods * PeriodTimeoutMs);
+                live = false;
+            }
+            if (!live) {
+                missed_periods = 0;
+                recovery_attempts = 0;
+                silent_since = Clock::now();
+                next_try = silent_since + std::chrono::seconds{1};
+                pacer.Reset();
             }
             continue;
         }
@@ -257,6 +347,17 @@ void SpatialSink::RenderLoop(std::stop_token stop_token) {
             MixStreams(FallbackFrames);
         }
         pacer.Wait(FallbackFrames);
+        if (!recover_output.load(std::memory_order_relaxed) || Clock::now() < next_try) {
+            continue;
+        }
+        if (TryRecover(Clock::now() - silent_since)) {
+            live = true;
+            continue;
+        }
+        // 1 s, 2 s, then every 5 s: a stream that stays gone costs little.
+        next_try = Clock::now() + std::chrono::seconds{recovery_attempts < 3   ? 1
+                                                       : recovery_attempts < 6 ? 2
+                                                                               : 5};
     }
     if (SUCCEEDED(com_result)) {
         CoUninitialize();
@@ -378,11 +479,7 @@ void SpatialSink::StopRendering() {
         render_thread.request_stop();
         render_thread.join();
     }
-    if (render_stream != nullptr) {
-        static_cast<void>(render_stream->Stop());
-    }
-    bed = {};
-    render_stream.Reset();
+    ReleaseRenderStream();
     if (period_event != nullptr) {
         CloseHandle(period_event);
         period_event = nullptr;

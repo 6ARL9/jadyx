@@ -42,6 +42,14 @@ private:
     SpatialSink(Microsoft::WRL::ComPtr<ISpatialAudioClient> client_, bool com_initialized_);
 
     bool StartRendering(); ///< Lazily, with the first output stream; callers hold `mutex`.
+    /// Activates and starts the render stream and its bed objects on `client`; on failure
+    /// nothing is left open. `period_frames` gets the stream's largest period.
+    HRESULT OpenRenderStream(u32& period_frames);
+    void ReleaseRenderStream();
+    /// planes, resampled and scratch for periods of max_frames.
+    void SizeBuffers();
+    /// On the render thread, while silent: a fresh client and stream. True when they play.
+    bool TryRecover(std::chrono::steady_clock::duration silent_for);
     void RenderLoop(std::stop_token stop_token);
     bool RenderPeriod();
     void MixStreams(u32 frames); ///< Callers hold `mutex`.
@@ -67,6 +75,8 @@ private:
     std::chrono::steady_clock::time_point rate_logged{};
     void Resample(u32 guest_frames, u32 device_frames);
     bool render_attempted{};
+    u32 recovery_attempts{}; ///< Since the stream was last lost (render thread).
+    u32 recoveries{};        ///< Times the stream came back this run (render thread).
     bool com_initialized{}; ///< By TryCreate's thread; released there, as XAudio2Sink does.
     unsigned long com_thread_id{};
     std::jthread render_thread;
