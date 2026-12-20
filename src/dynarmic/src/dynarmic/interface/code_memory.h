@@ -74,7 +74,7 @@ void SetLockedCode(bool enabled) noexcept;
 /// working set minimum, no memory. Default on; only with SetLockedCode.
 void SetLockedExecView(bool enabled) noexcept;
 /// Whether locking a chunk also raises the working set maximum past anything the app reaches
-/// (16, 8 or 6 GiB, the first the system takes). Raising only the minimum left the maximum at the
+/// (16, 8, 6, 5 or 4 GiB, the first the system takes). Raising only the minimum left the maximum at the
 /// locked code plus one chunk, and the system trimmed the working set down to it on every chunk
 /// locked: gigabytes of a running game's memory, faulted back in over the next seconds.
 /// Default on.

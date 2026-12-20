@@ -488,8 +488,11 @@ bool AdjustMinimumWorkingSet(const CodeLockApi& api, std::ptrdiff_t delta) {
     // 250000-640000 page faults to bring the pages back, against 2000-5000 in a quiet window.
     // A maximum no working set of the app reaches trims nothing; later calls keep it.
     if (delta >= 0 && s_lock_keeps_working_set.load(std::memory_order_relaxed)) {
-        static constexpr std::array<SIZE_T, 3> ROOMY_MAXIMUMS{SIZE_T{16} << 30, SIZE_T{8} << 30,
-                                                              SIZE_T{6} << 30};
+        // The system refuses a maximum past its own (documented as its available pages less
+        // 512), so smaller ones follow: the app's working set stayed under 3.8 GiB of its
+        // 5120 MiB, and a maximum above the working set is all it takes.
+        static constexpr std::array<SIZE_T, 5> ROOMY_MAXIMUMS{
+            SIZE_T{16} << 30, SIZE_T{8} << 30, SIZE_T{6} << 30, SIZE_T{5} << 30, SIZE_T{4} << 30};
         for (const SIZE_T roomy : ROOMY_MAXIMUMS) {
             if (roomy <= new_maximum) {
                 break; // Already as roomy.
