@@ -845,7 +845,8 @@ void RendererD3D12::ReportPerfWindow(u32 frames, double total_ms) {
                  "guest memory first touched {} times ({:.1f} MiB) | guest cores waited for the "
                  "cache locks {:.1f} ms ({} times), {} writes queued instead ({} with the queue "
                  "full); in reads {:.1f} ms ({} times), in invalidations and unmaps {:.1f} ms "
-                 "({} times); the GPU thread let a waiting core in first {} times ({:.1f} ms) | "
+                 "({} times), {} of these waits over without blocking; the GPU thread let a "
+                 "waiting core in first {} times ({:.1f} ms) | "
                  "the fence thread landed {:.1f} MiB of GPU buffer writes holding the cache locks "
                  "{:.1f} ms, letting them go {} times | buffer downloads queued {:.1f} MiB, "
                  "{:.1f} MiB of GPU writes left on the GPU (pages the CPU never read), {} buffers "
@@ -869,6 +870,7 @@ void RendererD3D12::ReportPerfWindow(u32 frames, double total_ms) {
                  static_cast<double>(VideoCore::Perf::Get(delta, Counter::GuestUnmapLockWaitUs)) /
                      1000.0,
                  VideoCore::Perf::Get(delta, Counter::GuestUnmapLockWaits),
+                 VideoCore::Perf::Get(delta, Counter::GuestLockSpinWins),
                  VideoCore::Perf::Get(delta, Counter::GpuLetGuestsIn),
                  static_cast<double>(VideoCore::Perf::Get(delta, Counter::GpuLetGuestsInUs)) /
                      1000.0,

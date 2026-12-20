@@ -7,6 +7,8 @@
 #include <chrono>
 #include <thread>
 
+#include <immintrin.h>
+
 #include "common/common_types.h"
 #include "video_core/perf_counters.h"
 #include "video_core/rasterizer_download_area.h"
@@ -23,8 +25,28 @@ namespace D3D12::GuestLockGate {
 inline std::atomic<u32> waiters{0};
 
 /// The guest side: blocks on the lock counted as a waiter.
+///
+/// boot.cfg "guest_lock_spin_us=N": first it tries the lock again for up to N microseconds. The
+/// GPU thread holds the cache locks for one draw (5-6 us) and lets them go until the next, but a
+/// thread blocked on them is woken after the GPU thread has taken them again: in Breath of the
+/// Wild's open world (4000 draws a frame) each of the 15000-21000 reads that found a lock taken
+/// in a 13 s window waited 65-105 us for it, 1.0-1.9 s of the window, on cores whose frame was
+/// at the 33 ms the game allows itself before it drops to 20 fps.
 template <typename Mutex>
 inline void LockAsGuest(Mutex& mutex) {
+    if (const u32 spin_us = VideoCore::GuestLockSpinUs(); spin_us != 0) {
+        const auto spin_until =
+            std::chrono::steady_clock::now() + std::chrono::microseconds{spin_us};
+        do {
+            for (int tries = 0; tries < 32; ++tries) {
+                if (mutex.try_lock()) {
+                    VideoCore::Perf::Add(VideoCore::Perf::Counter::GuestLockSpinWins, 1);
+                    return;
+                }
+                _mm_pause();
+            }
+        } while (std::chrono::steady_clock::now() < spin_until);
+    }
     waiters.fetch_add(1, std::memory_order_acq_rel);
     mutex.lock();
     waiters.fetch_sub(1, std::memory_order_release);

@@ -231,6 +231,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     VideoCore::SetReadImagesKept(config.read_images_kept);
     VideoCore::SetReadImageKeptBytes(u64{config.read_images_kept_kib} * 1024);
     VideoCore::SetGuestLockFirst(config.guest_lock_first);
+    VideoCore::SetGuestLockSpinUs(config.guest_lock_spin_us);
     VideoCore::SetDownloadSlices(config.download_slices);
     VideoCore::SetBufferDownloadsRead(config.buffer_downloads_read);
     if (config.cpu_probe) Jadyx::RunCpuProbe(WriteDiag);
@@ -335,6 +336,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     Dynarmic::SetDualMappedCode(config.jit_dual_map);
     Dynarmic::SetLockedCode(config.jit_lock_code);
     Dynarmic::SetLockedExecView(config.jit_lock_exec);
+    Dynarmic::SetLockedCodeKeepsWorkingSet(config.jit_lock_no_trim);
     Core::SetPageTableExclusives(config.inline_exclusives);
     Core::SetPageTableThunks(config.jit_thunks);
     Dynarmic::SetInlineAccessBudget(config.jit_thunks ? size_t{config.jit_inline_mib} << 20 : 0);

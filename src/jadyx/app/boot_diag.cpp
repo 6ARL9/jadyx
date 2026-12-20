@@ -267,6 +267,10 @@ static std::string DescribeCodeEmitFaults() {
                     std::to_string(lock.lock_us / lock.chunks) + " us, max " +
                     std::to_string(lock.lock_us_max) + " us";
         }
+        if (lock.working_set_maximum != 0 || lock.working_set_maximum_failures != 0) {
+            text += ", working set maximum " + std::to_string(lock.working_set_maximum >> 20) +
+                    " MiB (" + std::to_string(lock.working_set_maximum_failures) + " refused)";
+        }
         if (lock.exec_failures != 0) {
             text += ", " + std::to_string(lock.exec_failures) + " executable views not locked";
         }

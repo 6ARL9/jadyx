@@ -41,7 +41,7 @@ void UseGameAdvancedGraphics(BootConfig& config, u64 program_id) {
     config.console_mode = advanced.console_mode;
 }
 
-void ParseBootConfigFile(const std::string& install_path, BootConfig& config) {
+void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u64 program_id) {
         // Memory keys: their own chain, ahead of the one below, which is as deep as
         // MSVC lets an else-if chain nest.
         const auto parse_memory_key = [&config](const std::string& line) {
@@ -367,7 +367,49 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config) {
         };
         std::ifstream cfg{install_path + "\\boot.cfg"};
         for (std::string line; std::getline(cfg, line);) {
+            // "@<title id> key=value": the key for that game alone. Games differ in which
+            // emulated core sets their frame and in how they pace it, and one boot.cfg serves
+            // every game of the library.
+            if (line.starts_with('@')) {
+                const std::size_t separator = line.find(' ');
+                const char* const id_begin = line.data() + 1;
+                const char* const id_end =
+                    line.data() + (separator == std::string::npos ? line.size() : separator);
+                u64 title_id{};
+                const auto parsed_id = std::from_chars(id_begin, id_end, title_id, 16);
+                if (separator == std::string::npos || parsed_id.ec != std::errc{} ||
+                    parsed_id.ptr != id_end) {
+                    WriteDiag("boot.cfg: IGNORED bad game line " + line);
+                    continue;
+                }
+                if (title_id != program_id) {
+                    continue;
+                }
+                line.erase(0, separator + 1);
+                WriteDiag("boot.cfg: for this game: " + line);
+            }
             // Outside the chain below, which is at the compiler's nesting limit.
+            if (line.starts_with("guest_lock_spin_us=")) {
+                const std::string_view value = std::string_view{line}.substr(19);
+                u32 parsed{};
+                const auto result =
+                    std::from_chars(value.data(), value.data() + value.size(), parsed);
+                if (result.ec == std::errc{} && result.ptr == value.data() + value.size() &&
+                    parsed <= 2000) {
+                    config.guest_lock_spin_us = parsed;
+                    WriteDiag("boot.cfg: a guest core tries a taken cache lock again for " +
+                              std::to_string(parsed) + " us before it blocks");
+                } else {
+                    WriteDiag("boot.cfg: invalid guest_lock_spin_us (0-2000), ignored");
+                }
+                continue;
+            }
+            if (line == "jit_lock_no_trim=0" || line == "jit_lock_no_trim=1") {
+                config.jit_lock_no_trim = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: locking JIT code keeps the working set "} +
+                          (config.jit_lock_no_trim ? "on" : "off"));
+                continue;
+            }
             if (line.starts_with("guest_clock_scale=")) {
                 const std::string_view value = std::string_view{line}.substr(18);
                 u32 parsed{};

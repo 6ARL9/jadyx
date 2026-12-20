@@ -73,6 +73,12 @@ void SetLockedCode(bool enabled) noexcept;
 /// core's store into that page fault while the system mapped it. Same physical pages: costs
 /// working set minimum, no memory. Default on; only with SetLockedCode.
 void SetLockedExecView(bool enabled) noexcept;
+/// Whether locking a chunk also raises the working set maximum past anything the app reaches
+/// (16, 8 or 6 GiB, the first the system takes). Raising only the minimum left the maximum at the
+/// locked code plus one chunk, and the system trimmed the working set down to it on every chunk
+/// locked: gigabytes of a running game's memory, faulted back in over the next seconds.
+/// Default on.
+void SetLockedCodeKeepsWorkingSet(bool enabled) noexcept;
 struct CodeLockState {
     std::size_t locked_bytes = 0;       ///< Code memory locked now (write views).
     std::size_t exec_locked_bytes = 0;  ///< Of it, also locked through the executable view.
@@ -83,6 +89,8 @@ struct CodeLockState {
     std::size_t chunks = 0;             ///< Chunks locked so far, and the time it took them.
     std::uint64_t lock_us = 0;
     std::uint64_t lock_us_max = 0;
+    std::size_t working_set_maximum = 0;          ///< SetLockedCodeKeepsWorkingSet: the one set.
+    std::size_t working_set_maximum_failures = 0; ///< Maximums the system refused.
 };
 [[nodiscard]] CodeLockState GetCodeLockState() noexcept;
 

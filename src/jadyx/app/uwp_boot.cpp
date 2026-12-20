@@ -329,7 +329,7 @@ void RunBootWorker(const Jadyx::BootSurface& surface, const std::optional<std::s
             Windows::ApplicationModel::Package::Current().InstalledLocation().Path());
         nro_path = install_path + "\\boot.nro";
         WriteDiag("resolved NRO path: " + nro_path);
-        ParseBootConfigFile(install_path, config);
+        ParseBootConfigFile(install_path, config, library_program_id);
         const std::string local_path = winrt::to_string(
             Windows::Storage::ApplicationData::Current().LocalFolder().Path());
         SeedUserData(std::filesystem::path{winrt::to_hstring(install_path).c_str()},

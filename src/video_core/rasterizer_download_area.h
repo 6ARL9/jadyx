@@ -41,6 +41,18 @@ inline void SetGuestLockFirst(bool enabled) {
     guest_lock_first.store(enabled, std::memory_order_relaxed);
 }
 
+/// boot.cfg "guest_lock_spin_us=N" (D3D12::GuestLockGate): a guest core that finds a cache lock
+/// taken tries it again for up to N microseconds before it blocks on it. 0 blocks at once.
+inline std::atomic<u32> guest_lock_spin_us{0};
+
+inline u32 GuestLockSpinUs() {
+    return guest_lock_spin_us.load(std::memory_order_relaxed);
+}
+
+inline void SetGuestLockSpinUs(u32 microseconds) {
+    guest_lock_spin_us.store(microseconds, std::memory_order_relaxed);
+}
+
 /// boot.cfg "download_slices=1": the fence thread lands the GPU's buffer writes in guest memory
 /// DOWNLOAD_SLICE_BYTES at a time and lets the cache locks go between slices. Each fence downloads
 /// every buffer range the GPU wrote; Bayonetta 3 writes 10-15 MiB a frame while playing, and

@@ -98,6 +98,11 @@ std::atomic<size_t> s_locked_exec_bytes{0};
 std::atomic<size_t> s_exec_lock_failures{0};
 std::atomic<size_t> s_locked_chunks{0};
 std::atomic<std::uint64_t> s_chunk_lock_us{0};
+/// SetLockedCodeKeepsWorkingSet, the working set maximum it got the system to take (0: none yet)
+/// and the times the system refused one.
+std::atomic_bool s_lock_keeps_working_set{true};
+std::atomic<size_t> s_working_set_maximum{0};
+std::atomic<size_t> s_working_set_maximum_failures{0};
 std::atomic<std::uint64_t> s_chunk_lock_us_max{0};
 std::atomic<size_t> s_code_lock_failures{0};
 std::atomic<unsigned long> s_code_lock_last_error{0};
@@ -147,6 +152,10 @@ void SetLockedExecView(bool enabled) noexcept {
     s_lock_exec_view.store(enabled, std::memory_order_relaxed);
 }
 
+void SetLockedCodeKeepsWorkingSet(bool enabled) noexcept {
+    s_lock_keeps_working_set.store(enabled, std::memory_order_relaxed);
+}
+
 CodeLockState GetCodeLockState() noexcept {
     CodeLockState state;
     state.locked_bytes = s_locked_code_bytes.load(std::memory_order_relaxed);
@@ -158,6 +167,9 @@ CodeLockState GetCodeLockState() noexcept {
     state.chunks = s_locked_chunks.load(std::memory_order_relaxed);
     state.lock_us = s_chunk_lock_us.load(std::memory_order_relaxed);
     state.lock_us_max = s_chunk_lock_us_max.load(std::memory_order_relaxed);
+    state.working_set_maximum = s_working_set_maximum.load(std::memory_order_relaxed);
+    state.working_set_maximum_failures =
+        s_working_set_maximum_failures.load(std::memory_order_relaxed);
     return state;
 }
 
@@ -468,6 +480,27 @@ bool AdjustMinimumWorkingSet(const CodeLockApi& api, std::ptrdiff_t delta) {
     const SIZE_T new_minimum = delta >= 0 ? minimum + static_cast<SIZE_T>(delta)
                                           : minimum - std::min<SIZE_T>(minimum, static_cast<SIZE_T>(-delta));
     const SIZE_T new_maximum = std::max<SIZE_T>(maximum, new_minimum + CODE_CHUNK_SIZE);
+    // Given a maximum below the working set, the system trims the working set down to it there
+    // and then, a soft maximum too. The process starts with a maximum of a few MiB, so each
+    // chunk locked while a game ran (its working set near 3 GiB) set one of the locked code plus
+    // 4 MiB: in Breath of the Wild every new chunk took 1.4-2.8 GiB out of the working set, the
+    // call lasted 250-420 ms (55 ms on average over 89 chunks) and the next seconds took
+    // 250000-640000 page faults to bring the pages back, against 2000-5000 in a quiet window.
+    // A maximum no working set of the app reaches trims nothing; later calls keep it.
+    if (delta >= 0 && s_lock_keeps_working_set.load(std::memory_order_relaxed)) {
+        static constexpr std::array<SIZE_T, 3> ROOMY_MAXIMUMS{SIZE_T{16} << 30, SIZE_T{8} << 30,
+                                                              SIZE_T{6} << 30};
+        for (const SIZE_T roomy : ROOMY_MAXIMUMS) {
+            if (roomy <= new_maximum) {
+                break; // Already as roomy.
+            }
+            if (api.set_working_set(GetCurrentProcess(), new_minimum, roomy, flags) != FALSE) {
+                s_working_set_maximum.store(roomy, std::memory_order_relaxed);
+                return true;
+            }
+            s_working_set_maximum_failures.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
     return api.set_working_set(GetCurrentProcess(), new_minimum, new_maximum, flags) != FALSE;
 }
 

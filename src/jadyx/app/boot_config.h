@@ -74,6 +74,11 @@ struct BootConfig {
     /// be mapped on first run): a first run of code in a page made another core's store into the
     /// same page fault on the console.
     bool jit_lock_exec{true};
+    /// Locking a chunk raises the working set maximum past what the app reaches
+    /// ("jit_lock_no_trim=0" raises only the minimum, as before): with the maximum left at the
+    /// locked code plus one chunk, every chunk locked while a game ran trimmed gigabytes out of
+    /// the working set (Dynarmic::SetLockedCodeKeepsWorkingSet).
+    bool jit_lock_no_trim{true};
     /// Texture memory past which clean textures unused for a while are evicted even with headroom
     /// left ("texture_cap_mib=", 0 turns it off). They decode again from guest memory when used.
     /// At 1024 a heavy world entry kept 830 MiB of textures through its load and ran out of memory;
@@ -514,6 +519,9 @@ struct BootConfig {
     /// "guest_lock_first=1": a guest core waiting for a cache lock gets it before the GPU thread's
     /// next draw (D3D12::GuestLockGate).
     bool guest_lock_first{};
+    /// "guest_lock_spin_us=N" (0-2000): a guest core that finds a cache lock taken tries it again
+    /// for up to N microseconds before it blocks (D3D12::GuestLockGate::LockAsGuest). 0: blocks.
+    u32 guest_lock_spin_us{};
     /// "download_slices=1": the fence thread lands buffer downloads a slice at a time and lets the
     /// cache locks go between slices (VideoCore::SetDownloadSlices).
     bool download_slices{};
@@ -668,7 +676,8 @@ struct BootConfig {
 void UseGameAdvancedGraphics(BootConfig& config, u64 program_id);
 
 /// Applies install_path's boot.cfg, when there is one, to `config`. Some keys take effect right here
-/// (the ones with no field in BootConfig).
-void ParseBootConfigFile(const std::string& install_path, BootConfig& config);
+/// (the ones with no field in BootConfig). A line "@<title id> key=value" (the id in hex) applies
+/// its key only when `program_id` is that game; written after the general keys, it wins.
+void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u64 program_id);
 
 } // namespace Jadyx
