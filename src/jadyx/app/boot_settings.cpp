@@ -232,6 +232,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     VideoCore::SetReadImageKeptBytes(u64{config.read_images_kept_kib} * 1024);
     VideoCore::SetGuestLockFirst(config.guest_lock_first);
     VideoCore::SetGuestLockSpinUs(config.guest_lock_spin_us);
+    VideoCommon::ReadbackTrace::log_enabled.store(config.readback_log, std::memory_order_relaxed);
     VideoCore::SetDownloadSlices(config.download_slices);
     VideoCore::SetBufferDownloadsRead(config.buffer_downloads_read);
     if (config.cpu_probe) Jadyx::RunCpuProbe(WriteDiag);

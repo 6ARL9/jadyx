@@ -404,6 +404,12 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 }
                 continue;
             }
+            if (line == "readback_log=0" || line == "readback_log=1") {
+                config.readback_log = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: sampled log lines of GPU downloads "} +
+                          (config.readback_log ? "on" : "off"));
+                continue;
+            }
             if (line == "jit_lock_no_trim=0" || line == "jit_lock_no_trim=1") {
                 config.jit_lock_no_trim = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: locking JIT code keeps the working set "} +

@@ -17,6 +17,13 @@
 
 namespace VideoCommon::ReadbackTrace {
 
+/// boot.cfg "readback_log=0": the sampled log lines of Log and LogCpuReadFlush are not written
+/// (a full capture still gets every event). A line is formatted and written to the log file on
+/// the thread that logs it, and the fence thread logs its downloads with both cache locks held:
+/// Breath of the Wild lands 15000 small buffer downloads a second, 120 lines a second and 86 of
+/// the 98 MB of an hour's log.
+inline std::atomic_bool log_enabled{true};
+
 /// Diagnostic: data the GPU hands back to guest memory (first 400 events, then each 128th), with
 /// how much of it is non-zero, to tell a stale or empty download from a real one.
 inline void Log(const char* kind, u64 address, u64 size, std::span<const u8> data,
@@ -26,6 +33,9 @@ inline void Log(const char* kind, u64 address, u64 size, std::span<const u8> dat
             "{{\"route\":\"{}\",\"address\":{},\"requested_size\":{},\"format\":{},"
             "\"width\":{},\"height\":{}}}", kind, address, size, format, width, height), data);
         if (data.size() < size) FullCapture::Omit("short_guest_readback");
+    }
+    if (!log_enabled.load(std::memory_order_relaxed)) {
+        return;
     }
     static std::atomic<u64> events{};
     const u64 count = ++events;
@@ -55,6 +65,9 @@ inline void Log(const char* kind, u64 address, u64 size, std::span<const u8> dat
 inline void LogCpuReadFlush(u64 address, u64 size, u64 start, u64 end) {
     if (FullCapture::Active()) FullCapture::Event("cpu_read_flush", fmt::format(
         "{{\"address\":{},\"size\":{},\"start\":{},\"end\":{}}}", address, size, start, end));
+    if (!log_enabled.load(std::memory_order_relaxed)) {
+        return;
+    }
     static std::atomic<u64> events{};
     const u64 count = ++events;
     if (count > 400 && (count & 127) != 0) {

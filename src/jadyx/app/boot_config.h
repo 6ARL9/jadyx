@@ -519,6 +519,9 @@ struct BootConfig {
     /// "guest_lock_first=1": a guest core waiting for a cache lock gets it before the GPU thread's
     /// next draw (D3D12::GuestLockGate).
     bool guest_lock_first{};
+    /// "readback_log=0": no sampled log lines for GPU downloads and for CPU reads that waited for
+    /// a flush (VideoCommon::ReadbackTrace::log_enabled).
+    bool readback_log{true};
     /// "guest_lock_spin_us=N" (0-2000): a guest core that finds a cache lock taken tries it again
     /// for up to N microseconds before it blocks (D3D12::GuestLockGate::LockAsGuest). 0: blocks.
     u32 guest_lock_spin_us{};
