@@ -91,24 +91,29 @@ public:
     static constexpr std::size_t MAX_DRAWS = 4096;
     static constexpr std::size_t MAX_BYTES = 2 * 1024 * 1024;
 
-    void Begin(std::uint64_t pixel_shader = 0) {
+    /// text_bytes and draws bound this capture (boot.cfg "gpu_capture_text_mib="): a frame of
+    /// Breath of the Wild has 4500 draws and its water comes after the first 2 MiB of lines.
+    void Begin(std::uint64_t pixel_shader = 0, std::size_t text_bytes = MAX_BYTES,
+               std::size_t draws = MAX_DRAWS) {
         *this = {};
         active = true;
         shader = pixel_shader;
+        max_bytes = text_bytes;
+        max_draws = draws;
     }
     void End() { active = false; }
     bool Active() const { return active; }
     bool Select(std::uint64_t pixel_shader) {
         if (!active || (shader != 0 && shader != pixel_shader)) return false;
         ++matched;
-        if (selected == MAX_DRAWS || bytes == MAX_BYTES) return false;
+        if (selected == max_draws || bytes == max_bytes) return false;
         ++selected;
         return true;
     }
     bool AllowBytes(std::size_t count) {
-        if (!active || count > MAX_BYTES - bytes) {
+        if (!active || count > max_bytes - bytes) {
             if (active) {
-                bytes = MAX_BYTES;
+                bytes = max_bytes;
                 ++dropped_lines;
             }
             return false;
@@ -121,6 +126,18 @@ public:
 private:
     bool active{};
     std::uint64_t shader{};
+    std::size_t max_bytes{MAX_BYTES};
+    std::size_t max_draws{MAX_DRAWS};
 };
+
+/// Text of one menu capture in MiB (1-64; 2 by default), with room for 4096 draws per 2 MiB.
+/// Set before boot (boot.cfg "gpu_capture_text_mib=N").
+void SetMaterialCaptureText(std::uint32_t mebibytes);
+
+/// A menu capture also reads back what each draw samples of the images the GPU wrote (targets
+/// of earlier passes), once per image and pixel shader: per-channel min, max and mean on a
+/// "D3D12 trace dump in_..." line and trace\in_....bmp. Off by default (boot.cfg
+/// "gpu_capture_inputs=1"); the capture waits for the GPU at each one.
+void SetMaterialCaptureInputs(bool enabled);
 
 } // namespace D3D12

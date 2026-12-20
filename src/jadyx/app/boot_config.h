@@ -559,6 +559,11 @@ struct BootConfig {
     u32 traced_frames{1};
     s32 material_probe_x{-1}, material_probe_y{-1};
     u32 material_capture_frames{2}; // gpu_capture_frames=: new guest frames per menu capture
+    /// "gpu_capture_text_mib=N" (1-64): text of one menu capture, with 4096 draws per 2 MiB.
+    u32 material_capture_text_mib{2};
+    /// "gpu_capture_inputs=1": a menu capture also reads back the GPU-written images each draw
+    /// samples (D3D12::SetMaterialCaptureInputs).
+    bool material_capture_inputs{};
     u32 material_capture_frame{}; // Opt-in deterministic homebrew diagnostic gate; zero in Series package.
     bool material_gpu_probe{};
     std::array<u64, 2> material_snapshot_ps{};

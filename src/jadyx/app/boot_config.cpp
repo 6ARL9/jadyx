@@ -444,6 +444,24 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 }
                 continue;
             }
+            if (line.starts_with("gpu_capture_text_mib=")) {
+                const u32 capture_mib =
+                    static_cast<u32>(std::strtoul(line.c_str() + 21, nullptr, 10));
+                if (capture_mib >= 1 && capture_mib <= 64) {
+                    config.material_capture_text_mib = capture_mib;
+                    WriteDiag("boot.cfg: graphics capture text up to " +
+                              std::to_string(capture_mib) + " MiB");
+                } else {
+                    WriteDiag("boot.cfg: invalid gpu_capture_text_mib (1-64), ignored");
+                }
+                continue;
+            }
+            if (line == "gpu_capture_inputs=0" || line == "gpu_capture_inputs=1") {
+                config.material_capture_inputs = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: graphics capture reads sampled inputs back: "} +
+                          (config.material_capture_inputs ? "on" : "off"));
+                continue;
+            }
             if (line.starts_with("gpu_capture_frames=")) {
                 config.material_capture_frames = static_cast<u32>(std::strtoul(line.c_str() + 19, nullptr, 10));
                 WriteDiag("boot.cfg: graphics capture spans " +

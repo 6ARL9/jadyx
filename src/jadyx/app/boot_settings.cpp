@@ -325,6 +325,8 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     D3D12::SetMaterialProbe(config.material_probe_x, config.material_probe_y);
     D3D12::SetMaterialCaptureFrame(config.material_capture_frame);
     D3D12::SetMaterialCaptureFrames(config.material_capture_frames);
+    D3D12::SetMaterialCaptureText(config.material_capture_text_mib);
+    D3D12::SetMaterialCaptureInputs(config.material_capture_inputs);
     D3D12::SetMaterialGpuProbeEnabled(config.material_gpu_probe);
     D3D12::SetMaterialSnapshotShaders(config.material_snapshot_ps[0], config.material_snapshot_ps[1]);
     D3D12::SetMaterialSnapshotVertexCounts(config.material_snapshot_vertices[0], config.material_snapshot_vertices[1]);

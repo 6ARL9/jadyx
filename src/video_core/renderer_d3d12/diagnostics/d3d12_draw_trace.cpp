@@ -41,6 +41,22 @@ void SetMaterialGpuProbeEnabled(bool enabled) {
 }
 
 namespace {
+std::atomic<u32> material_capture_text_mib{2};
+std::atomic_bool material_capture_inputs{false};
+/// SetMaterialCaptureInputs: most images read back in one capture, and the bytes of their
+/// .bmp files; past the second only the stats line is written.
+constexpr size_t MATERIAL_INPUT_MAX_IMAGES = 192;
+constexpr u64 MATERIAL_INPUT_MAX_FILE_BYTES = 256ULL << 20;
+constexpr u64 MATERIAL_INPUT_MAX_IMAGE_BYTES = 24ULL << 20;
+} // namespace
+void SetMaterialCaptureText(std::uint32_t mebibytes) {
+    material_capture_text_mib.store(std::clamp<u32>(mebibytes, 1, 64), std::memory_order_relaxed);
+}
+void SetMaterialCaptureInputs(bool enabled) {
+    material_capture_inputs.store(enabled, std::memory_order_relaxed);
+}
+
+namespace {
 
 /// Small unsigned float of the packed formats (R11G11B10: 5-bit exponent, 6 or 5 mantissa bits).
 float UnpackSmallFloat(u32 bits, u32 mantissa_bits) {
@@ -202,7 +218,11 @@ bool RasterizerD3D12::BeginMaterialTrace(u64 pixel_shader, s32 probe_x, s32 prob
     if (trace_draws || !material_readbacks.empty() || pending_material_probe ||
         !material_buffer_readbacks.empty()) return false;
     EndMaterialTrace(false);
-    material_trace.Begin(pixel_shader);
+    {
+        const size_t text_mib = material_capture_text_mib.load(std::memory_order_relaxed);
+        material_trace.Begin(pixel_shader, text_mib << 20,
+                             MaterialTraceBudget::MAX_DRAWS * ((text_mib + 1) / 2));
+    }
     material_trace_records.clear();
     material_targets = {};
     material_images = nullptr;
@@ -232,6 +252,8 @@ bool RasterizerD3D12::BeginMaterialTrace(u64 pixel_shader, s32 probe_x, s32 prob
     material_input_bytes = 0;
     material_sampled_depth.clear();
     material_sampled_depth_bytes = 0;
+    material_sampled_inputs.clear();
+    material_sampled_input_file_bytes = 0;
     material_xfb_draws = 0;
     material_xfb_bytes = 0;
     return true;
@@ -1019,7 +1041,7 @@ std::string RasterizerD3D12::TraceDepthChanges(const Image& target) {
 }
 
 std::optional<u64> RasterizerD3D12::DumpTarget(const Image& target, const std::string* bmp_name,
-                                               u32 subresource) {
+                                               u32 subresource, bool write_file) {
     ID3D12Resource* const resource = target.Handle();
     if (!resource) {
         return std::nullopt;
@@ -1098,18 +1120,19 @@ std::optional<u64> RasterizerD3D12::DumpTarget(const Image& target, const std::s
     scheduler.Finish();
 
     SCOPE_EXIT { staging.FreeDeferred(readback); };
-    return ExportTargetReadback(readback, footprint, format, bmp_name, false);
+    return ExportTargetReadback(readback, footprint, format, bmp_name, false, write_file);
 }
 
 u64 RasterizerD3D12::ExportTargetReadback(StagingBufferRef& readback,
     const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint, DXGI_FORMAT format,
-    const std::string* bmp_name, bool native) {
+    const std::string* bmp_name, bool native, bool write_file) {
     const u32 width = static_cast<u32>(footprint.Footprint.Width);
     const u32 height = footprint.Footprint.Height;
     const u32 texel_bytes = DumpTexelBytes(format);
     const u32 row_bytes = width * 4;
     std::vector<u8> file;
-    if (bmp_name) {
+    const bool to_file = bmp_name && write_file;
+    if (to_file) {
         file.resize(54 + static_cast<size_t>(row_bytes) * height);
         const auto put32 = [&file](size_t offset, u32 value) {
             std::memcpy(&file[offset], &value, 4);
@@ -1134,8 +1157,8 @@ u64 RasterizerD3D12::ExportTargetReadback(StagingBufferRef& readback,
     for (u32 y = 0; y < height; ++y) {
         const u8* const row = readback.mapped_span.data() +
                               static_cast<size_t>(y) * footprint.Footprint.RowPitch;
-        u8* const out = bmp_name ? file.data() + 54 + static_cast<size_t>(height - 1 - y) * row_bytes
-                                 : nullptr;
+        u8* const out = to_file ? file.data() + 54 + static_cast<size_t>(height - 1 - y) * row_bytes
+                                : nullptr;
         for (u32 x = 0; x < width; ++x) {
             std::array<float, 4> rgba{};
             ReadTexel(format, row + static_cast<size_t>(x) * texel_bytes, rgba);
@@ -1188,6 +1211,8 @@ u64 RasterizerD3D12::ExportTargetReadback(StagingBufferRef& readback,
                  *bmp_name, min_value[0], min_value[1], min_value[2], min_value[3], max_value[0],
                  max_value[1], max_value[2], max_value[3], sum[0] / count, sum[1] / count,
                  sum[2] / count, sum[3] / count, non_finite);
+    }
+    if (to_file) {
         const std::filesystem::path path =
             Common::FS::GetEdenPath(Common::FS::EdenPath::LogDir) / "trace" / (*bmp_name + ".bmp");
         std::ofstream stream(path, std::ios::binary | std::ios::trunc);
@@ -2053,6 +2078,58 @@ void RasterizerD3D12::TraceDraw(std::string_view what, const GraphicsPipeline* p
             image && trace_dumps && traced_textures.insert(image->gpu_addr).second) {
             DumpTextureNonFinite(*image);
             CheckTracedTexture(*image);
+        }
+        if (const Image* const sampled = view.SourceImage();
+            sampled && pipeline && material_trace.Active() && !trace_dumps &&
+            !VideoCommon::FullCapture::Active() &&
+            material_capture_inputs.load(std::memory_order_relaxed) && sampled->Handle() &&
+            True(sampled->flags & VideoCommon::ImageFlagBits::GpuModified) &&
+            !(sampled->Handle()->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) &&
+            material_sampled_inputs.size() < MATERIAL_INPUT_MAX_IMAGES) {
+            // What an earlier pass left in the image this draw samples, at its first use by
+            // this pixel shader: the stats tell a blown-out or empty input from a sane one
+            // without the files.
+            const auto input_base = view.range.base;
+            const u64 input_ps = pipeline->Key().unique_hashes[5];
+            if (material_sampled_inputs
+                    .insert(fmt::format("{:x}_m{}_l{}_{:016x}", sampled->gpu_addr, input_base.level,
+                                        input_base.layer, input_ps))
+                    .second) {
+                try {
+                    const auto input_desc = sampled->Handle()->GetDesc();
+                    const u32 input_subresource =
+                        sampled->Subresource(input_base.level, input_base.layer);
+                    ComPtr<ID3D12Device> input_device;
+                    ThrowIfFailed(sampled->Handle()->GetDevice(IID_PPV_ARGS(&input_device)),
+                                  "sampled input capture");
+                    UINT64 input_bytes{};
+                    input_device->GetCopyableFootprints(&input_desc, input_subresource, 1, 0,
+                                                        nullptr, nullptr, nullptr, &input_bytes);
+                    if (input_bytes != 0 && input_bytes <= MATERIAL_INPUT_MAX_IMAGE_BYTES) {
+                        const u64 file_bytes = 54 + u64{view.size.width} * view.size.height * 4;
+                        const bool write_file =
+                            file_bytes <= MATERIAL_INPUT_MAX_FILE_BYTES -
+                                              material_sampled_input_file_bytes;
+                        if (write_file) {
+                            std::error_code directory_error;
+                            std::filesystem::create_directories(
+                                Common::FS::GetEdenPath(Common::FS::EdenPath::LogDir) / "trace",
+                                directory_error);
+                            material_sampled_input_file_bytes += file_bytes;
+                        }
+                        const auto input_name =
+                            fmt::format("in_{}_draw_{}_ps_{:016x}_{:x}_m{}_l{}",
+                                        material_capture_id, trace_index - 1, input_ps,
+                                        sampled->gpu_addr, input_base.level, input_base.layer);
+                        DumpTarget(*sampled, &input_name, input_subresource, write_file);
+                    } else {
+                        LOG_INFO(Render, "D3D12 material sampled input omitted: draw={} @{:x} bytes={}",
+                                 trace_index - 1, sampled->gpu_addr, input_bytes);
+                    }
+                } catch (const std::exception& e) {
+                    LOG_WARNING(Render, "D3D12 material sampled input capture failed: {}", e.what());
+                }
+            }
         }
         line += fmt::format(" | tex {} {}x{} type {} mips {}+{} layers {}+{} of [{}]", view.format,
                             view.size.width, view.size.height, static_cast<u32>(view.type),

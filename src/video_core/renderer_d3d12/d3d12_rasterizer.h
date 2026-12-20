@@ -366,8 +366,9 @@ private:
     /// Copies level 0 / layer 0 of an image back and waits for it. Returns its NaN/Inf texel
     /// count (nullopt when the format is not decoded); with a name, also logs per-channel stats
     /// and writes trace\<name>.bmp.
+    /// Without write_file the stats line is logged and no file is written.
     std::optional<u64> DumpTarget(const Image& image, const std::string* bmp_name,
-                                  u32 subresource = 0);
+                                  u32 subresource = 0, bool write_file = true);
     bool QueueMaterialReadback(ID3D12Resource* resource, u32 subresource,
                                DXGI_FORMAT format, const std::string& name, const D3D12_BOX* region = nullptr);
     void ProbeMaterialIntermediates(const GraphicsPipeline& pipeline, const PipelineBindings& bindings,
@@ -375,7 +376,8 @@ private:
     bool material_gpu_probe_done{};
     u64 ExportTargetReadback(StagingBufferRef& readback,
                              const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint,
-                             DXGI_FORMAT format, const std::string* bmp_name, bool native);
+                             DXGI_FORMAT format, const std::string* bmp_name, bool native,
+                             bool write_file = true);
     /// Logs the NaN/Inf texels of every level and layer of a sampled image (once per trace).
     void DumpTextureNonFinite(const Image& image);
     /// For every traced draw: reads each bound cbuf, vertex and index buffer back from the GPU and
@@ -599,6 +601,10 @@ private:
     u64 material_input_bytes{};
     std::unordered_set<std::string> material_sampled_depth;
     u64 material_sampled_depth_bytes{};
+    /// SetMaterialCaptureInputs: the image and pixel shader pairs read back in this capture, and
+    /// the bytes of the .bmp files written for them.
+    std::unordered_set<std::string> material_sampled_inputs;
+    u64 material_sampled_input_file_bytes{};
     void CaptureMaterialInputs(const GraphicsPipeline& pipeline,
                                std::span<const TracedBuffer> buffers, const DrawParams& params);
     /// Menu capture: the stream output buffers and counters after a draw that captures transform

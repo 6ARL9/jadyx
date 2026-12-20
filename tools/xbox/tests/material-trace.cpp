@@ -76,6 +76,14 @@ int main() {
         assert(trace.Select(draw));
     }
     assert(!trace.Select(0) && trace.matched == trace.MAX_DRAWS + 1);
+    // A capture with its own limits (gpu_capture_text_mib=): more text and more draws.
+    trace.Begin(0, 4 * trace.MAX_BYTES, 4 * trace.MAX_DRAWS);
+    for (std::size_t draw = 0; draw < 4 * trace.MAX_DRAWS; ++draw) {
+        assert(trace.Select(draw));
+    }
+    assert(!trace.Select(0));
+    assert(trace.AllowBytes(4 * trace.MAX_BYTES - 1) && trace.AllowBytes(1));
+    assert(!trace.AllowBytes(1) && trace.bytes == 4 * trace.MAX_BYTES);
     trace.Begin();
     assert(trace.matched == 0 && trace.bytes == 0 && trace.dropped_lines == 0);
     assert(trace.Select(99));
