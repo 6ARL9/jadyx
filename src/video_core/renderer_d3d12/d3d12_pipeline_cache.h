@@ -73,6 +73,11 @@ void SetPipelineEviction(bool enabled);
 /// background prewarm. Set before boot (boot.cfg "pso_prewarm=0").
 void SetPipelinePrewarm(bool enabled);
 
+/// Most pipelines of earlier sessions that get their PSO at boot: the ones a draw waited for, then
+/// the most recently drawn (HotPipelineSet). Each costs driver time at boot and memory for the
+/// session. Set before boot (boot.cfg "pso_boot_max=N"); HotPipelineSet::MAX_PREWARM by default.
+void SetPipelineBootMax(u32 count);
+
 /// Compute shaders dispatched with few groups, whose work is a stride loop over their local id,
 /// run each guest group as `factor` real groups (Shader::Optimization::WorkgroupSplitPass) to
 /// fill a GPU that a handful of persistent groups leaves mostly idle. 1 disables it; otherwise a
@@ -186,6 +191,9 @@ public:
                            const VideoCore::DiskResourceLoadCallback& callback);
 
 private:
+    /// Remembers across sessions that a draw waited for the pipeline (HotPipelineSet::MarkWaited).
+    void NoteWaited(const GraphicsPipeline* pipeline);
+
     [[nodiscard]] GraphicsPipeline* CurrentGraphicsPipelineSlowPath();
     /// Refreshes the key and finds its pipeline, through the transitions or the cache.
     [[nodiscard]] GraphicsPipeline* LookupGraphicsPipeline();

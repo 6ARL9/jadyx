@@ -195,6 +195,33 @@ void TestHotSet() {
     truncated.Load(bytes);
     assert(!truncated.HasHistory());
 
+    // A pipeline a draw waited for is built at boot before more recent ones, for as long as it
+    // stays in the set, and the flag survives the file.
+    HotPipelineSet stalls;
+    stalls.Load({});
+    assert(stalls.MarkUsed(7) && stalls.MarkWaited(7) && !stalls.MarkWaited(7) && stalls.Waited(7));
+    stalls = NextSession(stalls);
+    assert(stalls.Waited(7) && stalls.WaitedSize() == 1 && !stalls.Waited(8));
+    for (std::uint64_t hash = 100; hash < 104; ++hash) {
+        stalls.MarkUsed(hash); // a newer session, without the waited one
+    }
+    {
+        const std::vector<std::uint8_t> saved = stalls.Serialize();
+        HotPipelineSet few;
+        few.Load(saved, 2); // room for two at boot
+        assert(few.PrewarmSize() == 2 && few.Prewarm(7, 0) && few.Prewarm(100, 0));
+        assert(!few.Prewarm(101, 0) && few.Known(101) && few.Waited(7));
+        HotPipelineSet none;
+        none.Load(saved, 0);
+        assert(none.PrewarmSize() == 0 && none.HasHistory() && !none.Prewarm(7, 0));
+    }
+    // Forgotten with its pipeline: not drawn for KEEP_SESSIONS sessions.
+    for (std::uint32_t i = 0; i <= HotPipelineSet::KEEP_SESSIONS; ++i) {
+        stalls = NextSession(stalls);
+        stalls.MarkUsed(100);
+    }
+    assert(!stalls.Known(7) && !stalls.Waited(7) && stalls.WaitedSize() == 0 && stalls.Known(100));
+
     // At most MAX_PREWARM pipelines are built at boot, the most recently drawn first.
     HotPipelineSet big;
     big.Load({});

@@ -148,6 +148,12 @@ private:
 /// The pipelines drawn in a game's recent sessions, by key hash, persisted next to its disk
 /// cache. Each session marks what it draws; a pipeline not drawn for KEEP_SESSIONS sessions is
 /// forgotten, so the set follows where the player is instead of growing with the whole game.
+///
+/// A pipeline a draw once waited for (MarkWaited) is built at boot before the others, while it
+/// stays in the set: the draws that cannot be skipped (full-screen passes, the first draw to a
+/// target) stop the frame for the whole driver build, and "most recently drawn" alone picks
+/// MAX_PREWARM out of the ten thousand an hour of Breath of the Wild draws without telling them
+/// apart. There 1583 draws waited for pipelines of earlier sessions in 42 minutes, 8.0 s.
 class HotPipelineSet {
 public:
     /// Short test launches count as sessions too: with 4, a few of them in a row forgot the areas
@@ -160,8 +166,11 @@ public:
     static constexpr std::size_t FIRST_SESSION_PREWARM = 2048;
 
     /// Starts a session from a saved file; an empty, damaged or foreign one starts with no history.
-    void Load(std::span<const std::uint8_t> bytes) {
+    /// max_prewarm bounds the pipelines built at boot ("pso_boot_max=", MAX_PREWARM by default).
+    void Load(std::span<const std::uint8_t> bytes, std::size_t max_prewarm = MAX_PREWARM) {
         last_used.clear();
+        waited.clear();
+        prewarm.clear();
         session = 1;
         if (bytes.size() < HEADER_SIZE || std::memcmp(bytes.data(), MAGIC, sizeof(MAGIC)) != 0 ||
             Read32(bytes, 4) != VERSION) {
@@ -175,12 +184,17 @@ public:
         session = saved_session + 1;
         for (std::uint32_t i = 0; i < count; ++i) {
             const std::size_t offset = HEADER_SIZE + std::size_t{i} * ENTRY_SIZE;
-            const std::uint32_t entry_session = Read32(bytes, offset + 8);
+            const std::uint32_t saved = Read32(bytes, offset + 8);
+            const std::uint32_t entry_session = saved & ~WAITED_BIT;
             if (entry_session < session && session - entry_session <= KEEP_SESSIONS) {
-                last_used.emplace(Read64(bytes, offset), entry_session);
+                const std::uint64_t hash = Read64(bytes, offset);
+                last_used.emplace(hash, entry_session);
+                if ((saved & WAITED_BIT) != 0) {
+                    waited.insert(hash);
+                }
             }
         }
-        BuildPrewarm();
+        BuildPrewarm(max_prewarm);
     }
 
     [[nodiscard]] bool HasHistory() const noexcept {
@@ -211,8 +225,27 @@ public:
         return true;
     }
 
+    /// Marks a pipeline a draw had to wait for; true the first time, when the set needs saving.
+    /// Kept for as long as the pipeline stays in the set.
+    bool MarkWaited(std::uint64_t hash) {
+        return waited.insert(hash).second;
+    }
+
+    [[nodiscard]] bool Waited(std::uint64_t hash) const {
+        return waited.contains(hash);
+    }
+
     [[nodiscard]] std::size_t Size() const noexcept {
         return last_used.size();
+    }
+
+    /// Pipelines of the set that a draw waited for (the ones built first at boot).
+    [[nodiscard]] std::size_t WaitedSize() const noexcept {
+        std::size_t count = 0;
+        for (const std::uint64_t hash : waited) {
+            count += last_used.contains(hash) ? 1 : 0;
+        }
+        return count;
     }
 
     [[nodiscard]] std::size_t PrewarmSize() const noexcept {
@@ -228,7 +261,7 @@ public:
         std::size_t offset = HEADER_SIZE;
         for (const auto& [hash, entry_session] : last_used) {
             Write64(bytes, offset, hash);
-            Write32(bytes, offset + 8, entry_session);
+            Write32(bytes, offset + 8, entry_session | (waited.contains(hash) ? WAITED_BIT : 0));
             offset += ENTRY_SIZE;
         }
         return bytes;
@@ -239,18 +272,24 @@ private:
     static constexpr std::uint32_t VERSION = 1;
     static constexpr std::size_t HEADER_SIZE = 16;
     static constexpr std::size_t ENTRY_SIZE = 12;
+    /// In an entry's saved session: a draw waited for the pipeline. Sessions stay far below it;
+    /// a build from before the flag reads such an entry as one of a later session and drops it.
+    static constexpr std::uint32_t WAITED_BIT = 0x8000'0000;
 
-    void BuildPrewarm() {
-        std::vector<std::pair<std::uint32_t, std::uint64_t>> by_recency;
+    void BuildPrewarm(std::size_t max_prewarm) {
+        // The session with the waited flag on top, so the waited ones sort first.
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> by_recency;
         by_recency.reserve(last_used.size());
         for (const auto& [hash, entry_session] : last_used) {
-            by_recency.emplace_back(entry_session, hash);
+            by_recency.emplace_back(
+                (waited.contains(hash) ? std::uint64_t{1} << 32 : 0) | entry_session, hash);
         }
-        // Most recent session first; ties by hash, so the choice does not depend on map order.
+        // Waited for first, then the most recent session; ties by hash, so the choice does not
+        // depend on map order.
         std::sort(by_recency.begin(), by_recency.end(),
                   [](const auto& a, const auto& b) { return a.first != b.first ? a.first > b.first
                                                                                 : a.second < b.second; });
-        by_recency.resize((std::min)(by_recency.size(), MAX_PREWARM));
+        by_recency.resize((std::min)(by_recency.size(), max_prewarm));
         prewarm.clear();
         for (const auto& entry : by_recency) {
             prewarm.insert(entry.second);
@@ -276,6 +315,7 @@ private:
 
     std::uint32_t session{1};
     std::unordered_map<std::uint64_t, std::uint32_t> last_used; ///< hash -> last session drawn
+    std::unordered_set<std::uint64_t> waited;                   ///< a draw waited for these
     std::unordered_set<std::uint64_t> prewarm;                  ///< chosen at Load
 };
 

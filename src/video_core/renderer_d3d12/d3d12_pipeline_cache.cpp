@@ -90,6 +90,7 @@ bool HasShaderHash(const std::array<std::atomic<u64>, 4>& slots, u64 unique_hash
 }
 std::atomic_bool pipeline_eviction{true};
 std::atomic_bool pipeline_prewarm{true};
+std::atomic<u32> pipeline_boot_max{static_cast<u32>(HotPipelineSet::MAX_PREWARM)};
 // EXPERIMENTAL default: 16 is only measured in one game so far, where it took a persistent compute
 // dispatch from ~82 ms to ~4.5 ms per frame on Series. If another game shows broken compute
 // results (particles, physics, culling) or hangs, try boot.cfg "cs_split=1" first.
@@ -799,6 +800,10 @@ void SetPipelinePrewarm(bool enabled) {
     pipeline_prewarm.store(enabled, std::memory_order_relaxed);
 }
 
+void SetPipelineBootMax(u32 count) {
+    pipeline_boot_max.store(count, std::memory_order_relaxed);
+}
+
 void SetComputeWorkgroupSplit(u32 factor) {
     compute_workgroup_split.store(factor, std::memory_order_relaxed);
 }
@@ -1463,7 +1468,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
         std::ifstream file(hot_pipelines_filename, std::ios::binary);
         const std::vector<u8> bytes{std::istreambuf_iterator<char>(file),
                                     std::istreambuf_iterator<char>()};
-        hot_pipelines.Load(bytes);
+        hot_pipelines.Load(bytes, pipeline_boot_max.load(std::memory_order_relaxed));
     }
 
     struct {
@@ -1558,7 +1563,10 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
              "({})",
              state.total, state.prewarmed, state.graphics,
              hot_pipelines.HasHistory()
-                 ? fmt::format("drawn in the last sessions, {} known", hot_pipelines.Size())
+                 ? fmt::format("drawn in the last sessions, {} known; first the {} a draw waited "
+                               "for, at most {}",
+                               hot_pipelines.Size(), hot_pipelines.WaitedSize(),
+                               hot_pipelines.PrewarmSize())
                  : std::string("no history yet: the first ones of the cache"));
     if (fold_mode != PipelineKeyFold::Mode::Off) {
         LOG_INFO(Render, "D3D12: pipeline cache: {}", fold_census.Describe());
@@ -1698,6 +1706,7 @@ GraphicsPipeline* PipelineCache::WaitPending(GraphicsPipeline* pipeline) {
     const PipelineStage cause = pipeline->WasEvicted() ? PipelineStage::WaitEvicted
                                 : pipeline->FromDisk() ? PipelineStage::WaitDormant
                                                        : PipelineStage::WaitNew;
+    NoteWaited(pipeline);
     const u64 wait_start = SteadyMicros();
     // A valid draw has no semantically equivalent substitute while its exact PSO is pending.
     // Compilation stays on workers, but readiness never discards guest work.
@@ -1716,7 +1725,15 @@ GraphicsPipeline* PipelineCache::WaitPending(GraphicsPipeline* pipeline) {
     return pipeline;
 }
 
+void PipelineCache::NoteWaited(const GraphicsPipeline* pipeline) {
+    // A draw that could not be skipped stopped for this pipeline: the next boots build it first.
+    if (hot_pipelines.MarkWaited(pipeline->KeyHash())) {
+        hot_pipelines_dirty = true;
+    }
+}
+
 bool PipelineCache::WaitPendingFor(GraphicsPipeline* pipeline, u64 microseconds) {
+    NoteWaited(pipeline);
     VideoCore::Perf::ScopedTimer timer{VideoCore::Perf::Counter::PipelineStallUs,
                                        VideoCore::Perf::Counter::PipelineStalls};
     VideoCore::Perf::ScopedTimer wait{VideoCore::Perf::Counter::PipelineWaitUs};

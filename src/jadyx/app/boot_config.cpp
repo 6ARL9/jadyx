@@ -404,6 +404,21 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 }
                 continue;
             }
+            if (line.starts_with("pso_boot_max=")) {
+                const std::string_view value = std::string_view{line}.substr(13);
+                u32 parsed{};
+                const auto result =
+                    std::from_chars(value.data(), value.data() + value.size(), parsed);
+                if (result.ec == std::errc{} && result.ptr == value.data() + value.size() &&
+                    parsed <= 16384) {
+                    config.pso_boot_max = parsed;
+                    WriteDiag("boot.cfg: at most " + std::to_string(parsed) +
+                              " pipelines of earlier sessions built at boot");
+                } else {
+                    WriteDiag("boot.cfg: invalid pso_boot_max (0-16384), ignored");
+                }
+                continue;
+            }
             if (line == "readback_log=0" || line == "readback_log=1") {
                 config.readback_log = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: sampled log lines of GPU downloads "} +

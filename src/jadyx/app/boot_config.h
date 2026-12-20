@@ -522,6 +522,10 @@ struct BootConfig {
     /// "readback_log=0": no sampled log lines for GPU downloads and for CPU reads that waited for
     /// a flush (VideoCommon::ReadbackTrace::log_enabled).
     bool readback_log{true};
+    /// "pso_boot_max=N" (0-16384): most pipelines of earlier sessions built at boot, the ones a
+    /// draw waited for first and then the most recently drawn (D3D12::SetPipelineBootMax). Each
+    /// costs driver time at boot and memory for the session.
+    u32 pso_boot_max{4096};
     /// "guest_lock_spin_us=N" (0-2000): a guest core that finds a cache lock taken tries it again
     /// for up to N microseconds before it blocks (D3D12::GuestLockGate::LockAsGuest). 0: blocks.
     u32 guest_lock_spin_us{};
