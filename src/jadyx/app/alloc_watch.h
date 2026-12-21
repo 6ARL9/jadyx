@@ -12,8 +12,8 @@
 // relaxed load while nothing is watched.
 namespace Jadyx::AllocWatch {
 
-inline constexpr std::size_t MAX_SIZES = 8;
-inline constexpr std::size_t MAX_CAPTURES = 16;
+inline constexpr std::size_t MAX_SIZES = 16;
+inline constexpr std::size_t MAX_CAPTURES = 32;
 inline constexpr std::size_t MAX_FRAMES = 28;
 
 /// Sets the sizes to watch (at most MAX_SIZES); call before the allocations of interest.

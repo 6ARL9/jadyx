@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <algorithm>
+#include <atomic>
+#include "common/common_types.h"
 #include "video_core/texture_cache/gc_policy.h"
 namespace D3D12 {
 struct CacheMemorySnapshot {
@@ -10,6 +12,17 @@ struct CacheMemorySnapshot {
     [[nodiscard]] u64 AppFree() const { return app_limit > app_used ? app_limit - app_used : 0; }
 };
 enum class CachePressure : u8 { Normal, Pressure, Critical, Emergency };
+/// Free app memory (MiB) at and under which idle clean textures go (CachePressure::Pressure); the
+/// level ends 128 MiB above it. The default leaves room for the load bursts of large games. A game
+/// whose working set never leaves that much free lives in Pressure: Breath of the Wild had 502-713
+/// MiB free for a whole session, dropped every texture unused for 120 frames and decoded 3 GiB of
+/// them again within 600 frames, from guest memory Permafrost had to read back from disk first.
+/// Set before the renderer starts (boot.cfg "texture_pressure_mib=N").
+inline std::atomic<u32> texture_pressure_mib{768};
+/// Never down to the Critical level (384 MiB), which stays.
+inline void SetTexturePressureMib(u32 mib) {
+    texture_pressure_mib.store(std::clamp<u32>(mib, 448, 1536), std::memory_order_relaxed);
+}
 /// GPU-thread-owned controller. Keep app and GPU domains separate; apply the worse pressure.
 /// Missing queries retain the preceding level instead of silently relaxing an emergency.
 class CachePressureController {
@@ -21,11 +34,12 @@ public:
             // ten seconds and exhausted 410 MiB of headroom before the old 256 MiB critical level
             // could evict the previous area's textures. Each level now starts 50% earlier.
             const u64 free = s.AppFree();
+            const u64 pressure = texture_pressure_mib.load(std::memory_order_relaxed) * MiB;
             auto next = free <= 192*MiB ? CachePressure::Emergency :
                         free <= 384*MiB ? CachePressure::Critical :
-                        free <= 768*MiB ? CachePressure::Pressure : CachePressure::Normal;
+                        free <= pressure ? CachePressure::Pressure : CachePressure::Normal;
             const u64 exit = app == CachePressure::Emergency ? 256*MiB :
-                             app == CachePressure::Critical ? 512*MiB : 896*MiB;
+                             app == CachePressure::Critical ? 512*MiB : pressure + 128*MiB;
             if (next >= app || free >= exit) app = next;
         }
         if (s.gpu_budget) {

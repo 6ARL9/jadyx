@@ -70,5 +70,27 @@ int main() {
     assert(TextureCapForHeadroom(floor, line, 1000*MiB, {0,5120*MiB,1000*MiB,4000*MiB}) ==
            3000*MiB);
     assert(TextureCapForHeadroom(floor, line, 1000*MiB, {0,5120*MiB,3500*MiB,4000*MiB}) == floor);
+    {
+        // texture_pressure_mib=480: a game that plays with 500-700 MiB free is not under pressure.
+        constexpr u64 M = 1024 * 1024;
+        const auto at = [](u64 free) {
+            return D3D12::CacheMemorySnapshot{(5120 - free) * M, 5120 * M, 0, 0};
+        };
+        D3D12::SetTexturePressureMib(480);
+        D3D12::CachePressureController lowered;
+        assert(lowered.Update(at(520)) == D3D12::CachePressure::Normal);
+        assert(lowered.Update(at(480)) == D3D12::CachePressure::Pressure);
+        assert(lowered.Update(at(600)) == D3D12::CachePressure::Pressure); // until 608
+        assert(lowered.Update(at(608)) == D3D12::CachePressure::Normal);
+        assert(lowered.Update(at(384)) == D3D12::CachePressure::Critical);
+        assert(lowered.Update(at(192)) == D3D12::CachePressure::Emergency);
+        D3D12::SetTexturePressureMib(0); // clamped above Critical
+        assert(D3D12::texture_pressure_mib == 448);
+        D3D12::SetTexturePressureMib(768);
+        D3D12::CachePressureController standard;
+        assert(standard.Update(at(768)) == D3D12::CachePressure::Pressure);
+        assert(standard.Update(at(895)) == D3D12::CachePressure::Pressure);
+        assert(standard.Update(at(896)) == D3D12::CachePressure::Normal);
+    }
     std::cout << "PASS: independent domains, app/GPU budget exhaustion, hysteresis, query failure, overflow, emergency recovery policy and headroom texture cap\n";
 }

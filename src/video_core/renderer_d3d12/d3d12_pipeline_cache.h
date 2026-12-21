@@ -78,6 +78,11 @@ void SetPipelinePrewarm(bool enabled);
 /// session. Set before boot (boot.cfg "pso_boot_max=N"); HotPipelineSet::MAX_PREWARM by default.
 void SetPipelineBootMax(u32 count);
 
+/// Free app memory over which dormant pipelines are built in the background, one at a time
+/// (PipelineResidencyPolicy::PLENTY_FREE by default). A game that plays with 1.0-1.2 GiB free
+/// never had one built ahead. Set before boot (boot.cfg "pso_prewarm_free_mib=N").
+void SetPipelinePrewarmFree(u32 mebibytes);
+
 /// Compute shaders dispatched with few groups, whose work is a stride loop over their local id,
 /// run each guest group as `factor` real groups (Shader::Optimization::WorkgroupSplitPass) to
 /// fill a GPU that a handful of persistent groups leaves mostly idle. 1 disables it; otherwise a

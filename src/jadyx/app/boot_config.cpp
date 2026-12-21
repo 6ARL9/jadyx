@@ -422,6 +422,30 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 }
                 continue;
             }
+            if (line.starts_with("pso_prewarm_free_mib=") ||
+                line.starts_with("texture_pressure_mib=")) {
+                const bool prewarm = line.starts_with("pso_");
+                const std::string_view value =
+                    std::string_view{line}.substr(line.find('=') + 1);
+                const u32 lowest = prewarm ? 512 : 448;
+                const u32 highest = prewarm ? 4096 : 1536;
+                u32 parsed{};
+                const auto result =
+                    std::from_chars(value.data(), value.data() + value.size(), parsed);
+                if (result.ec == std::errc{} && result.ptr == value.data() + value.size() &&
+                    parsed >= lowest && parsed <= highest) {
+                    (prewarm ? config.pso_prewarm_free_mib : config.texture_pressure_mib) = parsed;
+                    WriteDiag("boot.cfg: " + line);
+                } else {
+                    WriteDiag("boot.cfg: IGNORED out of range " + line);
+                }
+                continue;
+            }
+            if (line == "jit_profile_release=0" || line == "jit_profile_release=1") {
+                config.jit_profile_release = line.back() == '1';
+                WriteDiag("boot.cfg: " + line);
+                continue;
+            }
             if (line == "readback_log=0" || line == "readback_log=1") {
                 config.readback_log = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: sampled log lines of GPU downloads "} +

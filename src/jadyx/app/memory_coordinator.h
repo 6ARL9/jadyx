@@ -156,10 +156,12 @@ private:
         p.urgent = std::min(std::max(p.low / 2, 384 * MiB), p.low);
         p.emergency = std::min(std::max(p.low / 4, 192 * MiB), p.urgent);
         // As before: the JIT stops growing where Permafrost turns urgent, gives back below its
-        // emergency mark and grows again at its low mark.
+        // emergency mark and grows again at its low mark, 1 GiB at least, or at the high mark
+        // when that is lower: Permafrost frees no more than that, and a cache frozen by the boot
+        // would stay so, cleared and compiled again each time it fills.
         p.jit_stop = p.urgent;
         p.jit_release = std::max(p.low * 3 / 16, 160 * MiB);
-        p.jit_uncap = std::max(p.low, 1024 * MiB);
+        p.jit_uncap = std::max(p.low, std::min(1024 * MiB, p.high));
         p.yield = yield;
         p.stall_us_per_s = static_cast<u64>(stall);
         const bool grow = initial || (!yield && p.relief == 0 && s.now_ms >= hold_until);

@@ -64,9 +64,9 @@ struct PipelineResidencyPolicy {
 
     /// Whether a dormant PSO may be built ahead of its first draw: only with plenty free, and
     /// never with an unknown limit.
-    [[nodiscard]] static constexpr bool MayPrewarm(std::uint64_t used,
-                                                   std::uint64_t limit) noexcept {
-        return limit != 0 && used < limit && limit - used > PLENTY_FREE;
+    [[nodiscard]] static constexpr bool MayPrewarm(std::uint64_t used, std::uint64_t limit,
+                                                   std::uint64_t free_mark = PLENTY_FREE) noexcept {
+        return limit != 0 && used < limit && limit - used > free_mark;
     }
 };
 
@@ -229,6 +229,12 @@ public:
     /// Kept for as long as the pipeline stays in the set.
     bool MarkWaited(std::uint64_t hash) {
         return waited.insert(hash).second;
+    }
+
+    /// The last session that drew the pipeline, 0 when it is not in the set.
+    [[nodiscard]] std::uint32_t LastSession(std::uint64_t hash) const {
+        const auto it = last_used.find(hash);
+        return it != last_used.end() ? it->second : 0;
     }
 
     [[nodiscard]] bool Waited(std::uint64_t hash) const {

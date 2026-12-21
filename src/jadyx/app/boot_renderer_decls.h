@@ -110,6 +110,7 @@ void SetMemoryImportProbe(bool enabled);     // d3d12_memory_import_probe.h
 void SetPipelineEviction(bool enabled);      // d3d12_pipeline_cache.h
 void SetPipelinePrewarm(bool enabled);       // d3d12_pipeline_cache.h
 void SetPipelineBootMax(u32 count);          // d3d12_pipeline_cache.h
+void SetPipelinePrewarmFree(u32 mebibytes);  // d3d12_pipeline_cache.h
 void SetComputeWorkgroupSplit(u32 factor);   // d3d12_pipeline_cache.h
 void SetShuffleWaveUniform(bool enabled);    // d3d12_pipeline_cache.h
 void SetTextureRemap(bool enabled);          // d3d12_pipeline_cache.h

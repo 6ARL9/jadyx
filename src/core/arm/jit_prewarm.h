@@ -14,6 +14,10 @@ class System;
 /// PrewarmBudget); the plan warms gameplay and shared blocks first.
 inline constexpr std::size_t DefaultPrewarmCodeBudget = 64 * 1024 * 1024;
 
+/// Whether each core's profile frees its loaded records after the warm pass and reads them again
+/// to save (on by default; boot.cfg "jit_profile_release=0").
+void SetPrewarmProfileRelease(bool enabled);
+
 // Frontend entry point. Must run after Load and before System::Run. Covers A64 and A32
 // applications alike (one profile per core and ISA, core/arm/dynarmic/jit_prewarm_owner.h).
 void ConfigureApplicationPrewarm(System& system, bool warm,

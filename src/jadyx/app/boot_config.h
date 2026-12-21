@@ -529,6 +529,15 @@ struct BootConfig {
     /// draw waited for first and then the most recently drawn (D3D12::SetPipelineBootMax). Each
     /// costs driver time at boot and memory for the session.
     u32 pso_boot_max{4096};
+    /// "pso_prewarm_free_mib=N" (512-4096): free app memory over which the pipelines not built at
+    /// boot are built in the background, one at a time (D3D12::SetPipelinePrewarmFree).
+    u32 pso_prewarm_free_mib{1536};
+    /// "texture_pressure_mib=N" (448-1536): free app memory at and under which textures unused
+    /// for a few seconds are dropped (D3D12::SetTexturePressureMib).
+    u32 texture_pressure_mib{768};
+    /// "jit_profile_release=0": keep each core's JIT profile in memory after the warm pass
+    /// (Core::SetPrewarmProfileRelease).
+    bool jit_profile_release{true};
     /// "guest_lock_spin_us=N" (0-2000): a guest core that finds a cache lock taken tries it again
     /// for up to N microseconds before it blocks (D3D12::GuestLockGate::LockAsGuest). 0: blocks.
     u32 guest_lock_spin_us{};

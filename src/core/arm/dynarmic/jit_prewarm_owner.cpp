@@ -24,6 +24,10 @@
 
 namespace Core {
 
+void SetPrewarmProfileRelease(bool enabled) {
+    JitPrewarm::release_profiles.store(enabled, std::memory_order_relaxed);
+}
+
 void ConfigureApplicationPrewarm(System& system, bool warm,
                                 const std::function<void(std::size_t, std::size_t)>& progress,
                                 std::size_t code_budget) {
@@ -62,7 +66,16 @@ void ConfigureApplicationPrewarm(System& system, bool warm,
         // Owners keep their own reference; nothing else may register into it now.
         JitPrewarm::application_catalog.reset();
     }
-    if (!warm) return;
+    const auto release = [&owners] {
+        if (!JitPrewarm::release_profiles.load(std::memory_order_relaxed)) return;
+        for (auto* owner : owners) {
+            if (owner) owner->ReleaseLoaded();
+        }
+    };
+    if (!warm) {
+        release();
+        return;
+    }
     std::array<std::size_t, Hardware::NUM_CPU_CORES> sizes{};
     for (std::size_t core = 0; core < owners.size(); ++core) {
         if (owners[core]) sizes[core] = owners[core]->PrepareCandidates();
@@ -87,6 +100,7 @@ void ConfigureApplicationPrewarm(System& system, bool warm,
     LOG_INFO(Core, "JIT prewarm {} parallel: {} owners, {:.1f} ms wall time", layout.name,
              std::count_if(sizes.begin(), sizes.end(), [](auto size) { return size != 0; }),
              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    release();
 }
 
 } // namespace Core
@@ -253,6 +267,30 @@ void Owner::Warm(const Progress& progress, std::size_t code_budget) {
     AttachObserver();
 }
 
+void Owner::ReleaseLoaded() {
+    auto& p = profile;
+    if (p.released || p.loaded.empty()) {
+        return;
+    }
+    std::error_code ec;
+    const auto bytes = std::filesystem::file_size(p.path, ec);
+    if (ec || bytes == 0) {
+        return;
+    }
+    const std::size_t held = p.loaded.capacity() * sizeof(Record) +
+                             p.shared.capacity() * sizeof(Record) + p.status.capacity() +
+                             p.shared_status.capacity();
+    p.released = true;
+    // Not "= {}", which assigns an empty list and keeps the memory.
+    p.loaded = std::vector<Record>{};
+    p.status = std::vector<WarmStatus>{};
+    p.shared = std::vector<Record>{};
+    p.shared_status = std::vector<WarmStatus>{};
+    p.catalog.reset(); // The last owner to let go frees the index.
+    LOG_INFO(Core, "JIT profile {} core {}: {} KiB of records freed until the profile is saved",
+             p.layout->name, p.core, held / 1024);
+}
+
 void Owner::Save() {
     auto& p = profile;
     if (p.core < miss_counters.size()) {
@@ -276,8 +314,23 @@ void Owner::Save() {
         return;
     }
     try {
+        if (p.released) {
+            // Without the saved records the file would be replaced by this session's alone.
+            std::error_code size_error;
+            const auto bytes = std::filesystem::file_size(p.path, size_error);
+            std::ifstream file{p.path, std::ios::binary};
+            if (size_error ||
+                !Read(file, bytes, *p.layout, p.title, p.build, p.core, p.loaded)) {
+                LOG_WARNING(Core, "JIT profile {} core {}: not readable again, previous profile retained",
+                            p.layout->name, p.core);
+                return;
+            }
+            p.released = false;
+        }
         Merge(p.loaded, p.observed);
         Merge(p.loaded, p.gameplay_observed);
+        // One status per record, or Classify would read past it for a block compiled after this.
+        p.status.assign(p.loaded.size(), WarmStatus::RecordOnly);
         const auto observed = p.observed.size(), gameplay = p.gameplay_observed.size();
         // Merged: a second Save must not count these samples again.
         p.observed.clear();

@@ -91,6 +91,7 @@ bool HasShaderHash(const std::array<std::atomic<u64>, 4>& slots, u64 unique_hash
 std::atomic_bool pipeline_eviction{true};
 std::atomic_bool pipeline_prewarm{true};
 std::atomic<u32> pipeline_boot_max{static_cast<u32>(HotPipelineSet::MAX_PREWARM)};
+std::atomic<u64> pipeline_prewarm_free{PipelineResidencyPolicy::PLENTY_FREE};
 // EXPERIMENTAL default: 16 is only measured in one game so far, where it took a persistent compute
 // dispatch from ~82 ms to ~4.5 ms per frame on Series. If another game shows broken compute
 // results (particles, physics, culling) or hangs, try boot.cfg "cs_split=1" first.
@@ -800,6 +801,10 @@ void SetPipelinePrewarm(bool enabled) {
     pipeline_prewarm.store(enabled, std::memory_order_relaxed);
 }
 
+void SetPipelinePrewarmFree(u32 mebibytes) {
+    pipeline_prewarm_free.store(u64{mebibytes} << 20, std::memory_order_relaxed);
+}
+
 void SetPipelineBootMax(u32 count) {
     pipeline_boot_max.store(count, std::memory_order_relaxed);
 }
@@ -1101,7 +1106,9 @@ void PipelineCache::TickResidency(const CacheMemorySnapshot& snapshot, Scheduler
 void PipelineCache::TickPrewarm(const CacheMemorySnapshot& snapshot) {
     if (prewarm_cursor >= prewarm_order.size() || (prewarm_last && !prewarm_last->IsBuilt()) ||
         !pipeline_prewarm.load(std::memory_order_relaxed) ||
-        !PipelineResidencyPolicy::MayPrewarm(snapshot.app_used, snapshot.app_limit)) {
+        !PipelineResidencyPolicy::MayPrewarm(
+            snapshot.app_used, snapshot.app_limit,
+            pipeline_prewarm_free.load(std::memory_order_relaxed))) {
         return;
     }
     const auto now = std::chrono::steady_clock::now();
@@ -1605,17 +1612,18 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
             }
         }
     }
-    // The background prewarm's order: drawn in a kept session but past the boot cap first, then
-    // the rest in the order the game first drew them, which is roughly the order it goes through
-    // its areas. Pipelines whose DXIL failed are Ready, not dormant, and are skipped when reached.
+    // The background prewarm's order: drawn in a kept session but past the boot cap first, the
+    // latest session before the older ones, then the rest in the order the game first drew them,
+    // which is roughly the order it goes through its areas. Pipelines whose DXIL failed are Ready,
+    // not dormant, and are skipped when reached.
     std::ranges::sort(state.dormant, [this, &hot_through_fold](const auto& a, const auto& b) {
-        const auto known = [&](const GraphicsPipeline* pipeline) {
-            return hot_pipelines.Known(pipeline->KeyHash()) ||
-                   hot_through_fold.contains(pipeline->KeyHash());
+        const auto known = [&](const GraphicsPipeline* pipeline) -> u32 {
+            const u32 drawn = hot_pipelines.LastSession(pipeline->KeyHash());
+            return drawn != 0 ? drawn : hot_through_fold.contains(pipeline->KeyHash()) ? 1 : 0;
         };
-        const bool known_a = known(a.second);
-        const bool known_b = known(b.second);
-        return known_a != known_b ? known_a : a.first < b.first;
+        const u32 known_a = known(a.second);
+        const u32 known_b = known(b.second);
+        return known_a != known_b ? known_a > known_b : a.first < b.first;
     });
     prewarm_order.clear();
     prewarm_order.reserve(state.dormant.size());

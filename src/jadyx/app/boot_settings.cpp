@@ -27,6 +27,7 @@
 #include "core/hle/service/filesystem/fsp/fs_i_storage.h"
 #include "core/arm/cpu_profile.h"
 #include "core/arm/dynarmic/arm_dynarmic.h"
+#include "core/arm/jit_prewarm.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/file_sys/control_metadata.h"
@@ -56,6 +57,7 @@
 #include "video_core/readback_trace.h"
 #include "video_core/semaphore_order.h"
 #include "video_core/renderer_d3d12/d3d12_async_pipelines.h"
+#include "video_core/renderer_d3d12/d3d12_cache_policy.h"
 #include "video_core/renderer_d3d12/d3d12_frame_gen_pacer.h"
 #include "video_core/renderer_d3d12/d3d12_output_brightness.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_key_mode.h"
@@ -424,6 +426,9 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     D3D12::SetPipelineEviction(config.pso_eviction);
     D3D12::SetPipelinePrewarm(config.pso_prewarm);
     D3D12::SetPipelineBootMax(config.pso_boot_max);
+    D3D12::SetPipelinePrewarmFree(config.pso_prewarm_free_mib);
+    D3D12::SetTexturePressureMib(config.texture_pressure_mib);
+    Core::SetPrewarmProfileRelease(config.jit_profile_release);
     Tegra::SetIndirectMacroCpuRead(config.indirect_macro_cpu);
     VideoCommon::force_occlusion_visible.store(config.occlusion_force_visible,
                                                std::memory_order_relaxed);

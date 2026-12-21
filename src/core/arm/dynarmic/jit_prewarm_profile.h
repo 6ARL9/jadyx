@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -296,6 +297,9 @@ struct Catalog {
     }
 };
 inline std::shared_ptr<Catalog> application_catalog;
+/// Whether the loaded records are freed after the warm pass (boot.cfg "jit_profile_release=0"
+/// keeps them for the session, and with them the reasons JIT misses are counted under).
+inline std::atomic<bool> release_profiles{true};
 
 struct Profile {
     explicit Profile(const Layout& layout_) : layout{&layout_} {}
@@ -315,6 +319,8 @@ struct Profile {
     std::vector<WarmStatus> shared_status;
     std::shared_ptr<const Catalog> catalog;
     std::size_t dropped{};
+    /// The loaded records were freed after the warm pass (Owner::ReleaseLoaded).
+    bool released{};
 
     bool Contains(std::uint64_t pc, std::uint32_t bytes) const {
         const auto next = std::upper_bound(executable_ranges.begin(), executable_ranges.end(), pc,

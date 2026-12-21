@@ -66,7 +66,7 @@ int main() {
     p = loop.Run(10000, 700);
     assert(p.relief == 912 * MiB && p.low == 512 * MiB); // never below the floor
     assert(p.high == 768 * MiB && p.urgent == 384 * MiB && p.emergency == 192 * MiB);
-    assert(p.jit_stop == 384 * MiB && p.jit_release == 160 * MiB && p.jit_uncap == 1024 * MiB);
+    assert(p.jit_stop == 384 * MiB && p.jit_release == 160 * MiB && p.jit_uncap == p.high);
     // Ordering kept at full relief: texture critical (384) <= urgent < low < high.
     assert(p.urgent <= p.low && p.low < p.high && p.high <= p.watch);
 
@@ -121,6 +121,18 @@ int main() {
     fixed.texture_line = 3000 * MiB;
     assert(MemoryCoordinator{fixed}.Initial().texture_line == 3000 * MiB);
 
+    {
+        // Marks under 1 GiB (guest_swap_low_mib=704, guest_swap_high_mib=896): Permafrost frees no
+        // more than the high mark, so frozen JIT caches must grow again there.
+        MemoryCoordinator::Config small;
+        small.low = 704 * MiB;
+        small.high = 896 * MiB;
+        const auto plan = MemoryCoordinator{small}.Initial();
+        assert(plan.low == 704 * MiB && plan.high == 896 * MiB && plan.jit_uncap == 896 * MiB);
+        assert(plan.jit_stop == 384 * MiB && plan.jit_stop < plan.jit_uncap);
+        MemoryCoordinator::Config defaults;
+        assert(MemoryCoordinator{defaults}.Initial().jit_uncap == 1024 * MiB);
+    }
     std::cout << "PASS: marks unchanged when calm, yield before relief, relief floor, hold, slow "
                  "easing, settling after a returning stall, texture growth and loan\n";
 }

@@ -99,6 +99,11 @@ public:
     /// in the code cache (with a shared cache, what every core sharing it compiled).
     /// Runs on its own thread, one per owner; `progress` reports (done, total).
     void Warm(const Progress& progress, std::size_t code_budget);
+    /// Frees the records loaded from the file, their status and the cross-core index, which only
+    /// the warm pass needs: 1.2 million records of Breath of the Wild held some 50 MiB for the
+    /// whole session. Save reads the file again. Blocks observed from now on count as unlearned.
+    /// Guest stopped; does nothing when Save could not read the file back.
+    void ReleaseLoaded();
     /// Merges what this session learned and replaces the file atomically. The guest must be
     /// stopped; reads no guest memory, so it is safe while the process is torn down.
     void Save();

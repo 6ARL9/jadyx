@@ -47,6 +47,8 @@ void TestPrewarmGate() {
     }
     // An unknown limit is no promise of room.
     assert(!P::MayPrewarm(0, 0));
+    assert(P::MayPrewarm(limit - 1000 * M, limit, 960 * M));
+    assert(!P::MayPrewarm(limit - 960 * M, limit, 960 * M));
 }
 
 void TestReleaseProbe() {
@@ -215,6 +217,7 @@ void TestHotSet() {
         none.Load(saved, 0);
         assert(none.PrewarmSize() == 0 && none.HasHistory() && !none.Prewarm(7, 0));
     }
+    assert(stalls.LastSession(100) > stalls.LastSession(7) && stalls.LastSession(8) == 0);
     // Forgotten with its pipeline: not drawn for KEEP_SESSIONS sessions.
     for (std::uint32_t i = 0; i <= HotPipelineSet::KEEP_SESSIONS; ++i) {
         stalls = NextSession(stalls);

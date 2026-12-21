@@ -520,7 +520,10 @@ TextureResourceAllocator::Resource TextureResourceAllocator::CreateImpl(
         };
         const bool pressure = pressured(before);
         const auto old_stats = GetStats();
-        scheduler.CollectGarbage(true);
+        // The heap ranges come back in the retire callbacks, which run here either way: only a
+        // pressured miss needs the objects themselves gone, and the reaper it would wait for runs
+        // at background priority behind the emulated cores.
+        scheduler.CollectGarbage(pressure);
         find_space();
         // Waiting stalled the GPU thread on most pressured misses. Only wait when even an exact
         // heap would exhaust the budget and retiring work could return enough to hold this one.
