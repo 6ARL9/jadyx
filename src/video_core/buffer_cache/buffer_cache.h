@@ -322,6 +322,28 @@ std::optional<VideoCore::RasterizerDownloadArea> BufferCache<P>::GetFlushArea(DA
     DAddr device_addr_end_aligned = Common::AlignUp(device_addr + size, Core::DEVICE_PAGESIZE);
     area->start_address = device_addr_start_aligned;
     area->end_address = device_addr_end_aligned;
+    if (VideoCore::BufferDownloadsRead()) {
+        // Fences download GPU writes only into pages marked read: every page of the area is
+        // marked, and GPU bytes in a page not marked before are flushed now. Testing whether any
+        // page was marked, as below, let a read across a marked and an unmarked page leave the
+        // second unmarked, and its GPU bytes on the GPU for good.
+        const u64 aligned_size = device_addr_end_aligned - device_addr_start_aligned;
+        bool flush_now = false;
+        if (IsRegionGpuModified(device_addr_start_aligned, aligned_size)) {
+            u64 marked = 0;
+            memory_tracker.ForEachPreflushableRange(
+                device_addr_start_aligned, aligned_size, [&](u64 range_start, u64 range_size) {
+                    const u64 lo = (std::max<u64>)(range_start, device_addr_start_aligned);
+                    const u64 hi =
+                        (std::min<u64>)(range_start + range_size, device_addr_end_aligned);
+                    marked += hi > lo ? hi - lo : 0;
+                });
+            flush_now = marked < aligned_size || VideoCore::ExactGpuReads();
+        }
+        memory_tracker.MarkRegionAsPreflushable(device_addr_start_aligned, aligned_size);
+        area->preemtive = !flush_now;
+        return area;
+    }
     if (memory_tracker.IsRegionPreflushable(device_addr, size)) {
         // A preflushable range is downloaded at every fence, but syncpoints signalled before those
         // downloads land let the guest read it first. With exact GPU reads, the read flushes a GPU

@@ -1436,24 +1436,44 @@ VideoCore::RasterizerDownloadArea RasterizerD3D12::GetFlushArea(DAddr address, u
                             Counter::GuestReadLockWaitUs};
         texture_area = texture_cache.GetFlushArea(address, size);
     }
-    // An image's answer used to settle the read. buffer_downloads=read leaves the GPU's buffer
-    // writes there until a read marks their pages, so the buffer cache sees this read too: its
-    // pages are marked read, and GPU bytes still only on the GPU are flushed now.
-    if (texture_area && (!VideoCore::BufferDownloadsRead() || !texture_area->preemtive)) {
-        return *texture_area;
+    if (!VideoCore::BufferDownloadsRead()) {
+        // Every GPU buffer write is downloaded at the fences: an image's answer settles the read.
+        if (texture_area) return *texture_area;
+        {
+            GuestTimedLock lock{buffer_cache.mutex, gpu_thread, Counter::GuestReadLockWaits,
+                                Counter::GuestReadLockWaitUs};
+            if (auto area = buffer_cache.GetFlushArea(address, size)) return *area;
+        }
+        return {.start_address = Common::AlignDown(address, Core::DEVICE_PAGESIZE),
+                .end_address = Common::AlignUp(address + size, Core::DEVICE_PAGESIZE),
+                .preemtive = true};
+    }
+    // buffer_downloads=read: fences download the GPU's buffer writes only into pages marked read,
+    // and the core then skips this check for every read inside the area returned, for as long as
+    // it reads nowhere else (Memory's rasterizer_read_areas; no epoch without exact GPU reads).
+    // So the whole area is marked read, whatever answered: before, an image's area went back
+    // with no page marked, and a buffer's answer marked the read's pages but an image's larger
+    // area went back. A guest polling a GPU-written word inside such an area read the value of
+    // its first check for good: no fence downloaded the GPU's later writes there and no check
+    // ran to flush them. Suspected in Hyrule Warriors: Age of Calamity, whose characters sped up
+    // and then stopped for good while the camera and the sound went on (0.4.4.52).
+    DAddr start = Common::AlignDown(address, Core::DEVICE_PAGESIZE);
+    DAddr end = Common::AlignUp(address + size, Core::DEVICE_PAGESIZE);
+    bool preemptive = true;
+    if (texture_area) {
+        start = (std::min)(start, Common::AlignDown(texture_area->start_address,
+                                                    Core::DEVICE_PAGESIZE));
+        end = (std::max)(end, Common::AlignUp(texture_area->end_address, Core::DEVICE_PAGESIZE));
+        preemptive = texture_area->preemtive;
     }
     {
         GuestTimedLock lock{buffer_cache.mutex, gpu_thread, Counter::GuestReadLockWaits,
                             Counter::GuestReadLockWaitUs};
-        if (auto area = buffer_cache.GetFlushArea(address, size)) {
-            if (texture_area && area->preemtive) return *texture_area;
-            return *area;
+        if (const auto area = buffer_cache.GetFlushArea(start, end - start)) {
+            preemptive = preemptive && area->preemtive;
         }
     }
-    if (texture_area) return *texture_area;
-    return {.start_address = Common::AlignDown(address, Core::DEVICE_PAGESIZE),
-            .end_address = Common::AlignUp(address + size, Core::DEVICE_PAGESIZE),
-            .preemtive = true};
+    return {.start_address = start, .end_address = end, .preemtive = preemptive};
 }
 
 void RasterizerD3D12::InvalidateRegion(DAddr address, u64 size, VideoCommon::CacheType which) {
