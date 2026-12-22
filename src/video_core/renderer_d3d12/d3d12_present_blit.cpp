@@ -333,8 +333,11 @@ std::optional<Fsr::Plan> RendererD3D12::PlanFsr(const CompositeLayer& layer, boo
     const auto& screen = render_window.GetFramebufferLayout().screen;
     std::optional<Fsr::Plan> plan;
     if (enabled) {
+        // The brightness is raised by the bilinear blit alone: with one set, an image of the
+        // screen's size goes on through it.
         plan = Fsr::MakePlan(layer.width, layer.height, layer.crop, screen.GetWidth(),
-                             screen.GetHeight(), Settings::values.fsr_sharpening_slider.GetValue());
+                             screen.GetHeight(), Settings::values.fsr_sharpening_slider.GetValue(),
+                             Fsr::SameSize() && OutputBrightness() == 0);
     }
 
     // One line whenever what the screen shows changes, not every frame.

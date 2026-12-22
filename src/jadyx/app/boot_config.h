@@ -416,6 +416,8 @@ struct BootConfig {
     /// That bias read from root constants instead of built into each pipeline
     /// ("depth_bias_constants=0" turns it off).
     bool depth_bias_constants{true};
+    /// FSR on an image that already has the screen's size ("fsr_same_size=0" turns it off).
+    bool fsr_same_size{true};
     /// Whether the GPU reads process memory in place, probed and logged at device creation
     /// ("memory_import_probe=1").
     bool memory_import_probe{};
@@ -477,6 +479,12 @@ struct BootConfig {
     VideoCore::FramePipeline::Mode swap_interval_hold{VideoCore::FramePipeline::Mode::Off};
     /// "pso_budget=0|1|check" (D3D12::SetPsoBudget).
     VideoCore::FramePipeline::Mode pso_budget{VideoCore::FramePipeline::Mode::On};
+    /// "pso_budget_slack=0": that budget is 6 ms even in frames that keep the GPU thread busy
+    /// (D3D12::SetPsoBudgetSlack).
+    bool pso_budget_slack{true};
+    /// "gpu_profile_every=N": the phases of the draws of one heavy frame in N are timed
+    /// (VideoCore::Perf::SetPhaseTimersEvery). 0 turns it off.
+    u32 gpu_profile_every{};
     /// "pso_loading=0|1|check" (D3D12::SetPsoLoading).
     VideoCore::FramePipeline::Mode pso_loading{VideoCore::FramePipeline::Mode::On};
     /// "cpu_write_defer=0|1|check" (VideoCommon::CpuWriteQueue). boot.cfg wins over Settings >
@@ -634,9 +642,12 @@ struct BootConfig {
     bool astc_fresh{};
     /// Played by hand ("play=1"): runs until the app is closed, without frame dumps or draw trace.
     bool play{};
-    /// Every minute of play, the process heaps and the memory map ("memory_audit=0" turns it off):
-    /// what the commit no owner accounts for is made of. Walking the heaps locks them for a moment.
-    bool memory_audit{true};
+    /// Every minute of play, the process heaps and the memory map ("memory_audit=1" turns it on):
+    /// what the commit no owner accounts for is made of. Off by default: walking the heaps locks
+    /// them and walking the address space holds up every page fault, about 90 ms in all. In a 131
+    /// minute session of Breath of the Wild each of its 121 reports was a stutter, 137 of the 522
+    /// of the session and 12 of its 41 seconds of pauses.
+    bool memory_audit{};
     bool pool_trim{true};
     bool host_trim{true};
     /// Permafrost: cold guest memory written to LocalState/jadyx/permafrost.bin when the app runs short

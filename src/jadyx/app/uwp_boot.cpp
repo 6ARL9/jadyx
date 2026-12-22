@@ -439,7 +439,7 @@ void PumpUntilDone(const CoreWindow& window, const std::atomic<bool>& done) {
                           " MiB since the last heartbeat | " + Common::DescribeGuestSwap() +
                           " | coordinator: " + g_memory_coordinator_state.Describe());
             }
-            WriteDiag("memory by owner: " + MemoryOwners());
+            WriteDiag("memory by owner: " + MemoryOwners(false));
             for (const auto& capture : Jadyx::AllocWatch::TakeNew()) {
                 WriteDiag(FormatFrames(
                     ("alloc watch: " + std::to_string(capture.size) + " bytes from").c_str(),

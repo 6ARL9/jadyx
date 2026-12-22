@@ -8,6 +8,8 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <utility>
+#include <intrin.h>
 #include "video_core/perf_counters.h"
 
 namespace D3D12::DrawMetrics {
@@ -75,12 +77,49 @@ private:
     std::chrono::steady_clock::time_point start{};
 };
 
+/// What the draws of the current frame took on the GPU thread, in time stamp counter ticks, and
+/// the slowest one with its steps: a late frame whose counters are all normal is told apart by
+/// where one draw stopped. Six reads of the counter a draw, always on. GPU thread only.
+struct FrameDraws {
+    enum Step : size_t { Pipeline, Locks, Configure, Record, NumSteps };
+    u64 total{};
+    u64 slowest{};
+    std::array<u64, NumSteps> steps{}; ///< of the slowest draw; its time past Record is the rest
+    u64 vs{};
+    u64 ps{};
+};
+inline FrameDraws frame_draws{};
+
+[[nodiscard]] inline FrameDraws TakeFrameDraws() noexcept {
+    return std::exchange(frame_draws, FrameDraws{});
+}
+
 class ScopedDrawTimer {
 public:
-    ScopedDrawTimer() : enabled{VideoCore::Perf::DetailedGpuProfileEnabled()} {
+    ScopedDrawTimer() : enabled{VideoCore::Perf::PhaseTimersEnabled()} {
         if (enabled) start = std::chrono::steady_clock::now();
+        start_ticks = __rdtsc();
+        last_ticks = start_ticks;
+    }
+    /// The step that ends here.
+    void Step(FrameDraws::Step step) noexcept {
+        const u64 now = __rdtsc();
+        steps[step] = now - last_ticks;
+        last_ticks = now;
+    }
+    void Shaders(u64 vs_, u64 ps_) noexcept {
+        vs = vs_;
+        ps = ps_;
     }
     ~ScopedDrawTimer() {
+        const u64 ticks = __rdtsc() - start_ticks;
+        frame_draws.total += ticks;
+        if (ticks > frame_draws.slowest) {
+            frame_draws.slowest = ticks;
+            frame_draws.steps = steps;
+            frame_draws.vs = vs;
+            frame_draws.ps = ps;
+        }
         if (!enabled) return;
         const auto ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - start).count());
@@ -96,6 +135,11 @@ public:
 private:
     bool enabled{};
     std::chrono::steady_clock::time_point start{};
+    u64 start_ticks{};
+    u64 last_ticks{};
+    std::array<u64, FrameDraws::NumSteps> steps{};
+    u64 vs{};
+    u64 ps{};
 };
 
 } // namespace D3D12::DrawMetrics

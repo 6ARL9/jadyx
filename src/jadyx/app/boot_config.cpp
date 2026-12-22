@@ -299,6 +299,8 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                            "depth bias in the shader") ||
                 set_switch("depth_bias_constants", config.depth_bias_constants,
                            "depth bias from root constants") ||
+                set_switch("fsr_same_size", config.fsr_same_size,
+                           "FSR on images of the screen's size") ||
                 set_switch("memory_import_probe", config.memory_import_probe,
                            "memory import probe")) {
                 return;
@@ -486,6 +488,34 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 } else {
                     WriteDiag("boot.cfg: invalid guest_clock_frame_ms (0, 20-60), ignored");
                 }
+                continue;
+            }
+            // The least anisotropic filtering for this game; its own menu row may ask for more.
+            if (line == "anisotropy=2" || line == "anisotropy=4" || line == "anisotropy=8" ||
+                line == "anisotropy=16") {
+                using Mode = Settings::AnisotropyMode;
+                const Mode asked = line == "anisotropy=2"   ? Mode::X2
+                                   : line == "anisotropy=4" ? Mode::X4
+                                   : line == "anisotropy=8" ? Mode::X8
+                                                            : Mode::X16;
+                if (static_cast<int>(asked) > static_cast<int>(config.anisotropy)) {
+                    config.anisotropy = asked;
+                }
+                WriteDiag("boot.cfg: at least " + line.substr(11) + "x anisotropic filtering");
+                continue;
+            }
+            if (line == "pso_budget_slack=0" || line == "pso_budget_slack=1") {
+                config.pso_budget_slack = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: pipeline wait budget "} +
+                          (config.pso_budget_slack ? "within the GPU thread's idle time"
+                                                   : "the same in every frame"));
+                continue;
+            }
+            if (line.starts_with("gpu_profile_every=")) {
+                const u32 frames = static_cast<u32>(std::strtoul(line.c_str() + 18, nullptr, 10));
+                config.gpu_profile_every = frames == 0 ? 0 : (std::max)(frames, 30u);
+                WriteDiag("boot.cfg: draw phases timed in one heavy frame of " +
+                          std::to_string(config.gpu_profile_every));
                 continue;
             }
             if (line == "tiny_reads_exact=0" || line == "tiny_reads_exact=1") {
@@ -1148,6 +1178,7 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 line.starts_with("not_zeroed_heaps=") ||
                 line.starts_with("depth_bias_shader=") ||
                 line.starts_with("depth_bias_constants=") ||
+                line.starts_with("fsr_same_size=") ||
                 line.starts_with("frame_gen=") ||
                 line.starts_with("memory_import_probe=") ||
                 line.starts_with("present_mailbox=") ||

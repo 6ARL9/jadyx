@@ -624,7 +624,7 @@ private:
     /// A thread waits for this build: the thread running it may also run on the waiter's logical
     /// processors ("pso_lend=") and goes up to the boost priority ("pso_boost="). Workers share
     /// one logical processor and starve while the game uses every core.
-    void BoostBuilder();
+    void BoostBuilder(bool lend);
 
     const Device& device;
     const TextureCacheRuntime& texture_runtime;

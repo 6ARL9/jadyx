@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <optional>
 #include <span>
 #include <string>
@@ -525,6 +526,14 @@ private:
     std::vector<std::pair<DAddr, u64>> cpu_writes_drained;
     /// pso_loading: VideoCore::Perf Draws at the last composite.
     u64 composite_draws{};
+    u64 composite_idle_us{};
+    /// "gpu_profile_every=": times the phases of one frame's draws in this many, a heavy one.
+    void SampleDrawTimers();
+    static constexpr u64 SAMPLED_FRAME_DRAWS = 2000;
+    u64 sample_frame{};
+    u64 sample_draws{};
+    u64 sample_idle_us{};
+    std::chrono::steady_clock::time_point sample_start{};
     LoadingDetector loading_detector;
     /// Diagnostic: what the draws between a ZPass counter reset and its report did.
     struct ZPassDiag {

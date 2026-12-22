@@ -493,6 +493,7 @@ void RasterizerD3D12::DrawRun(bool is_indexed, u32 instance_count,
     hunt.PipelineStart();
     GraphicsPipeline* pipeline = pipeline_cache.CurrentGraphicsPipeline();
     hunt.PipelineEnd();
+    draw_timer.Step(DrawMetrics::FrameDraws::Pipeline);
     if (!pipeline) {
         if (full) VideoCommon::FullCapture::Event("draw_no_pipeline");
         ++zpass_diag.no_pipeline;
@@ -504,6 +505,7 @@ void RasterizerD3D12::DrawRun(bool is_indexed, u32 instance_count,
         return;
     }
     hunt.Shaders(pipeline->Key().unique_hashes[1], pipeline->Key().unique_hashes[5]);
+    draw_timer.Shaders(pipeline->Key().unique_hashes[1], pipeline->Key().unique_hashes[5]);
     glitch.pipeline = pipeline;
     glitch.vs = pipeline->Key().unique_hashes[1];
     glitch.ps = pipeline->Key().unique_hashes[5];
@@ -516,6 +518,7 @@ void RasterizerD3D12::DrawRun(bool is_indexed, u32 instance_count,
     const DrawMetrics::CacheLockTimer lock_timer;
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
     lock_timer.Locked();
+    draw_timer.Step(DrawMetrics::FrameDraws::Locks);
 
     // A shader filter keeps the synchronous capture on the selected draws, so a whole frame
     // fits in the capture window and its byte budget.
@@ -623,6 +626,7 @@ void RasterizerD3D12::DrawRun(bool is_indexed, u32 instance_count,
         glitch.outcome = Hunt::Outcome::SkippedShader;
         return; // skip_shader
     }
+    draw_timer.Step(DrawMetrics::FrameDraws::Configure);
     VideoCore::Perf::ScopedNsTimer record_timer{VideoCore::Perf::Counter::DrawRecordNs};
     const Framebuffer* const framebuffer = texture_cache.GetFramebuffer();
     framebuffer->PrepareAttachments(scheduler, bindings.depth_sampled,
@@ -701,6 +705,7 @@ void RasterizerD3D12::DrawRun(bool is_indexed, u32 instance_count,
     glitch_probe = glitch.active;
     RecordDraw(*pipeline, bindings, *framebuffer, params, draw_state.topology);
     glitch_probe = false;
+    draw_timer.Step(DrawMetrics::FrameDraws::Record);
     glitch.outcome = Hunt::Outcome::Recorded;
     if (glitch.active) [[unlikely]] {
         // Under the cache lock and before the work ends: the bindings are still this draw's.
@@ -1790,11 +1795,41 @@ void RasterizerD3D12::FlushIfUploadHeavy() {
     draw_counter = 0;
     scheduler.Flush();
 }
+void RasterizerD3D12::SampleDrawTimers() {
+    namespace Perf = VideoCore::Perf;
+    using Perf::Counter;
+    const u32 every = Perf::phase_timers_every.load(std::memory_order_relaxed);
+    if (every == 0) {
+        return;
+    }
+    const u64 draws = Perf::ReadCounter(Counter::Draws);
+    const u64 last_draws = draws - sample_draws;
+    const u64 last_idle_us = Perf::ReadCounter(Counter::GpuThreadIdleUs) - sample_idle_us;
+    const auto now = std::chrono::steady_clock::now();
+    if (Perf::phase_timers_sampling.exchange(false, std::memory_order_relaxed)) {
+        Perf::Add(Counter::SampledFrames, 1);
+        Perf::Add(Counter::SampledDraws, last_draws);
+        Perf::Add(Counter::SampledFrameUs,
+            static_cast<u64>(
+                std::chrono::duration_cast<std::chrono::microseconds>(now - sample_start).count()));
+        Perf::Add(Counter::SampledIdleUs, last_idle_us);
+    } else if (++sample_frame >= every && last_draws >= SAMPLED_FRAME_DRAWS) {
+        sample_frame = 0;
+        Perf::phase_timers_sampling.store(true, std::memory_order_relaxed);
+    }
+    sample_draws = draws;
+    sample_idle_us += last_idle_us;
+    sample_start = now;
+}
+
 void RasterizerD3D12::TickFrame() {
     Common::BugTracker::TickFrame();
     DrainCpuWrites();
     draw_counter = 0;
-    ResetPendingWaitBudget();
+    const u64 idle_us = VideoCore::Perf::ReadCounter(VideoCore::Perf::Counter::GpuThreadIdleUs);
+    ResetPendingWaitBudget(idle_us - composite_idle_us);
+    composite_idle_us = idle_us;
+    SampleDrawTimers();
     recurrent_targets.TickFrame();
     if (GetPsoLoading() != VideoCore::FramePipeline::Mode::Off) {
         const u64 draws = VideoCore::Perf::ReadCounter(VideoCore::Perf::Counter::Draws);

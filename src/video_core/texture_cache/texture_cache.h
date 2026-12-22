@@ -1094,6 +1094,7 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
         area->preemtive &= image.info.forced_flushed;
         if (area->preemtive && VideoCore::TinyReadsExact() &&
             image.unswizzled_size_bytes <= VideoCore::TINY_READ_BYTES &&
+            !recurrent_tiny_reads.Note(image.cpu_addr, frame_tick) &&
             HasPendingDownload(image_id)) {
             area->preemtive = false;
             VideoCore::Perf::Add(VideoCore::Perf::Counter::TinyReadsWaited, 1);

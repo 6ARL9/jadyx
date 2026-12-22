@@ -292,7 +292,7 @@ static std::string DescribeCodeEmitFaults() {
 // The app's commit split by owner: the emulated DRAM, the JIT's code, the renderer's accounts
 // (Common::MemoryLedger) and the rest, which no account covers: driver objects such as compiled
 // PSOs, the smaller GPU resources, the heaps and the executable.
-std::string MemoryOwners() {
+std::string MemoryOwners(bool census) {
     u64 commit{};
     try {
         commit = winrt::Windows::System::MemoryManager::GetAppMemoryReport().TotalCommitUsage();
@@ -309,8 +309,9 @@ std::string MemoryOwners() {
            Common::DescribeMemoryLedger() +
            "; rest " + std::to_string((commit > known ? commit - known : 0) >> 20) +
            " MiB of " + std::to_string(commit >> 20) +
-           " MiB commit (driver objects, small GPU resources, heaps, executable); " +
-           Common::DescribeCommitCensus(Common::WalkAddressSpaceCommit(), commit);
+           " MiB commit (driver objects, small GPU resources, heaps, executable)" +
+           (census ? "; " + Common::DescribeCommitCensus(Common::WalkAddressSpaceCommit(), commit)
+                   : std::string{});
 }
 
 // What the guest kernel has handed out against what the emulated DRAM commits. Pages the game

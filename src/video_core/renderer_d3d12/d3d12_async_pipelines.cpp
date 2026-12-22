@@ -20,7 +20,9 @@ std::atomic<u32> build_boost_priority{0};
 std::atomic_bool build_lend{true};
 std::atomic<VideoCore::FramePipeline::Mode> pso_budget{VideoCore::FramePipeline::Mode::Off};
 std::atomic<VideoCore::FramePipeline::Mode> pso_loading{VideoCore::FramePipeline::Mode::Off};
+std::atomic_bool pso_budget_slack{true};
 u64 pending_wait_us{}; // GPU thread
+u64 pending_wait_limit_us{PSO_WAIT_BUDGET_US}; // GPU thread
 // Read by the stats line on the same GPU thread that counts.
 PendingDrawStats pending_draw_stats{};
 
@@ -56,16 +58,30 @@ void AddPendingWait(u64 us) noexcept {
     pending_wait_us += us;
 }
 
-void ResetPendingWaitBudget() noexcept {
+void SetPsoBudgetSlack(bool enabled) {
+    pso_budget_slack.store(enabled, std::memory_order_relaxed);
+}
+
+bool GetPsoBudgetSlack() noexcept {
+    return pso_budget_slack.load(std::memory_order_relaxed);
+}
+
+void ResetPendingWaitBudget(u64 idle_us) noexcept {
+    // Under a millisecond the wait costs more than it can give.
+    constexpr u64 LEAST_US = 1000;
+    const u64 slack = idle_us / 2;
     pending_wait_us = 0;
+    pending_wait_limit_us = !GetPsoBudgetSlack() ? PSO_WAIT_BUDGET_US
+                            : slack < LEAST_US   ? 0
+                                                 : std::min(slack, PSO_WAIT_BUDGET_US);
 }
 
 bool PendingWaitBudgetLeft() noexcept {
-    return pending_wait_us < PSO_WAIT_BUDGET_US;
+    return pending_wait_us < pending_wait_limit_us;
 }
 
 u64 PendingWaitBudgetRemaining() noexcept {
-    return pending_wait_us < PSO_WAIT_BUDGET_US ? PSO_WAIT_BUDGET_US - pending_wait_us : 0;
+    return pending_wait_us < pending_wait_limit_us ? pending_wait_limit_us - pending_wait_us : 0;
 }
 
 void SetWaitSmallDraws(u32 vertices) {

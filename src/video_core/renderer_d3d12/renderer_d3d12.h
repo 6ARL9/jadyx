@@ -385,6 +385,7 @@ private:
             u64 tsc{};
             std::array<u64, 4> core_idle_us{};
             std::array<u64, 4> core_cycles{};
+            u64 gpu_thread_cycles{}; ///< the thread that reports: the GPU thread
             u64 swap_stall_us{};
             u64 swap_ins{};
             u64 swap_read_bytes{};

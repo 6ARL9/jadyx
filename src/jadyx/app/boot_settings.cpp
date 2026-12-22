@@ -59,6 +59,7 @@
 #include "video_core/renderer_d3d12/d3d12_async_pipelines.h"
 #include "video_core/renderer_d3d12/d3d12_cache_policy.h"
 #include "video_core/renderer_d3d12/d3d12_frame_gen_pacer.h"
+#include "video_core/renderer_d3d12/d3d12_fsr_plan.h"
 #include "video_core/renderer_d3d12/d3d12_output_brightness.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_key_mode.h"
 
@@ -458,6 +459,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     D3D12::HuntOnCompute(config.hunt_cs);
     D3D12::SetComputeInputsShader(config.cs_inputs);
     VideoCore::Perf::SetDetailedGpuProfile(config.gpu_profile);
+    VideoCore::Perf::SetPhaseTimersEvery(config.gpu_profile_every);
     if (config.dump_guest_shaders) Settings::values.dump_guest_shaders.SetValue(true);
     VideoCommon::FullCapture::Enable(config.full_gpu_capture);
     VideoCommon::FullCapture::RequestSelfTest(config.full_gpu_capture_self_test);
@@ -491,6 +493,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     D3D12::SetNotZeroedHeaps(config.not_zeroed_heaps);
     D3D12::SetShaderDepthBias(config.depth_bias_shader);
     D3D12::SetDepthBiasConstants(config.depth_bias_constants);
+    D3D12::Fsr::SetSameSize(config.fsr_same_size);
     D3D12::SetFrameGenMode(config.frame_gen.value_or(global_graphics.frame_gen ? D3D12::FrameGenMode::Auto
                                                                                 : D3D12::FrameGenMode::Off));
     D3D12::SetMemoryImportProbe(config.memory_import_probe);
@@ -511,6 +514,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     VideoCore::FramePipeline::SetVsyncNowait(config.vsync_nowait);
     VideoCore::FramePipeline::SetSwapIntervalHold(config.swap_interval_hold);
     D3D12::SetPsoBudget(config.pso_budget);
+    D3D12::SetPsoBudgetSlack(config.pso_budget_slack);
     D3D12::SetPsoLoading(config.pso_loading);
     VideoCommon::CpuWriteQueue::SetMode(config.cpu_write_defer);
     VideoCore::FastPaths::SetEnabled(config.gpu_fast_paths);

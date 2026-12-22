@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <optional>
 
@@ -24,6 +25,20 @@ inline constexpr f32 MAX_TUNED_SCALE = 2.0f;
 
 /// fsr_sharpening_slider range, as the Vulkan and OpenGL presenters read it.
 inline constexpr int MAX_SHARPENING_SLIDER = 200;
+
+/// boot.cfg "fsr_same_size=1", the default: with FSR chosen, an image that already has the screen's
+/// size goes through both passes too. Breath of the Wild draws at 1600x900 and enlarges to
+/// 1920x1080 itself with a bilinear filter: on a 1080p screen FSR had nothing to enlarge, and
+/// choosing it changed nothing.
+inline std::atomic<bool> same_size_enabled{true};
+
+[[nodiscard]] inline bool SameSize() noexcept {
+    return same_size_enabled.load(std::memory_order_relaxed);
+}
+
+inline void SetSameSize(bool enabled) noexcept {
+    same_size_enabled.store(enabled, std::memory_order_relaxed);
+}
 
 /// RCAS sharpness in stops from the slider: 0 is the maximum and each stop halves it
 /// (FsrRcasCon). Same mapping as the other backends, so a configuration looks alike on all.
@@ -56,11 +71,13 @@ struct Plan {
 /// - a size is zero or the crop is empty;
 /// - the screen is smaller than the region on either axis: EASU only enlarges (its 2x2 clamp and
 ///   12 taps alias when minifying);
-/// - the screen is exactly the region's size: there is no scaling to reconstruct.
+/// - the screen is exactly the region's size, unless `same_size` asks for it: a game that draws
+///   smaller and enlarges the image itself hands over one of the screen's size already. EASU then
+///   smooths the steps along edges and RCAS brings back the contrast that bilinear filter lost.
 [[nodiscard]] inline std::optional<Plan> MakePlan(u32 texture_width, u32 texture_height,
                                                   const Common::Rectangle<f32>& crop,
                                                   u32 output_width, u32 output_height,
-                                                  int sharpening_slider) {
+                                                  int sharpening_slider, bool same_size = false) {
     if (texture_width == 0 || texture_height == 0 || output_width == 0 || output_height == 0) {
         return std::nullopt;
     }
@@ -76,7 +93,8 @@ struct Plan {
     if (!(abs_w >= 1.0f && abs_h >= 1.0f)) { // also rejects NaN
         return std::nullopt;
     }
-    if (output_w < abs_w || output_h < abs_h || (output_w == abs_w && output_h == abs_h)) {
+    if (output_w < abs_w || output_h < abs_h ||
+        (!same_size && output_w == abs_w && output_h == abs_h)) {
         return std::nullopt;
     }
 

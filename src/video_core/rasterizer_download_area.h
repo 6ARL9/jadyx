@@ -119,7 +119,8 @@ inline void SetReadImagesKept(bool enabled) {
 /// on its way: right for an exposure read every frame, wrong for a value the guest draws once,
 /// reads once and keeps. Breath of the Wild draws the colour of each type of water into one texel
 /// and reads it two frames later; one frame of ours late, the water has another colour, or none,
-/// for good. With this such a read waits for the download. They are few and rarely late.
+/// for good. With this such a read waits for the download, until the guest has read the target for
+/// long enough to show that it does so all the time (VideoCommon::RecurrentReads).
 inline std::atomic<bool> tiny_reads_exact{false};
 /// One texel of a linear target takes a 128 byte row. The exposures and light queries a game reads
 /// every frame are larger and stay as they are: waiting for those would hold every frame.

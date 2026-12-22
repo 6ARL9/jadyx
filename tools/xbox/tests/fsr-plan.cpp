@@ -110,6 +110,18 @@ int main() {
     CHECK(!MakePlan(1280, 720, {0.0f, 0.0f, NAN, 1.0f}, 1920, 1080, 25));
     CHECK(!MakePlan(1920, 1080, full, 1920, 1080, 25)); // same size: nothing to reconstruct
     CHECK(!MakePlan(1920, 1080, full, 1280, 720, 25));  // EASU does not minify
+    CHECK(!MakePlan(1920, 1080, full, 1280, 720, 25, true));
+    // Same size when asked: each output pixel is its own texel, flipped too.
+    for (const auto& crop : {full, Common::Rectangle<f32>{0.0f, 1.0f, 1.0f, 0.0f}}) {
+        const auto plan = MakePlan(1920, 1080, crop, 1920, 1080, 0, true);
+        CHECK(plan && plan->scale_x == 1.0f && plan->scale_y == 1.0f && plan->sharpness == 0.0f);
+        for (const u32 y : {0u, 1u, 539u, 1079u}) {
+            const auto [u, v] = EasuSource(*plan, 7, y);
+            CHECK(Near(u, 7.5f));
+            CHECK(Near(v, crop.top < crop.bottom ? static_cast<float>(y) + 0.5f
+                                                 : 1079.5f - static_cast<float>(y)));
+        }
+    }
     CHECK(!MakePlan(1280, 720, full, 1920, 700, 25));   // minifies one axis
     {
         const auto plan = MakePlan(1280, 720, full, 1920, 1080, 25);

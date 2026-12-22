@@ -104,6 +104,30 @@ int main() try {
         for (std::uint64_t i = 0; i < RecurrentTargets::MAX_TARGETS * 2; ++i) targets.NoteFirstDraw(i + 1);
     }
 
+    // The frame's wait budget: half of what the GPU thread idled in the last one, up to 6 ms.
+    {
+        const auto expect = [](std::uint64_t idle_us, std::uint64_t left, const char* what) {
+            ResetPendingWaitBudget(idle_us);
+            if (PendingWaitBudgetRemaining() != left || PendingWaitBudgetLeft() != (left != 0))
+                throw std::runtime_error(std::string{"wait budget: "} + what);
+        };
+        expect(0, 0, "a frame that kept the GPU thread busy");
+        expect(1900, 0, "hardly any idle time");
+        expect(5000, 2500, "some idle time");
+        expect(20000, PSO_WAIT_BUDGET_US, "a light scene");
+        AddPendingWait(4000);
+        if (PendingWaitBudgetRemaining() != 2000) throw std::runtime_error("wait budget: spent");
+        AddPendingWait(4000);
+        if (PendingWaitBudgetLeft()) throw std::runtime_error("wait budget: overspent");
+        if (DecideBudgetedDraw(0, mesh, PendingWaitBudgetLeft()) != Skip)
+            throw std::runtime_error("wait budget: a mesh past it is left out");
+        if (DecideBudgetedDraw(0, triangle, PendingWaitBudgetLeft()) != WaitFullScreen)
+            throw std::runtime_error("wait budget: a pass past it still waits");
+        SetPsoBudgetSlack(false);
+        expect(0, PSO_WAIT_BUDGET_US, "slack off, the same in every frame");
+        SetPsoBudgetSlack(true);
+    }
+
     // Settings round trip.
     if (GetAsyncPipelines() != AsyncPipelines::Off || GetWaitSmallDraws() != 0)
         throw std::runtime_error("defaults are not off");

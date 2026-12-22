@@ -340,7 +340,9 @@ void SessionMemory::Report(u32 tick) {
     if (tick % (10 * TICKS_PER_MINUTE) == 0) {
         WriteDiag("step: playing, " + std::to_string(tick / TICKS_PER_MINUTE) +
                   " min | " + MemoryReport());
-        WriteDiag("memory map: " + LargestAllocations());
+        if (config.memory_audit) {
+            WriteDiag("memory map: " + LargestAllocations());
+        }
     }
 }
 

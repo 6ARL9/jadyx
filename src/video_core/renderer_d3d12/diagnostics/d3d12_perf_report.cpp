@@ -254,6 +254,36 @@ std::string DescribeDrawCosts(const VideoCore::Perf::Snapshot& d, double interva
         get(Counter::SemaphoreWritesHeldBack));
 }
 
+/// gpu_profile_every: what a draw costs, from the frames whose phases were timed.
+std::string DescribeSampledDraws(const VideoCore::Perf::Snapshot& d) {
+    const auto get = [&d](Counter counter) { return VideoCore::Perf::Get(d, counter); };
+    const double draws = static_cast<double>(std::max<u64>(1, get(Counter::SampledDraws)));
+    const double frames = static_cast<double>(std::max<u64>(1, get(Counter::SampledFrames)));
+    const auto per_draw = [&](Counter counter) {
+        return static_cast<double>(get(counter)) / 1000.0 / draws;
+    };
+    const auto per_frame = [&](Counter counter) {
+        return static_cast<double>(get(counter)) / 1e6 / frames;
+    };
+    return fmt::format(
+        "{} frames timed, {:.0f} draws and {:.1f} ms each, idle {:.1f} ms | a draw {:.2f} us: "
+        "textures {:.2f}, buffers {:.2f}, descriptors {:.2f}, targets {:.2f} [update {:.2f}, "
+        "feedback {:.2f}, framebuffer {:.2f}, transitions {:.2f}], samplers {:.2f}, record {:.2f} "
+        "| a frame: draws {:.1f} ms, clears {:.1f}, dispatches {:.1f}, command lists {:.1f} with "
+        "them, ticks {:.1f}",
+        get(Counter::SampledFrames), draws / frames,
+        static_cast<double>(get(Counter::SampledFrameUs)) / 1000.0 / frames,
+        static_cast<double>(get(Counter::SampledIdleUs)) / 1000.0 / frames,
+        per_draw(Counter::DrawNs), per_draw(Counter::DrawTexturesNs),
+        per_draw(Counter::DrawBuffersNs), per_draw(Counter::DrawDescriptorsNs),
+        per_draw(Counter::DrawTargetsNs), per_draw(Counter::DrawUpdateTargetsNs),
+        per_draw(Counter::DrawFeedbackNs), per_draw(Counter::DrawFramebufferNs),
+        per_draw(Counter::DrawImageTransitionsNs), per_draw(Counter::DrawSamplersNs),
+        per_draw(Counter::DrawRecordNs), per_frame(Counter::DrawNs), per_frame(Counter::ClearNs),
+        per_frame(Counter::DispatchNs), per_frame(Counter::SubmitListNs),
+        per_frame(Counter::GpuTickNs));
+}
+
 std::string DescribeGuestWaitSites() {
     const auto sites = VideoCore::Perf::TakeGuestWaitSites();
     std::array<size_t, VideoCore::Perf::NUM_GUEST_SYNCPOINTS> order{};
@@ -455,6 +485,7 @@ RendererD3D12::HitchProbe::HostTotals RendererD3D12::ReadHostTotals() const {
         .tsc = __rdtsc(),
         .core_idle_us = core_idle_us,
         .core_cycles = core_cycles,
+        .gpu_thread_cycles = Common::ThreadCycles(GetCurrentThread()),
         .swap_stall_us = swap.fault_stall_us,
         .swap_ins = swap.swap_ins,
         .swap_read_bytes = swap.read_bytes,
@@ -508,6 +539,9 @@ RendererD3D12::HitchProbe::HostTotals RendererD3D12::HostDelta(const HitchProbe:
         .tsc = now.tsc - before.tsc,
         .core_idle_us = core_idle_us,
         .core_cycles = core_cycles,
+        .gpu_thread_cycles = now.gpu_thread_cycles >= before.gpu_thread_cycles
+                                 ? now.gpu_thread_cycles - before.gpu_thread_cycles
+                                 : 0,
         .swap_stall_us = now.swap_stall_us - before.swap_stall_us,
         .swap_ins = now.swap_ins - before.swap_ins,
         .swap_read_bytes = now.swap_read_bytes - before.swap_read_bytes,
@@ -538,6 +572,7 @@ void RendererD3D12::ReportPerf(double interval_ms) {
     const HostTotals host = ReadHostTotals();
     const HostTotals host_delta = HostDelta(host, hitch.host);
     hitch.host = host;
+    const DrawMetrics::FrameDraws frame_draws = DrawMetrics::TakeFrameDraws();
     // Host trim's total at each present of the last few seconds.
     constexpr u64 TRIM_LOOKBACK_NS = 2'000'000'000;
     auto& history = hitch.trim_history;
@@ -737,6 +772,25 @@ void RendererD3D12::ReportPerf(double interval_ms) {
                  static_cast<double>(host_delta.guest_call_us) / 1000.0,
                  longest_request & 0xff, longest_request_ms, host_delta.guest_requests,
                  static_cast<double>(host_delta.guest_request_us) / 1000.0);
+        // Whether the GPU thread ran or stood still, and where its slowest draw spent its time.
+        const auto ticks_ms = [cycles_per_ms](u64 ticks) {
+            return cycles_per_ms > 0.0 ? static_cast<double>(ticks) / cycles_per_ms : 0.0;
+        };
+        using Step = DrawMetrics::FrameDraws;
+        u64 rest = frame_draws.slowest;
+        for (const u64 step : frame_draws.steps) {
+            rest -= std::min(rest, step);
+        }
+        LOG_INFO(Render,
+                 "Hitch GPU thread: ran {:.1f} of {:.1f} ms | in draws {:.1f} ms, the slowest "
+                 "{:.1f} ms (pipeline {:.1f}, cache locks {:.1f}, bindings {:.1f}, record {:.1f}, "
+                 "after it {:.1f}; VS {:016x} PS {:016x})",
+                 ticks_ms(host_delta.gpu_thread_cycles), wall_ms, ticks_ms(frame_draws.total),
+                 ticks_ms(frame_draws.slowest), ticks_ms(frame_draws.steps[Step::Pipeline]),
+                 ticks_ms(frame_draws.steps[Step::Locks]),
+                 ticks_ms(frame_draws.steps[Step::Configure]),
+                 ticks_ms(frame_draws.steps[Step::Record]), ticks_ms(rest), frame_draws.vs,
+                 frame_draws.ps);
     }
     // The file service's side of the frame's reads, and what host trim gave back before it.
     {
@@ -832,6 +886,9 @@ void RendererD3D12::ReportPerfWindow(u32 frames, double total_ms) {
     LOG_INFO(Render, "D3D12 perf over {} frames ({:.0f} ms), mostly {} | {}", frames, total_ms,
              LikelyCause(delta, total_ms), DescribePerf(delta, total_ms));
     LOG_INFO(Render, "D3D12 GPU thread: {}", DescribeDrawCosts(delta, total_ms));
+    if (VideoCore::Perf::Get(delta, Counter::SampledFrames) != 0) {
+        LOG_INFO(Render, "D3D12 GPU thread, sampled: {}", DescribeSampledDraws(delta));
+    }
     {
         const HitchProbe::HostTotals totals = ReadHostTotals();
         const HitchProbe::HostTotals d = HostDelta(totals, hitch.window_host);

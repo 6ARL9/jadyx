@@ -29,7 +29,8 @@ void WritePulseRejection(const char* what);
 std::string CpuSetReport();
 std::string MemoryReport();
 std::string StorageReport();
-std::string MemoryOwners();
+/// census: also walks the address space for what no owner accounts for, about 110 ms in a game.
+std::string MemoryOwners(bool census = true);
 std::string GuestMemoryReport(Core::System& system);
 std::string LargestAllocations();
 std::string HeapReport();

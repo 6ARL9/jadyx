@@ -244,8 +244,13 @@ struct FileBackend final : public Backend {
         old_filename += ".old.txt";
         // Existence checks are done within the functions themselves.
         // We don't particularly care if these succeed or not.
-        void(FS::RemoveFile(old_filename));
-        void(FS::RenameFile(filename, old_filename));
+        // A log of a few lines (the app opened and closed again) does not replace the one of the
+        // session before it, which is the one somebody will want to read.
+        constexpr u64 WORTH_KEEPING = 256 * 1024;
+        if (FS::GetSize(filename) >= WORTH_KEEPING || !FS::Exists(old_filename)) {
+            void(FS::RemoveFile(old_filename));
+            void(FS::RenameFile(filename, old_filename));
+        }
         file.emplace(filename, FS::FileAccessMode::Write, FS::FileType::TextFile);
     }
     ~FileBackend() noexcept override = default;

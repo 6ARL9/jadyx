@@ -897,14 +897,14 @@ void GraphicsPipeline::RunClaimed(PendingBuild& build) {
     }
 }
 
-void GraphicsPipeline::BoostBuilder() {
+void GraphicsPipeline::BoostBuilder(bool lend) {
     const HANDLE thread = static_cast<HANDLE>(builder_thread.load(std::memory_order_acquire));
     if (!thread || thread == BuildThreadHandle()) {
         return;
     }
     // The waiter sleeps until the build ends, so its logical processors are free meanwhile; the
     // builder keeps its own as well. A waiter that may run anywhere has nothing to lend.
-    if (GetPipelineBuildLend() && !builder_lent.load(std::memory_order_relaxed)) {
+    if (lend && GetPipelineBuildLend() && !builder_lent.load(std::memory_order_relaxed)) {
         std::vector<ULONG> sets = ThreadCpuSets(thread);
         const std::vector<ULONG> mine = ThreadCpuSets(GetCurrentThread());
         if (!sets.empty() && !mine.empty()) {
@@ -1091,7 +1091,7 @@ void GraphicsPipeline::WaitBuilt() {
         GetPipelineStats().inline_builds.fetch_add(1, std::memory_order_relaxed);
         RunClaimed(*build);
     }
-    BoostBuilder();
+    BoostBuilder(true);
     std::unique_lock lock{build_mutex};
     // A build that ran out of memory ends dormant rather than ready.
     build_condvar.wait(lock, [this] {
@@ -1100,7 +1100,11 @@ void GraphicsPipeline::WaitBuilt() {
 }
 
 bool GraphicsPipeline::WaitBuiltFor(u64 microseconds) {
-    BoostBuilder();
+    // Nothing lent: this waiter goes back to work long before most builds end, and the builder
+    // would stay on its logical processor until then. In a 131 minute session of Breath of the
+    // Wild the frames with one of these waits were late 24 times as often as the others, by
+    // 48 ms no counter of the GPU thread explained.
+    BoostBuilder(false);
     std::unique_lock lock{build_mutex};
     return build_condvar.wait_for(lock, std::chrono::microseconds{microseconds}, [this] {
         return build_state.load(std::memory_order::relaxed) != State::Building;

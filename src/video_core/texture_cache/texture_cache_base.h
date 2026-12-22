@@ -45,6 +45,7 @@
 #include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/image_view_base.h"
 #include "video_core/texture_cache/render_targets.h"
+#include "video_core/texture_cache/recurrent_reads.h"
 #include "video_core/texture_cache/tiny_readback_log.h"
 #include "video_core/texture_cache/types.h"
 #include "video_core/textures/texture.h"
@@ -792,6 +793,8 @@ private:
     bool NoteRepeatRead(const ImageBase& image, DAddr cpu_addr, u64 size);
     void LogRepeatReads();
     TinyReadbackLog tiny_readbacks;
+    /// tiny_reads_exact: targets of a few texels the guest reads every frame, not waited for.
+    RecurrentReads recurrent_tiny_reads;
     u64 replaced_resized_images = 0;
     u64 reclaimed_overlaps = 0;
     std::array<u64, 6> diag_join{};

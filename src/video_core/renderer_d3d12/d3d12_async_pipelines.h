@@ -37,9 +37,18 @@ constexpr u64 PSO_WAIT_BUDGET_US = 6000;
 void SetPsoLoading(VideoCore::FramePipeline::Mode mode);
 [[nodiscard]] VideoCore::FramePipeline::Mode GetPsoLoading() noexcept;
 
+/// "pso_budget_slack=" (default on): the frame's budget is at most half of the time the GPU thread
+/// had nothing to do in the last frame. A driver build takes 60-400 ms, so most budgets end with
+/// the pipeline still pending and the draw left out all the same: harmless where the GPU thread
+/// waits for the game anyway, but in the scenes that keep it busy those 6 ms, frame after frame
+/// while something new builds, are a missed vsync each.
+void SetPsoBudgetSlack(bool enabled);
+[[nodiscard]] bool GetPsoBudgetSlack() noexcept;
+
 /// GPU thread: pipeline waits since the last composite, against PSO_WAIT_BUDGET_US.
 void AddPendingWait(u64 us) noexcept;
-void ResetPendingWaitBudget() noexcept;
+/// A new frame: idle_us is what the GPU thread waited for the game in the last one.
+void ResetPendingWaitBudget(u64 idle_us) noexcept;
 [[nodiscard]] bool PendingWaitBudgetLeft() noexcept;
 [[nodiscard]] u64 PendingWaitBudgetRemaining() noexcept;
 

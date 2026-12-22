@@ -327,6 +327,10 @@ enum class Counter : size_t {
     BufferLandSlices,       ///< download_slices: times it let the cache locks go between slices
     BufferDownloadBytes,    ///< GPU buffer writes queued for download at fences
     BufferDownloadSkippedBytes, ///< buffer_downloads=read: GPU writes left on the GPU (unread pages)
+    SampledFrames,          ///< frames whose phases were timed (gpu_profile_every)
+    SampledDraws,           ///< and what they drew
+    SampledFrameUs,         ///< and how long they took
+    SampledIdleUs,          ///< and how long the GPU thread had nothing to do in them
     BufferGcDeferred,       ///< buffer_downloads=read: buffers the collector kept for a later download
     Count,
 };
@@ -336,6 +340,10 @@ using Snapshot = std::array<u64, NUM_COUNTERS>;
 
 inline std::array<std::atomic<u64>, NUM_COUNTERS> counters{};
 inline std::atomic<bool> detailed_gpu_profile{};
+/// "gpu_profile_every=": the phase timers (LapTimer, ScopedNsTimer) alone run during one frame in
+/// this many, so the cost of a draw is known without paying for the clocks in every frame.
+inline std::atomic<u32> phase_timers_every{};
+inline std::atomic<bool> phase_timers_sampling{};
 inline std::atomic<bool> force_swap_interval_one{};
 /// The swap interval the game last asked for (HardwareComposer), 0 before its first frame.
 inline std::atomic<s32> guest_swap_interval{};
@@ -379,6 +387,16 @@ inline void SetDetailedGpuProfile(bool enabled) {
 
 [[nodiscard]] inline bool DetailedGpuProfileEnabled() {
     return detailed_gpu_profile.load(std::memory_order_relaxed);
+}
+
+inline void SetPhaseTimersEvery(u32 frames) {
+    phase_timers_every.store(frames, std::memory_order_relaxed);
+}
+
+/// Whether the phase timers read the clock now: always with the detailed profile, and during a
+/// sampled frame.
+[[nodiscard]] inline bool PhaseTimersEnabled() {
+    return DetailedGpuProfileEnabled() || phase_timers_sampling.load(std::memory_order_relaxed);
 }
 
 inline void SetForceSwapIntervalOne(bool enabled) {
@@ -527,7 +545,7 @@ private:
 /// (the phases of a draw last a few microseconds, too short to truncate to microseconds).
 class LapTimer {
 public:
-    LapTimer() : enabled{DetailedGpuProfileEnabled()} {
+    LapTimer() : enabled{PhaseTimersEnabled()} {
         if (enabled) {
             last = std::chrono::steady_clock::now();
         }
@@ -604,7 +622,7 @@ private:
 class ScopedNsTimer {
 public:
     explicit ScopedNsTimer(Counter ns_counter_)
-        : ns_counter{ns_counter_}, enabled{DetailedGpuProfileEnabled()} {
+        : ns_counter{ns_counter_}, enabled{PhaseTimersEnabled()} {
         if (enabled) {
             start = std::chrono::steady_clock::now();
         }
