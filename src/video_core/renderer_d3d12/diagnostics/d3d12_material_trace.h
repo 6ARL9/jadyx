@@ -140,4 +140,9 @@ void SetMaterialCaptureText(std::uint32_t mebibytes);
 /// "gpu_capture_inputs=1"); the capture waits for the GPU at each one.
 void SetMaterialCaptureInputs(bool enabled);
 
+/// Every image a capture dumps also goes to the log as a small picture ("D3D12 thumb" lines:
+/// ImageThumbnail), so a log alone shows what was on screen and in each pass (boot.cfg
+/// "gpu_capture_thumbs=1").
+void SetMaterialCaptureThumbs(bool enabled);
+
 } // namespace D3D12

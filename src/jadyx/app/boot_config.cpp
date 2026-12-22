@@ -483,6 +483,32 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 }
                 continue;
             }
+            if (line == "gpu_capture_thumbs=0" || line == "gpu_capture_thumbs=1") {
+                config.material_capture_thumbs = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: graphics capture pictures in the log: "} +
+                          (config.material_capture_thumbs ? "on" : "off"));
+                continue;
+            }
+            if (line == "color_feedback=0" || line == "color_feedback=1") {
+                config.color_feedback = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: draws that sample their own colour target read "} +
+                          (config.color_feedback ? "a copy" : "it in place"));
+                continue;
+            }
+            if (line == "wait_indexed_passes=0" || line == "wait_indexed_passes=1") {
+                config.wait_indexed_passes = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: indexed full-screen passes wait for their "
+                                      "pipeline: "} +
+                          (config.wait_indexed_passes ? "on" : "off"));
+                continue;
+            }
+            if (line == "wait_recurrent_targets=0" || line == "wait_recurrent_targets=1") {
+                config.wait_recurrent_targets = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: targets redrawn all the time wait for their first "
+                                      "pipeline: "} +
+                          (config.wait_recurrent_targets ? "on" : "off"));
+                continue;
+            }
             if (line == "gpu_capture_inputs=0" || line == "gpu_capture_inputs=1") {
                 config.material_capture_inputs = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: graphics capture reads sampled inputs back: "} +

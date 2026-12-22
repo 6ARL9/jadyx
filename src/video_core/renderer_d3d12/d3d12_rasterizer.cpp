@@ -76,26 +76,38 @@ namespace {
 std::atomic<u32> submit_draws{512};
 
 /// Some color or depth target of the framebuffer has had no draw recorded to it yet.
+RecurrentTargets recurrent_targets; // GPU thread
+
+u64 TargetPlace(const Image& image) {
+    return RecurrentTargets::Place(image.gpu_addr, static_cast<u32>(image.info.format),
+                                   image.info.size.width, image.info.size.height);
+}
+
 bool HasNewTarget(const Framebuffer& framebuffer) {
+    const bool wait_recurrent = GetWaitRecurrentTargets();
+    const auto is_new = [&](const Image* image) {
+        return image && !image->TargetDrawn() &&
+               (wait_recurrent || !recurrent_targets.Contains(TargetPlace(*image)));
+    };
     for (size_t index = 0; index < VideoCommon::NUM_RT; ++index) {
-        const Image* const image = framebuffer.ColorImage(index);
-        if (image && !image->TargetDrawn()) {
+        if (is_new(framebuffer.ColorImage(index))) {
             return true;
         }
     }
-    const Image* const depth = framebuffer.DepthImage();
-    return depth && !depth->TargetDrawn();
+    return is_new(framebuffer.DepthImage());
 }
 
 void MarkTargetsDrawn(const Framebuffer& framebuffer) {
-    for (size_t index = 0; index < VideoCommon::NUM_RT; ++index) {
-        if (const Image* const image = framebuffer.ColorImage(index)) {
+    const auto mark = [](const Image* image) {
+        if (image && !image->TargetDrawn()) {
+            recurrent_targets.NoteFirstDraw(TargetPlace(*image));
             image->MarkTargetDrawn();
         }
+    };
+    for (size_t index = 0; index < VideoCommon::NUM_RT; ++index) {
+        mark(framebuffer.ColorImage(index));
     }
-    if (const Image* const depth = framebuffer.DepthImage()) {
-        depth->MarkTargetDrawn();
-    }
+    mark(framebuffer.DepthImage());
 }
 
 } // Anonymous namespace
@@ -190,11 +202,14 @@ bool RasterizerD3D12::WaitPendingPipeline(GraphicsPipeline* pipeline, u32 vertic
     // The budget belongs to Balanced: under it Wait (Off) used to skip too once the frame's few
     // ms were spent, and Skip (Full) waited, so every choice behaved alike.
     const Mode budget = mode == AsyncPipelines::Balanced ? GetPsoBudget() : Mode::Off;
+    const Framebuffer& framebuffer = *texture_cache.GetFramebuffer();
+    const VideoCommon::Extent2D area = framebuffer.Extent();
     const PendingDraw draw{
         .vertices = vertices,
         .instances = instances,
         .indexed = indexed,
-        .new_target = HasNewTarget(*texture_cache.GetFramebuffer()),
+        .new_target = HasNewTarget(framebuffer),
+        .small_target = area.width <= SMALL_TARGET_SIZE && area.height <= SMALL_TARGET_SIZE,
     };
     // Off waits for every draw, here or in the pipeline cache when no budget is configured.
     const PendingDrawAction unbudgeted = mode == AsyncPipelines::Off
@@ -232,8 +247,30 @@ bool RasterizerD3D12::WaitPendingPipeline(GraphicsPipeline* pipeline, u32 vertic
     if (action == PendingDrawAction::Skip) {
         return false;
     }
+    const bool known = pipeline->FromDisk();
     const bool built = pipeline_cache.WaitPending(pipeline) != nullptr;
     add_wait();
+    // The waits a player sees, one line each: what was drawn, where, and why it could not be
+    // left out. The census of stalls gives totals only.
+    constexpr u32 MAX_LOGGED_WAITS = 512;
+    static u32 logged_waits{};
+    const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - wait_start)
+                            .count();
+    if (waited >= 20 && logged_waits < MAX_LOGGED_WAITS) {
+        ++logged_waits;
+        LOG_INFO(Render,
+                 "D3D12: waited {} ms for a pipeline ({}, {}): {} vertices x{}{}, target {}x{}, "
+                 "VS {:016x} PS {:016x}",
+                 waited,
+                 action == PendingDrawAction::WaitFullScreen  ? "pass"
+                 : action == PendingDrawAction::WaitNewTarget ? "first draw to a target"
+                 : action == PendingDrawAction::WaitSmall     ? "small draw"
+                                                              : "every draw waits",
+                 known ? "built in an earlier session" : "new", vertices, instances,
+                 indexed ? " indexed" : "", area.width, area.height,
+                 pipeline->Key().unique_hashes[1], pipeline->Key().unique_hashes[5]);
+    }
     return built;
 }
 
@@ -1689,6 +1726,7 @@ void RasterizerD3D12::WaitForIdle() {
     const D3D12_RESOURCE_BARRIER barrier{.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV,
                                          .UAV = {.pResource = nullptr}};
     scheduler.CommandList()->ResourceBarrier(1, &barrier);
+    texture_runtime.NoteGuestTextureBarrier();
     // Counter reports read after the wait are summed where the GPU reads them.
     query_cache.NotifyWFI();
     fence_manager.SignalOrdering();
@@ -1698,9 +1736,12 @@ void RasterizerD3D12::FragmentBarrier() {
     const D3D12_RESOURCE_BARRIER barrier{.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV,
                                          .UAV = {.pResource = nullptr}};
     scheduler.CommandList()->ResourceBarrier(1, &barrier);
+    texture_runtime.NoteGuestTextureBarrier();
 }
 void RasterizerD3D12::TiledCacheBarrier() {
-    // Nothing: the host has no tiled cache to flush (Vulkan does the same).
+    // The host has no tiled cache to flush (Vulkan does nothing here): only the guest's word that
+    // later draws read what earlier ones wrote.
+    texture_runtime.NoteGuestTextureBarrier();
 }
 void RasterizerD3D12::FlushCommands() {
     // Called at the end of every guest command list: submit when something was drawn, or when
@@ -1742,6 +1783,7 @@ void RasterizerD3D12::TickFrame() {
     DrainCpuWrites();
     draw_counter = 0;
     ResetPendingWaitBudget();
+    recurrent_targets.TickFrame();
     if (GetPsoLoading() != VideoCore::FramePipeline::Mode::Off) {
         const u64 draws = VideoCore::Perf::ReadCounter(VideoCore::Perf::Counter::Draws);
         pipeline_cache.SetLoadingScreen(

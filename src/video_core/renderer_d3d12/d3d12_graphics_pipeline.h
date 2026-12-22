@@ -242,6 +242,11 @@ void SetStageViewCache(bool enabled);
 enum class TextureReplayMode : u8 { Off, On, Check };
 void SetTextureReplay(TextureReplayMode mode);
 
+/// Draws that sample one of their own colour targets read a snapshot of it
+/// (Image::PrepareColorFeedback; boot.cfg "color_feedback=0" reads it in place). Default on.
+void SetColorFeedback(bool enabled);
+[[nodiscard]] bool GetColorFeedback() noexcept;
+
 /// How a pipeline's color equations share D3D12's single blend constant. Mixing constant color
 /// and constant alpha leaves it to the destination factors; the fragment shader applies the source
 /// factors that read the other one.

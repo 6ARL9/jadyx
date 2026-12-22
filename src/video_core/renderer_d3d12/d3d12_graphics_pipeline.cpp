@@ -70,6 +70,7 @@ constexpr std::array<const char*, GraphicsPipeline::NUM_STAGES> STAGE_NAMES{"VS"
 std::atomic_bool stage_view_cache{};
 std::atomic_bool draw_sampler_reuse{};
 std::atomic<TextureReplayMode> texture_replay_mode{TextureReplayMode::Off};
+std::atomic_bool color_feedback_enabled{true};
 std::atomic<u32> texture_replay_logged{};
 
 std::atomic<u64> dxil_released{};
@@ -150,6 +151,14 @@ struct GraphicsPipeline::StageViewState {
     std::array<std::vector<StageViewEntry>, NUM_STAGES> entries;
 };
 
+void SetColorFeedback(bool enabled) {
+    color_feedback_enabled.store(enabled, std::memory_order_relaxed);
+}
+
+bool GetColorFeedback() noexcept {
+    return color_feedback_enabled.load(std::memory_order_relaxed);
+}
+
 void SetTextureReplay(TextureReplayMode mode) {
     texture_replay_mode.store(mode, std::memory_order_relaxed);
 }
@@ -187,7 +196,9 @@ constexpr size_t FRAGMENT_STAGE = 4;
 
 struct GraphicsPipeline::TextureReplayState {
     TextureReplayKey key;
-    /// Per texture descriptor, in binding order: its SRV and whether PrepareRead has work.
+    /// Per texture descriptor, in binding order: its SRV and whether PrepareRead has work, or
+    /// that the draw writes the image too and reads a snapshot of it.
+    static constexpr u8 COLOR_FEEDBACK = 2;
     std::vector<D3D12_CPU_DESCRIPTOR_HANDLE> handles;
     std::vector<u8> prepare;
     u8 unemulated_reduction_stages{};
@@ -1341,6 +1352,42 @@ void GraphicsPipeline::Configure(bool is_indexed, const PipelineBindContext& con
         (key.shader_flags & GraphicsPipelineCacheKey::SHADER_REDUCTION) != 0;
     IntegerSamplerTable integer_samplers;
 
+    // color_feedback: a texture that is also one of this draw's colour targets is read from a
+    // snapshot (Image::PrepareColorFeedback), and the image stays a render target. Sampling a
+    // resource in RENDER_TARGET is undefined in D3D12; the water of Zelda: Breath of the Wild
+    // samples five of its own targets, and its terrain two. Null: read in place, as before.
+    std::array<const Image*, VideoCommon::NUM_RT> written_targets{};
+    size_t num_written_targets = 0;
+    if (GetColorFeedback()) {
+        const u32 bound_targets = BoundColorTargets();
+        for (size_t index = 0; index < VideoCommon::NUM_RT; ++index) {
+            if (((bound_targets >> index) & 1) == 0 || framebuffer->ColorOnCopy(index)) {
+                continue;
+            }
+            const Image* const target = framebuffer->ColorImage(index);
+            if (target && target->info.type == VideoCommon::ImageType::e2D &&
+                target->info.num_samples == 1) {
+                written_targets[num_written_targets++] = target;
+            }
+        }
+    }
+    const auto color_feedback = [&](const ImageView& view,
+                                    Shader::TextureType type) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+        Image* const source = view.SourceImage();
+        if (!source || std::find(written_targets.begin(),
+                                 written_targets.begin() + num_written_targets,
+                                 source) == written_targets.begin() + num_written_targets) {
+            return {};
+        }
+        // Views through one of the image's derived copies keep their own path.
+        if (view.ImageHandle() != source->Handle() || view.NeedsPrepareRead(type) ||
+            !source->PrepareColorFeedback(view.range.base.level, view.range.extent.levels,
+                                          key.unique_hashes[5])) {
+            return {};
+        }
+        return view.DepthFeedbackHandle(type);
+    };
+
     // texture_replay: a draw resolving the same views and samplers as the pipeline's last one,
     // under the same stamp and depth target, binds what that draw computed per texture.
     const TextureReplayMode replay_mode = texture_replay_mode.load(std::memory_order_relaxed);
@@ -1388,6 +1435,19 @@ void GraphicsPipeline::Configure(bool is_indexed, const PipelineBindContext& con
                 const VideoCommon::ImageViewId view_id = (views_it++)->id;
                 if (replaying) {
                     const size_t t = texture_index++;
+                    if (texture_replay->prepare[t] == TextureReplayState::COLOR_FEEDBACK) {
+                        // The snapshot may be due again (a guest barrier since), and the image
+                        // must not leave RENDER_TARGET for it.
+                        const ImageView& view = texture_cache.GetImageView(view_id);
+                        ++samplers_it;
+                        if (const auto snapshot = color_feedback(view, desc.type); snapshot.ptr) {
+                            queue.AddCopy(snapshot);
+                        } else {
+                            queue.AddCopy(view.Handle(desc.type));
+                            image_transitions.emplace_back(view_id, false);
+                        }
+                        continue;
+                    }
                     if (texture_replay->prepare[t] != 0) {
                         texture_cache.GetImageView(view_id).PrepareRead(desc.type);
                     }
@@ -1404,10 +1464,13 @@ void GraphicsPipeline::Configure(bool is_indexed, const PipelineBindContext& con
                     depth_feedback_attempted = true;
                     depth_feedback_ready = image_view.SourceImage()->PrepareDepthFeedback() != nullptr;
                 }
-                D3D12_CPU_DESCRIPTOR_HANDLE handle;
-                // A color target the draw also samples is read in place, as upstream does: the
-                // guest only orders such reads after its writes across a texture barrier.
-                if (aliases_depth && depth_feedback_ready) {
+                D3D12_CPU_DESCRIPTOR_HANDLE handle =
+                    num_written_targets != 0 && !aliases_depth ? color_feedback(image_view, desc.type)
+                                                               : D3D12_CPU_DESCRIPTOR_HANDLE{};
+                const bool color_snapshot = handle.ptr != 0;
+                if (color_snapshot) {
+                    // Read from the snapshot: the image stays a render target.
+                } else if (aliases_depth && depth_feedback_ready) {
                     handle = image_view.DepthFeedbackHandle(desc.type);
                 } else {
                     image_view.PrepareRead(desc.type);
@@ -1416,7 +1479,9 @@ void GraphicsPipeline::Configure(bool is_indexed, const PipelineBindContext& con
                 queue.AddCopy(handle);
                 if (recording) {
                     recorded_handles.push_back(handle);
-                    recorded_prepare.push_back(image_view.NeedsPrepareRead(desc.type) ? 1 : 0);
+                    recorded_prepare.push_back(
+                        color_snapshot ? TextureReplayState::COLOR_FEEDBACK
+                                       : static_cast<u8>(image_view.NeedsPrepareRead(desc.type)));
                 }
                 const SamplerId sampler_id = *(samplers_it++);
                 const Sampler& sampler = texture_cache.GetSampler(sampler_id);
@@ -1436,9 +1501,12 @@ void GraphicsPipeline::Configure(bool is_indexed, const PipelineBindContext& con
                         mirror_border_masks[1] |= (axes & 2) != 0 ? bit : 0;
                     }
                 }
-                image_transitions.emplace_back(view_id, false);
+                if (!color_snapshot) {
+                    image_transitions.emplace_back(view_id, false);
+                }
                 if (out.trace_all_views) out.trace_all_views->push_back(
-                    {view_id, false, desc.type, aliases_depth && depth_feedback_ready});
+                    {view_id, false, desc.type,
+                     color_snapshot || (aliases_depth && depth_feedback_ready)});
                 if (out.trace_views) {
                     out.trace_views->push_back(view_id);
                 }
@@ -1448,7 +1516,8 @@ void GraphicsPipeline::Configure(bool is_indexed, const PipelineBindContext& con
                         "srv=[{}] sampler=[{}]",
                         stage, texture_binding, desc.cbuf_index, desc.cbuf_offset, index,
                         desc.is_depth, desc.is_integer,
-                        image_view.DescribeSrv(desc.type, aliases_depth && depth_feedback_ready),
+                        image_view.DescribeSrv(
+                            desc.type, color_snapshot || (aliases_depth && depth_feedback_ready)),
                         sampler.Describe()));
                 }
                 if (out.trace_types) {

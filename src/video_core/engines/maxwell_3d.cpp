@@ -202,6 +202,7 @@ bool Maxwell3D::IsMethodExecutable(u32 method) {
     case MAXWELL3D_REG_INDEX(inline_data):
     case MAXWELL3D_REG_INDEX(fragment_barrier):
     case MAXWELL3D_REG_INDEX(invalidate_texture_data_cache):
+    case MAXWELL3D_REG_INDEX(invalidate_texture_cache_no_wfi):
     case MAXWELL3D_REG_INDEX(tiled_cache_barrier):
         return true;
     default:
@@ -424,6 +425,8 @@ void Maxwell3D::ProcessMethodCall(u32 method, u32 argument, u32 nonshadow_argume
     case MAXWELL3D_REG_INDEX(invalidate_texture_data_cache):
         rasterizer->InvalidateGPUCache();
         return rasterizer->WaitForIdle();
+    case MAXWELL3D_REG_INDEX(invalidate_texture_cache_no_wfi):
+        // Later draws sample what earlier ones rendered, without waiting for the GPU to idle.
     case MAXWELL3D_REG_INDEX(tiled_cache_barrier):
         return rasterizer->TiledCacheBarrier();
     default:

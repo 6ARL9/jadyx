@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include <cstddef>
+#include <unordered_map>
+
 #include "common/common_types.h"
 #include "video_core/frame_pipeline.h"
 
@@ -76,7 +79,81 @@ struct PendingDraw {
     bool indexed;
     /// Some color or depth target of the draw was never drawn to: its first content.
     bool new_target;
+    /// The render area is at most SMALL_TARGET_SIZE a side: a sky table, a face of a reflection
+    /// cube, a blur step.
+    bool small_target{};
 };
+constexpr u32 SMALL_TARGET_SIZE = 256;
+
+/// "wait_indexed_passes=" (default on): Balanced also waits for passes drawn with an index
+/// buffer, one triangle over the target or a quad over a small one. Zelda: Breath of the Wild
+/// draws every pass that way (lighting, sky, the cubes its water reflects), some of them once
+/// per change of weather: skipped, their target kept what the memory held until the next one.
+void SetWaitIndexedPasses(bool wait);
+[[nodiscard]] bool GetWaitIndexedPasses() noexcept;
+
+/// Targets the game renders to over and over whose images the texture cache makes again each time,
+/// as they share guest memory with others (Breath of the Wild keeps the 64x64 depth of its
+/// reflection cube's faces where the main depth buffer goes). Each new image looked like a target
+/// never drawn, and the first object drawn to it froze the game while its pipeline built: 70
+/// waits, 100-560 ms each, most of the shader stalls of a 53 minute session. Such a target is
+/// drawn again next frame, so its first draw may be left out like any other. GPU thread only.
+class RecurrentTargets {
+public:
+    /// Images first drawn at the same place, in different frames, before it counts as recurrent.
+    static constexpr u32 TIMES = 8;
+    /// Frames without one that start the count over.
+    static constexpr u64 WINDOW = 900;
+    static constexpr size_t MAX_TARGETS = 2048;
+
+    void TickFrame() noexcept { ++frame; }
+
+    /// An image at this place (address, format and size) got its first draw.
+    void NoteFirstDraw(u64 place) {
+        if (targets.size() >= MAX_TARGETS && !targets.contains(place)) {
+            std::erase_if(targets, [this](const auto& entry) {
+                return frame - entry.second.last_frame > WINDOW;
+            });
+            if (targets.size() >= MAX_TARGETS) {
+                return;
+            }
+        }
+        Entry& entry = targets[place];
+        if (entry.times != 0 && frame - entry.last_frame > WINDOW) {
+            entry.times = 0;
+        }
+        if (entry.times == 0 || entry.last_frame != frame) {
+            ++entry.times;
+        }
+        entry.last_frame = frame;
+    }
+
+    [[nodiscard]] bool Contains(u64 place) const {
+        const auto it = targets.find(place);
+        return it != targets.end() && it->second.times >= TIMES &&
+               frame - it->second.last_frame <= WINDOW;
+    }
+
+    [[nodiscard]] static constexpr u64 Place(u64 address, u32 format, u32 width,
+                                             u32 height) noexcept {
+        u64 key = address * 0x9E3779B97F4A7C15ULL;
+        key ^= (u64{format} << 40) ^ (u64{width} << 20) ^ height;
+        return key * 0xD6E8FEB86659FD93ULL;
+    }
+
+private:
+    struct Entry {
+        u64 last_frame{};
+        u32 times{};
+    };
+    std::unordered_map<u64, Entry> targets;
+    u64 frame{};
+};
+
+/// "wait_recurrent_targets=1": the first draw to a recurrent target's new image waits for its
+/// pipeline as any other new target's does. Default off.
+void SetWaitRecurrentTargets(bool wait);
+[[nodiscard]] bool GetWaitRecurrentTargets() noexcept;
 
 enum class PendingDrawAction : u8 {
     Skip,

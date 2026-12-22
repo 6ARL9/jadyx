@@ -18,6 +18,7 @@
 #include "common/logging.h"
 #include "common/scope_exit.h"
 #include "video_core/memory_manager.h"
+#include "video_core/renderer_d3d12/diagnostics/d3d12_image_thumbnail.h"
 #include "video_core/renderer_d3d12/diagnostics/material_varyings_ps.h"
 #include "video_core/renderer_d3d12/diagnostics/material_samples_ps.h"
 #include "video_core/renderer_d3d12/diagnostics/material_identity_gs.h"
@@ -43,6 +44,7 @@ void SetMaterialGpuProbeEnabled(bool enabled) {
 namespace {
 std::atomic<u32> material_capture_text_mib{2};
 std::atomic_bool material_capture_inputs{false};
+std::atomic_bool material_capture_thumbs{false};
 /// SetMaterialCaptureInputs: most images read back in one capture, and the bytes of their
 /// .bmp files; past the second only the stats line is written.
 constexpr size_t MATERIAL_INPUT_MAX_IMAGES = 192;
@@ -52,6 +54,10 @@ constexpr u64 MATERIAL_INPUT_MAX_IMAGE_BYTES = 24ULL << 20;
 void SetMaterialCaptureText(std::uint32_t mebibytes) {
     material_capture_text_mib.store(std::clamp<u32>(mebibytes, 1, 64), std::memory_order_relaxed);
 }
+void SetMaterialCaptureThumbs(bool enabled) {
+    material_capture_thumbs.store(enabled, std::memory_order_relaxed);
+}
+
 void SetMaterialCaptureInputs(bool enabled) {
     material_capture_inputs.store(enabled, std::memory_order_relaxed);
 }
@@ -1154,6 +1160,12 @@ u64 RasterizerD3D12::ExportTargetReadback(StagingBufferRef& readback,
     max_value.fill(-std::numeric_limits<float>::infinity());
     std::array<double, 4> sum{};
     u64 non_finite = 0;
+    // A small picture of the dump for the log itself (SetMaterialCaptureThumbs).
+    ImageThumbnail thumbnail;
+    if (bmp_name && material_capture_thumbs.load(std::memory_order_relaxed)) {
+        const bool present = bmp_name->find("_present_") != std::string::npos;
+        thumbnail.Begin(width, height, present ? 240 : 80);
+    }
     for (u32 y = 0; y < height; ++y) {
         const u8* const row = readback.mapped_span.data() +
                               static_cast<size_t>(y) * footprint.Footprint.RowPitch;
@@ -1173,6 +1185,7 @@ u64 RasterizerD3D12::ExportTargetReadback(StagingBufferRef& readback,
                 sum[c] += rgba[c];
             }
             non_finite += finite ? 0 : 1;
+            thumbnail.Add(x, y, rgba);
             if (out) {
                 // As stored, clamped to [0, 1]; NaN/Inf texels in magenta.
                 const auto to_byte = [](float value) {
@@ -1211,6 +1224,14 @@ u64 RasterizerD3D12::ExportTargetReadback(StagingBufferRef& readback,
                  *bmp_name, min_value[0], min_value[1], min_value[2], min_value[3], max_value[0],
                  max_value[1], max_value[2], max_value[3], sum[0] / count, sum[1] / count,
                  sum[2] / count, sum[3] / count, non_finite);
+        if (thumbnail.Active()) {
+            const auto parts = thumbnail.Encode();
+            for (size_t part = 0; part < parts.size(); ++part) {
+                LOG_INFO(Render, "D3D12 thumb {} {}x{} {}/{} [{}]: {}", *bmp_name,
+                         thumbnail.Width(), thumbnail.Height(), part + 1, parts.size(),
+                         thumbnail.Scale(), parts[part]);
+            }
+        }
     }
     if (to_file) {
         const std::filesystem::path path =
@@ -2086,14 +2107,20 @@ void RasterizerD3D12::TraceDraw(std::string_view what, const GraphicsPipeline* p
             True(sampled->flags & VideoCommon::ImageFlagBits::GpuModified) &&
             !(sampled->Handle()->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) &&
             material_sampled_inputs.size() < MATERIAL_INPUT_MAX_IMAGES) {
-            // What an earlier pass left in the image this draw samples, at its first use by
-            // this pixel shader: the stats tell a blown-out or empty input from a sane one
-            // without the files.
+            // What an earlier pass left in the image this draw samples, once per time it is
+            // bound to be written: the stats tell a blown-out or empty input from a sane one
+            // without the files. An image the draw writes too changes under one binding: once
+            // per pixel shader then.
             const auto input_base = view.range.base;
             const u64 input_ps = pipeline->Key().unique_hashes[5];
+            bool written_too = false;
+            for (size_t target = 0; framebuffer && target < VideoCommon::NUM_RT; ++target) {
+                written_too |= framebuffer->ColorImage(target) == sampled;
+            }
             if (material_sampled_inputs
-                    .insert(fmt::format("{:x}_m{}_l{}_{:016x}", sampled->gpu_addr, input_base.level,
-                                        input_base.layer, input_ps))
+                    .insert(fmt::format("{:x}_m{}_l{}_t{}_{:016x}", sampled->gpu_addr,
+                                        input_base.level, input_base.layer,
+                                        sampled->modification_tick, written_too ? input_ps : 0))
                     .second) {
                 try {
                     const auto input_desc = sampled->Handle()->GetDesc();

@@ -165,6 +165,10 @@ void SetGcReloadKeep(u32 seconds) {
 
 namespace {
 std::atomic<bool> image_recycle{false};
+/// Colour feedback copies one frame may make (Image::PrepareColorFeedback): about 1.5 ms of the
+/// Series S GPU. Past it, draws read their target in place.
+constexpr u64 COLOR_FEEDBACK_FRAME_BYTES = 256ULL << 20;
+
 constexpr u64 RECYCLED_IMAGE_BYTES = 48ULL << 20;
 constexpr u64 RECYCLED_IMAGE_MAX = 4ULL << 20;
 /// Over the texture cap or short of memory: only small ones (render targets of effects).
@@ -561,6 +565,7 @@ void TextureCacheRuntime::CompleteGcDownload(Image& image) {
 }
 void TextureCacheRuntime::TickFrame() {
     staging.TickFrame();
+    color_feedback_frame_bytes = 0;
     {
         static auto last_census = std::chrono::steady_clock::now();
         const auto now = std::chrono::steady_clock::now();
@@ -1192,6 +1197,9 @@ Image& Image::operator=(Image&& other) noexcept {
         depth_feedback = std::move(other.depth_feedback);
         depth_feedback_failed = other.depth_feedback_failed;
         depth_feedback_stale = other.depth_feedback_stale;
+        color_feedback_barrier = other.color_feedback_barrier;
+        color_feedback_reader = other.color_feedback_reader;
+        color_feedback_levels = other.color_feedback_levels;
         slice_array = std::move(other.slice_array);
         slice_array_state = other.slice_array_state;
         slice_array_version = other.slice_array_version;
@@ -1336,6 +1344,43 @@ Image* Image::RefreshSnapshot(u64 wanted, SnapshotCopy* copy) {
     depth_feedback->Transition(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     return depth_feedback.get();
+}
+
+bool Image::PrepareColorFeedback(s32 first_level, s32 num_levels, u64 reader) {
+    const s32 begin = std::clamp(first_level, 0, 63);
+    const s32 end = std::clamp(first_level + std::max(num_levels, 1), begin + 1, 64);
+    const u64 below_end = end >= 64 ? ~u64{} : (u64{1} << end) - 1;
+    const u64 wanted = below_end & ~((u64{1} << begin) - 1);
+    const u64 barrier = runtime ? runtime->guest_texture_barriers : 0;
+    // ~0 stale: something other than a draw wrote the image (a copy, a clear, an upload), which
+    // the guest orders by itself.
+    const bool same_reader = depth_feedback && color_feedback_barrier == barrier &&
+                             color_feedback_reader == reader && depth_feedback_stale != ~u64{} &&
+                             !ReinterpretedAhead() && !needs_placed_init;
+    if (same_reader && (color_feedback_levels & wanted) == wanted) {
+        TransitionTarget(-1, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr);
+        ++runtime->color_feedback_stats.reuses;
+        return true;
+    }
+    if (runtime && runtime->color_feedback_frame_bytes >= COLOR_FEEDBACK_FRAME_BYTES) {
+        ++runtime->color_feedback_stats.over_budget;
+        return false;
+    }
+    const SnapshotCopy copy = PrepareColorSnapshot(nullptr, first_level, num_levels);
+    if (copy == SnapshotCopy::Failed) {
+        return false;
+    }
+    if (copy != SnapshotCopy::Reused) {
+        // A partial copy is one level of a pyramid: at most a quarter of the whole.
+        const u64 bytes = copy == SnapshotCopy::Full ? guest_size_bytes : guest_size_bytes / 4;
+        ++runtime->color_feedback_stats.copies;
+        runtime->color_feedback_stats.bytes += bytes;
+        runtime->color_feedback_frame_bytes += bytes;
+    }
+    color_feedback_levels = same_reader ? color_feedback_levels | wanted : wanted;
+    color_feedback_barrier = barrier;
+    color_feedback_reader = reader;
+    return true;
 }
 
 Image* Image::TakeSnapshot() {

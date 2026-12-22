@@ -1040,6 +1040,14 @@ void RendererD3D12::ReportPerfWindow(u32 frames, double total_ms) {
     LOG_INFO(Render, "D3D12 depth feedback: {} GPU copies in total",
              texture_cache_runtime.DepthFeedbackCopies());
     {
+        const auto& feedback = texture_cache_runtime.ColorFeedback();
+        LOG_INFO(Render,
+                 "D3D12 colour feedback, in total: {} copies ({} MiB) for draws that sample their "
+                 "own target, {} draws' textures served by a copy already made, {} read in place "
+                 "past the frame's budget",
+                 feedback.copies, feedback.bytes >> 20, feedback.reuses, feedback.over_budget);
+    }
+    {
         const auto get = [&](Counter counter) { return VideoCore::Perf::Get(delta, counter); };
         const auto mib = [](u64 bytes) { return static_cast<double>(bytes) / (1024.0 * 1024.0); };
         const u64 query_waits = get(Counter::QueryBlockingWaits);

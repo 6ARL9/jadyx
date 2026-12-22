@@ -732,9 +732,8 @@ struct Memory::Impl {
             }
             if (addr < 0x10000) {
                 ReportNullRead(addr);
-            } else {
-                g_unmapped_access = addr;
             }
+            g_unmapped_access = addr != 0 ? addr : 1;
         }, [&](u8* host_ptr) {
             HandleRasterizerDownload(addr, sizeof(T), host_ptr);
         }); ptr) [[likely]] {

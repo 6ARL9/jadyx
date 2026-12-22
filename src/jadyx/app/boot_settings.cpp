@@ -329,6 +329,8 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     D3D12::SetMaterialCaptureFrames(config.material_capture_frames);
     D3D12::SetMaterialCaptureText(config.material_capture_text_mib);
     D3D12::SetMaterialCaptureInputs(config.material_capture_inputs);
+    D3D12::SetMaterialCaptureThumbs(config.material_capture_thumbs);
+    D3D12::SetColorFeedback(config.color_feedback);
     D3D12::SetMaterialGpuProbeEnabled(config.material_gpu_probe);
     D3D12::SetMaterialSnapshotShaders(config.material_snapshot_ps[0], config.material_snapshot_ps[1]);
     D3D12::SetMaterialSnapshotVertexCounts(config.material_snapshot_vertices[0], config.material_snapshot_vertices[1]);
@@ -382,6 +384,8 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     const GraphicsSettings global_graphics = LoadGraphicsSettings();
     D3D12::SetAsyncPipelines(config.async_pipelines.value_or(ToAsyncPipelines(global_graphics.shaders)));
     D3D12::SetWaitSmallDraws(config.wait_small_draws);
+    D3D12::SetWaitIndexedPasses(config.wait_indexed_passes);
+    D3D12::SetWaitRecurrentTargets(config.wait_recurrent_targets);
     D3D12::SetPipelineWorkers(config.pso_workers);
     D3D12::SetPipelineBootWorkers(config.pso_boot_workers);
     D3D12::SetPipelineBuildPriority(config.pso_priority, config.pso_boost);

@@ -31,6 +31,10 @@ void SetMaterialCaptureFrame(u32 frame);
 void SetMaterialCaptureFrames(u32 frames);
 void SetMaterialCaptureText(u32 mebibytes);  // diagnostics/d3d12_material_trace.h
 void SetMaterialCaptureInputs(bool enabled); // diagnostics/d3d12_material_trace.h
+void SetMaterialCaptureThumbs(bool enabled); // diagnostics/d3d12_material_trace.h
+void SetWaitIndexedPasses(bool wait);        // d3d12_async_pipelines.h
+void SetWaitRecurrentTargets(bool wait);     // d3d12_async_pipelines.h
+void SetColorFeedback(bool enabled);         // d3d12_graphics_pipeline.h
 void SetMaterialSnapshotShaders(u64 first, u64 second);
 void SetMaterialSnapshotVertexCounts(u32 first, u32 second);
 void SetDumpedShader(u64 unique_hash);

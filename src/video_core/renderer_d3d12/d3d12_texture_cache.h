@@ -143,6 +143,20 @@ public:
     bool ArrayExperiment(Image& image);
     [[nodiscard]] bool ArrayExperimentsOn() const noexcept;
     [[nodiscard]] u64 DepthFeedbackCopies() const noexcept { return depth_feedback_copies; }
+
+    /// Colour targets a draw also samples (Image::PrepareColorFeedback), since the run began.
+    struct ColorFeedbackStats {
+        u64 copies;
+        u64 bytes;
+        u64 reuses;
+        u64 over_budget; ///< read in place: the frame's copies were spent
+    };
+    [[nodiscard]] const ColorFeedbackStats& ColorFeedback() const noexcept {
+        return color_feedback_stats;
+    }
+    /// The guest ordered its texture reads after its colour writes (a texture cache invalidation
+    /// or a wait for idle): a draw sampling its own target after this sees what was drawn before.
+    void NoteGuestTextureBarrier() noexcept { ++guest_texture_barriers; }
     bool CanReportMemoryUsage() const { return true; }
     std::optional<size_t> GetSamplerHeapBudget() const { return SamplerHeap::CAPACITY; }
 
@@ -426,6 +440,10 @@ private:
     /// image are then converted to UNORM before they go anywhere (ProbeDepth24Readback).
     bool depth24_readback_float{};
     u64 depth_feedback_copies{};
+    ColorFeedbackStats color_feedback_stats{};
+    /// Bytes copied for colour feedback this frame, against COLOR_FEEDBACK_FRAME_BYTES.
+    u64 color_feedback_frame_bytes{};
+    u64 guest_texture_barriers{1};
     struct MrtScratch {
         std::unique_ptr<Image> image;
         D3D12_CPU_DESCRIPTOR_HANDLE rtv{};
@@ -619,6 +637,13 @@ public:
     /// of that, whose format the view's SRV takes. Leaves the image in RENDER_TARGET.
     [[nodiscard]] SnapshotCopy PrepareColorSnapshot(ID3D12Resource* copy, s32 first_level,
                                                     s32 num_levels);
+    /// Snapshot before a draw that samples levels [first_level, first_level + num_levels) of this
+    /// image and also writes it as a color target, read through ImageView::DepthFeedbackHandle.
+    /// D3D12 leaves sampling a resource in RENDER_TARGET undefined, and the guest only sees its
+    /// own writes across a texture barrier: the copy made for a pixel shader (reader) serves its
+    /// next draws until the guest issues one, so 250 terrain draws cost one copy and no barriers.
+    /// False: the image is read in place as before (no memory, or the frame's copies are spent).
+    [[nodiscard]] bool PrepareColorFeedback(s32 first_level, s32 num_levels, u64 reader);
     /// Transition for binding level as a color target: the snapshot of the other levels stays
     /// valid.
     void TransitionColorTarget(s32 level, BarrierBatch* batch);
@@ -769,6 +794,11 @@ private:
     bool depth_feedback_failed{};
     /// Levels written since the depth feedback snapshot, one bit each.
     u64 depth_feedback_stale{~u64{}};
+    /// PrepareColorFeedback: the guest barrier count and the pixel shader the snapshot was made
+    /// for, and the levels it holds for them.
+    u64 color_feedback_barrier{};
+    u64 color_feedback_reader{};
+    u64 color_feedback_levels{};
     ComPtr<ID3D12Resource> slice_array;
     D3D12_RESOURCE_STATES slice_array_state{D3D12_RESOURCE_STATE_COMMON};
     u64 slice_array_version{};

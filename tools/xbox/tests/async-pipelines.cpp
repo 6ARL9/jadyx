@@ -52,6 +52,47 @@ int main() try {
     Expect(AsyncPipelines::Balanced, 4, indirect, Skip, "balanced indirect is not full-screen");
     Expect(AsyncPipelines::Balanced, 0, indirect_new, WaitNewTarget, "balanced indirect, new target");
 
+    // Passes drawn with an index buffer (Breath of the Wild draws all of its own that way).
+    constexpr PendingDraw indexed_triangle{.vertices = 3, .instances = 1, .indexed = true, .new_target = false};
+    constexpr PendingDraw cube_face{.vertices = 6, .instances = 1, .indexed = true, .new_target = false, .small_target = true};
+    constexpr PendingDraw cube_object{.vertices = 900, .instances = 1, .indexed = true, .new_target = false, .small_target = true};
+    constexpr PendingDraw grass{.vertices = 3, .instances = 2115, .indexed = true, .new_target = false};
+    Expect(AsyncPipelines::Balanced, 0, indexed_triangle, WaitFullScreen, "balanced indexed pass");
+    Expect(AsyncPipelines::Balanced, 0, cube_face, WaitFullScreen, "balanced quad over a small target");
+    Expect(AsyncPipelines::Balanced, 0, cube_object, Skip, "balanced object on a small target");
+    Expect(AsyncPipelines::Balanced, 0, grass, Skip, "balanced instanced triangles");
+    Expect(AsyncPipelines::Full, 0, indexed_triangle, Skip, "full indexed pass");
+    SetWaitIndexedPasses(false);
+    Expect(AsyncPipelines::Balanced, 0, indexed_triangle, Skip, "indexed passes off");
+    Expect(AsyncPipelines::Balanced, 0, triangle, WaitFullScreen, "indexed passes off, plain triangle");
+    SetWaitIndexedPasses(true);
+
+    // Recurrent targets: remade every frame, against one drawn once.
+    {
+        RecurrentTargets targets;
+        const auto expect = [](bool got, bool want, const char* what) {
+            if (got != want) throw std::runtime_error(std::string{"recurrent targets: "} + what);
+        };
+        const auto cube_depth = RecurrentTargets::Place(0x52e290000, 7, 64, 64);
+        const auto main_depth = RecurrentTargets::Place(0x52e290000, 7, 1600, 900);
+        const auto icon = RecurrentTargets::Place(0x59e780000, 3, 512, 512);
+        targets.NoteFirstDraw(icon);
+        for (std::uint32_t i = 0; i < RecurrentTargets::TIMES; ++i) {
+            expect(targets.Contains(cube_depth), false, "too early");
+            targets.NoteFirstDraw(cube_depth);
+            targets.NoteFirstDraw(cube_depth); // two faces in one frame count once
+            targets.TickFrame();
+        }
+        expect(targets.Contains(cube_depth), true, "remade every frame");
+        expect(targets.Contains(main_depth), false, "another size at the same address");
+        expect(targets.Contains(icon), false, "drawn once");
+        for (std::uint64_t i = 0; i <= RecurrentTargets::WINDOW; ++i) targets.TickFrame();
+        expect(targets.Contains(cube_depth), false, "forgotten");
+        targets.NoteFirstDraw(cube_depth);
+        expect(targets.Contains(cube_depth), false, "counts from one again");
+        for (std::uint64_t i = 0; i < RecurrentTargets::MAX_TARGETS * 2; ++i) targets.NoteFirstDraw(i + 1);
+    }
+
     // Settings round trip.
     if (GetAsyncPipelines() != AsyncPipelines::Off || GetWaitSmallDraws() != 0)
         throw std::runtime_error("defaults are not off");
@@ -73,7 +114,8 @@ int main() try {
     if (stats.skipped != 5 || stats.waited_small != 1 || stats.waited_full_screen != 2 ||
         stats.waited_new_target != 1)
         throw std::runtime_error("stats miscounted");
-    std::cout << "PASS async pipelines: 18 decisions (balanced, full, small-draw threshold), "
+    std::cout << "PASS async pipelines: 25 decisions (balanced, full, small-draw threshold, indexed "
+                 "passes), recurrent targets, "
                  "settings and stats\n";
     return 0;
 } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

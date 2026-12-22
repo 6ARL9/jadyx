@@ -11,6 +11,8 @@ namespace D3D12 {
 namespace {
 std::atomic<AsyncPipelines> async_pipelines{AsyncPipelines::Off};
 std::atomic<u32> wait_small_draws{0};
+std::atomic_bool wait_indexed_passes{true};
+std::atomic_bool wait_recurrent_targets{false};
 std::atomic<u32> pipeline_workers{0};
 std::atomic<u32> pipeline_boot_workers{0};
 std::atomic<u32> build_base_priority{0};
@@ -74,6 +76,22 @@ u32 GetWaitSmallDraws() noexcept {
     return wait_small_draws.load(std::memory_order_relaxed);
 }
 
+void SetWaitIndexedPasses(bool wait) {
+    wait_indexed_passes.store(wait, std::memory_order_relaxed);
+}
+
+bool GetWaitIndexedPasses() noexcept {
+    return wait_indexed_passes.load(std::memory_order_relaxed);
+}
+
+void SetWaitRecurrentTargets(bool wait) {
+    wait_recurrent_targets.store(wait, std::memory_order_relaxed);
+}
+
+bool GetWaitRecurrentTargets() noexcept {
+    return wait_recurrent_targets.load(std::memory_order_relaxed);
+}
+
 void SetPipelineWorkers(u32 count) {
     pipeline_workers.store(count, std::memory_order_relaxed);
 }
@@ -121,6 +139,10 @@ PendingDrawAction DecidePendingDraw(AsyncPipelines mode, u32 small_draws,
         // what they leave out stays wrong until the next frame; a target's first draws are what
         // later passes sample.
         if (!draw.indexed && draw.instances == 1 && draw.vertices <= FULL_SCREEN_MAX_VERTICES) {
+            return PendingDrawAction::WaitFullScreen;
+        }
+        if (draw.indexed && draw.instances == 1 && GetWaitIndexedPasses() &&
+            (draw.vertices == 3 || (draw.small_target && draw.vertices <= 6))) {
             return PendingDrawAction::WaitFullScreen;
         }
         if (draw.new_target) {

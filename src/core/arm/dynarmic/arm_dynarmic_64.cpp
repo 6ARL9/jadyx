@@ -20,6 +20,12 @@
 #include "core/arm/dynarmic/jit_prewarm_owner.h"
 #include "core/core_timing.h"
 #include "core/hle/kernel/k_process.h"
+#include "common/scratch_buffer.h"
+#include "core/core.h"
+#include "core/device_memory_manager.h"
+#include "video_core/gpu_written_pages.h"
+#include "video_core/host1x/gpu_device_memory_manager.h"
+#include "video_core/host1x/host1x.h"
 #include "dynarmic/interface/A64/config.h"
 #include "dynarmic/interface/jit_profile.h"
 
@@ -183,14 +189,13 @@ void DynarmicCallbacks64::LogNullJump() {
     LogRegisters("Null jump");
 }
 
-// Diagnostic, once per run: the first access through a pointer that leads nowhere (away from null,
-// which LogNullJump and the null read report cover). The guest loops on such a pointer once it has
-// one, so the registers are what tells where it came from. The access only halts the JIT: the
-// registers are read when the block ends, in RunThread.
+// Diagnostic, a few times per run: an access through a pointer that leads nowhere, null included.
+// The guest loops on such a pointer once it has one, so the registers are what tells where it came
+// from. The access only halts the JIT: the registers are read when the block ends, in RunThread.
 void DynarmicCallbacks64::NoteWildAccess() {
     const u64 address = std::exchange(Core::Memory::g_unmapped_access, 0);
-    static std::atomic<bool> noted{};
-    if (noted.exchange(true)) {
+    static std::atomic<u32> noted{};
+    if (noted.load(std::memory_order_relaxed) >= 4 || noted.fetch_add(1) >= 4) {
         return;
     }
     m_wild_access = address;
@@ -209,6 +214,20 @@ void DynarmicCallbacks64::LogRegisters(std::string_view what) {
                  m_memory.Read32(lr - 12), m_memory.Read32(lr - 8), m_memory.Read32(lr - 4),
                  m_memory.Read32(pc - 8), m_memory.Read32(pc - 4), m_memory.Read32(pc),
                  m_memory.Read32(pc + 4));
+    // A pointer that reads as a float or a zero may be GPU data over the game's own.
+    const auto gpu_use = [&](const u8* host) -> std::string_view {
+        bool mapped = false;
+        bool written = false;
+        Common::ScratchBuffer<u32> scratch;
+        m_parent.m_system.Host1x().MemoryManager().ApplyOpOnPointer(
+            host, scratch, [&](DAddr address) {
+                if (address >= Core::DEVICE_PAGESIZE) {
+                    mapped = true;
+                    written |= VideoCommon::GpuWrittenPages::AnyMarked(address, sizeof(u64));
+                }
+            });
+        return written ? "GPU-written, " : mapped ? "GPU-mapped, " : "";
+    };
     const auto describe = [&](const char* name, size_t index, u64 value) {
         u8* const host = value >= 0x10000 ? m_memory.GetPointerSilent(value) : nullptr;
         if (host == nullptr) {
@@ -217,8 +236,9 @@ void DynarmicCallbacks64::LogRegisters(std::string_view what) {
         }
         u64 word{};
         std::memcpy(&word, host, sizeof(word));
-        LOG_CRITICAL(Core_ARM, "  {}{} = {:#x} -> [{:#x}] {}; {}", name, index, value, word,
-                     Common::DescribeDramPage(host), Common::Permafrost::DescribePage(host));
+        LOG_CRITICAL(Core_ARM, "  {}{} = {:#x} -> [{:#x}] {}{}; {}", name, index, value, word,
+                     gpu_use(host), Common::DescribeDramPage(host),
+                     Common::Permafrost::DescribePage(host));
     };
     for (size_t i = 0; i < 31; ++i) {
         describe("x", i, gpr[i]);

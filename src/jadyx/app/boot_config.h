@@ -576,6 +576,18 @@ struct BootConfig {
     /// "gpu_capture_inputs=1": a menu capture also reads back the GPU-written images each draw
     /// samples (D3D12::SetMaterialCaptureInputs).
     bool material_capture_inputs{};
+    /// "gpu_capture_thumbs=1": the images of a menu capture also go to the log as small pictures
+    /// (D3D12::SetMaterialCaptureThumbs).
+    bool material_capture_thumbs{};
+    /// "color_feedback=0": a draw that samples its own colour target reads it in place, which
+    /// D3D12 leaves undefined, instead of from a snapshot (D3D12::SetColorFeedback).
+    bool color_feedback{true};
+    /// "wait_indexed_passes=0": Balanced leaves out full-screen passes drawn with an index buffer
+    /// while their pipeline builds (D3D12::SetWaitIndexedPasses).
+    bool wait_indexed_passes{true};
+    /// "wait_recurrent_targets=1": the first draw to a new image of a target the game redraws all
+    /// the time waits for its pipeline (D3D12::SetWaitRecurrentTargets).
+    bool wait_recurrent_targets{};
     u32 material_capture_frame{}; // Opt-in deterministic homebrew diagnostic gate; zero in Series package.
     bool material_gpu_probe{};
     std::array<u64, 2> material_snapshot_ps{};
