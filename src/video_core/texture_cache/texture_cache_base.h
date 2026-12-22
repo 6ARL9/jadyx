@@ -45,6 +45,7 @@
 #include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/image_view_base.h"
 #include "video_core/texture_cache/render_targets.h"
+#include "video_core/texture_cache/tiny_readback_log.h"
 #include "video_core/texture_cache/types.h"
 #include "video_core/textures/texture.h"
 
@@ -346,6 +347,11 @@ public:
 
     std::optional<VideoCore::RasterizerDownloadArea> GetFlushArea(DAddr cpu_addr, u64 size);
 
+    /// Leaves out of [start, end) the images holding GPU data that the read of [read_start,
+    /// read_end) did not touch: nothing flushed them for it, and the core that reads takes the
+    /// whole area as checked.
+    void ExcludeUnreadImages(DAddr read_start, DAddr read_end, DAddr& start, DAddr& end);
+
     /// Remove images in a region
     void UnmapMemory(DAddr cpu_addr, size_t size);
 
@@ -602,6 +608,16 @@ private:
     /// read_images_kept: queues a download of an image the CPU reads, after a GPU write to it.
     void QueueReadImageDownload(ImageId image_id);
 
+    /// Whether a download of the image is queued or on its way and has not landed.
+    [[nodiscard]] bool HasPendingDownload(ImageId image_id) const;
+
+    /// Forgets the image's queued downloads; one already committed keeps its place in the staging
+    /// buffer and is skipped when its fence releases.
+    void DropPendingDownloads(ImageId image_id);
+
+    /// tiny_reads_exact: logs what landed in guest memory for a target of a few texels.
+    void LogTinyReadback(const ImageBase& image, std::span<const u8> texels, bool waited);
+
     /// Synchronize image aliases, copying data if needed
     void SynchronizeAliases(ImageId image_id);
 
@@ -775,6 +791,7 @@ private:
     /// Returns whether this read should be answered with its page only (a page probe).
     bool NoteRepeatRead(const ImageBase& image, DAddr cpu_addr, u64 size);
     void LogRepeatReads();
+    TinyReadbackLog tiny_readbacks;
     u64 replaced_resized_images = 0;
     u64 reclaimed_overlaps = 0;
     std::array<u64, 6> diag_join{};

@@ -23,6 +23,7 @@
 #include "common/common_types.h"
 #include "common/thread.h"
 #include "common/cpu_features.h"
+#include "core/guest_clock.h"
 
 namespace Core::Timing {
 
@@ -170,6 +171,15 @@ public:
     /// the counter goes on from where it is, without a jump.
     void SetGuestClockPercent(u32 percent);
 
+    /// Host milliseconds a guest frame may take before its counter all but stops until the next one
+    /// (GuestClock): a late frame then reads as one in time. 0, the default, turns it off.
+    void SetGuestClockFrameBudget(u32 milliseconds) {
+        guest_clock.SetFrameBudget(milliseconds);
+    }
+
+    /// The guest queued a frame. Any thread.
+    void OnGuestFrame();
+
     /// Returns the current GPU tick value.
     u64 GetGPUTicks() const;
 
@@ -220,19 +230,10 @@ private:
     s64 checkpoint_restore_ns{};
     u64 checkpoint_restore_clock{};
     u64 checkpoint_restore_gpu{};
-    /// The guest's counter from raw_base on: it stays continuous when the percent changes and
-    /// across a Pulse resume.
-    struct GuestClockSegment {
-        u64 raw_base{};
-        u64 guest_base{};
-        u32 percent{100};
-    };
-    /// Any thread reads the clock: a change fills the other slot and then publishes its index.
-    std::array<GuestClockSegment, 2> guest_clock_segments{};
-    std::atomic<u32> guest_clock_slot{0};
+    /// The guest's counter: it stays continuous when the percent changes and across a Pulse resume.
+    GuestClock guest_clock;
 
     [[nodiscard]] u64 RawClockTicks() const;
-    [[nodiscard]] u64 ScaleGuestClock(u64 ticks) const;
 };
 
 /// Creates a core timing event with the given name and callback.

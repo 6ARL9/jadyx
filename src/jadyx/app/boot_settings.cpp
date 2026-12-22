@@ -145,6 +145,8 @@ void ApplyGameGraphics(Core::System& system, const BootConfig& config, const Gam
     }
     const u32 clock_percent = config.guest_clock_percent.value_or(game.slow_guest_clock ? SlowGuestClockPercent : 100);
     system.CoreTiming().SetGuestClockPercent(clock_percent);
+    system.CoreTiming().SetGuestClockFrameBudget(config.guest_clock_frame_ms);
+    VideoCore::SetTinyReadsExact(config.tiny_reads_exact);
     const bool exact_gpu_reads = config.exact_gpu_reads.value_or(game.exact_gpu_reads);
     VideoCore::SetExactGpuReads(exact_gpu_reads);
     // Read by the texture cache at its next frame: in game it reloads the misread arrays the new
@@ -488,6 +490,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     D3D12::SetBcGpuDecode(config.bc_gpu_decode);
     D3D12::SetNotZeroedHeaps(config.not_zeroed_heaps);
     D3D12::SetShaderDepthBias(config.depth_bias_shader);
+    D3D12::SetDepthBiasConstants(config.depth_bias_constants);
     D3D12::SetFrameGenMode(config.frame_gen.value_or(global_graphics.frame_gen ? D3D12::FrameGenMode::Auto
                                                                                 : D3D12::FrameGenMode::Off));
     D3D12::SetMemoryImportProbe(config.memory_import_probe);

@@ -110,6 +110,7 @@ void SetHalfFloatFlush(bool enabled);        // d3d12_render_corrections.h
 void SetShaderAlphaToCoverage(bool enabled); // d3d12_render_corrections.h
 void SetSmallBcGuestPalette(bool enabled);   // d3d12_render_corrections.h
 void SetShaderDepthBias(bool enabled);       // d3d12_render_corrections.h
+void SetDepthBiasConstants(bool enabled);    // d3d12_render_corrections.h
 void SetMemoryImportProbe(bool enabled);     // d3d12_memory_import_probe.h
 void SetPipelineEviction(bool enabled);      // d3d12_pipeline_cache.h
 void SetPipelinePrewarm(bool enabled);       // d3d12_pipeline_cache.h

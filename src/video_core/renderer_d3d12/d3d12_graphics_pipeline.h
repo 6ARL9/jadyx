@@ -117,6 +117,17 @@ struct GraphicsPipelineCacheKey {
 
     /// Refreshes the D3D12-only fields from the registers (state must be refreshed first).
     void RefreshStatic(const Maxwell& regs) noexcept;
+
+    /// The fragment shader adds a depth bias it reads from the draw's root constants
+    /// (depth_bias_constants): the bit is set and the key holds no value.
+    [[nodiscard]] bool DepthBiasInConstants() const noexcept {
+        return (shader_flags & SHADER_DEPTH_BIAS) != 0 && depth_bias == 0 &&
+               depth_bias_clamp == 0 && slope_scaled_depth_bias == 0 && unique_hashes[3] == 0;
+    }
+
+    /// Takes the value of a bias the fragment shader adds out of the key, if it can read it from
+    /// root constants. For the keys of draws and for the stored ones, so both find one pipeline.
+    void MoveDepthBiasToConstants() noexcept;
 };
 static_assert(std::has_unique_object_representations_v<GraphicsPipelineCacheKey>);
 static_assert(std::is_trivially_copyable_v<GraphicsPipelineCacheKey>);

@@ -19,6 +19,7 @@ std::atomic<bool> half_float_flush{false};
 std::atomic<bool> shader_alpha_to_coverage{false};
 std::atomic<bool> small_bc_guest_palette{false};
 std::atomic<bool> shader_depth_bias{false};
+std::atomic<bool> depth_bias_constants{true};
 } // Anonymous namespace
 
 void SetBorderColorMode(BorderColorMode mode) {
@@ -84,6 +85,14 @@ void SetShaderDepthBias(bool enabled) {
 
 bool GetShaderDepthBias() {
     return shader_depth_bias.load(std::memory_order_relaxed);
+}
+
+void SetDepthBiasConstants(bool enabled) {
+    depth_bias_constants.store(enabled, std::memory_order_relaxed);
+}
+
+bool GetDepthBiasConstants() {
+    return depth_bias_constants.load(std::memory_order_relaxed);
 }
 
 std::array<u8, 4> LogicOpChannelBits(u32 format) noexcept {

@@ -11,6 +11,8 @@
 #include "common/logging.h"
 #include "common/settings.h"
 #include "common/cpu_features.h"
+#include "core/core.h"
+#include "core/core_timing.h"
 #include "core/hle/kernel/k_event.h"
 #include "core/hle/kernel/k_readable_event.h"
 #include "core/hle/kernel/kernel.h"
@@ -24,6 +26,7 @@
 #include "core/hle/service/pulse_service.h"
 #include "video_core/frame_trace.h"
 #include "video_core/perf_counters.h"
+#include "video_core/rasterizer_download_area.h"
 
 namespace Service::android {
 
@@ -564,6 +567,11 @@ Status BufferQueueProducer::QueueBuffer(s32 slot, const QueueBufferInput& input,
         core->buffer_has_been_queued = true;
         core->SignalDequeueCondition();
         VideoCore::Perf::Add(VideoCore::Perf::Counter::GuestFramesQueued, 1);
+        service_context.kernel.System().CoreTiming().OnGuestFrame();
+        // A core skips the flush check of reads inside the area its last one checked. Once a frame
+        // it checks again: the GPU may have written there since, for a game that reads nothing
+        // else in between.
+        VideoCore::AdvanceDownloadAreaEpoch();
         VideoCore::FrameTrace::Mark(VideoCore::FrameTrace::Event::QueueBuffer,
                                     static_cast<u64>(slot),
                                     static_cast<u64>(static_cast<u32>(requested_swap_interval)) |

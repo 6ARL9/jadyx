@@ -79,6 +79,14 @@ inline constexpr u32 SMALL_BC_GUEST_PALETTE_BYTES = 32 * 1024;
 void SetShaderDepthBias(bool enabled);
 [[nodiscard]] bool GetShaderDepthBias();
 
+/// boot.cfg "depth_bias_constants=1", the default: the shader reads that bias from root constants
+/// each draw sets, and the pipeline's key holds none of it. As constants of the shader every value
+/// was a shader and a pipeline of its own: Breath of the Wild scales the slope of its decals with
+/// the camera, and nine pairs of shaders made 17400 of the 21900 pipelines a session built, 41 ms
+/// each on two workers with draws queued for up to 40 s.
+void SetDepthBiasConstants(bool enabled);
+[[nodiscard]] bool GetDepthBiasConstants();
+
 /// The resolution of the guest depth format (Tegra::DepthFormat) the constant bias is counted in;
 /// 0 for float formats, whose unit follows the depth's exponent.
 [[nodiscard]] inline f32 DepthBiasUnit(u32 depth_format) noexcept {

@@ -166,6 +166,11 @@ struct RuntimeInfo {
     float depth_bias_constant{};
     float depth_bias_slope{};
     float depth_bias_clamp{};
+    /// The constant, the slope and the clamp are the stage constants from
+    /// Backend::SPIRV::DEPTH_BIAS_FIRST_CONSTANT on, set by the host for each draw, and not the
+    /// values above: a game that works its bias out from the camera does not get a program for
+    /// every value.
+    bool depth_bias_from_constants{};
 
     /// Generic plus one with the pixels from the line's start (0: no line stipple). The fragment
     /// program discards where the guest's pattern, repeated factor times per bit, has a zero.

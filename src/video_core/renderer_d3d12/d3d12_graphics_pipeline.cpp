@@ -539,6 +539,17 @@ bool GraphicsPipelineCacheKey::operator==(const GraphicsPipelineCacheKey& rhs) c
              state.line_stipple_pattern == rhs.state.line_stipple_pattern));
 }
 
+void GraphicsPipelineCacheKey::MoveDepthBiasToConstants() noexcept {
+    // Tessellation levels take the words the bias would go in (DEPTH_BIAS_FIRST_CONSTANT).
+    if ((shader_flags & SHADER_DEPTH_BIAS) == 0 || unique_hashes[3] != 0 ||
+        !GetDepthBiasConstants()) {
+        return;
+    }
+    depth_bias = 0;
+    depth_bias_clamp = 0;
+    slope_scaled_depth_bias = 0;
+}
+
 void GraphicsPipelineCacheKey::RefreshStatic(const Maxwell& regs) noexcept {
     const auto& dynamic = state.dynamic_state;
     const bool bias = dynamic.depth_bias_enable != 0;
@@ -577,6 +588,7 @@ void GraphicsPipelineCacheKey::RefreshStatic(const Maxwell& regs) noexcept {
     }
     if (shader_bias) {
         shader_flags |= SHADER_DEPTH_BIAS;
+        MoveDepthBiasToConstants();
     }
     // The mask is per position of a 2x2 footprint, which D3D12 lacks: positions that differ go to
     // the fragment shader, except with alpha-to-coverage in the PSO, which D3D12 does not combine

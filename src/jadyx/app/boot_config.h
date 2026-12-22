@@ -413,6 +413,9 @@ struct BootConfig {
     std::optional<D3D12::FrameGenMode> frame_gen;
     /// Single-sample depth bias added in the fragment shader ("depth_bias_shader=0" turns it off).
     bool depth_bias_shader{true};
+    /// That bias read from root constants instead of built into each pipeline
+    /// ("depth_bias_constants=0" turns it off).
+    bool depth_bias_constants{true};
     /// Whether the GPU reads process memory in place, probed and logged at device creation
     /// ("memory_import_probe=1").
     bool memory_import_probe{};
@@ -461,6 +464,11 @@ struct BootConfig {
     VideoCore::FramePipeline::Mode vsync_nowait{VideoCore::FramePipeline::Mode::On};
     /// "guest_clock_scale=50-100", over the game's own setting (CoreTiming::SetGuestClockPercent).
     std::optional<u32> guest_clock_percent;
+    /// "guest_clock_frame_ms=0|20-60": host milliseconds of a frame before the guest's clock all but
+    /// stops until the next one (CoreTiming::SetGuestClockFrameBudget). 0 turns it off.
+    u32 guest_clock_frame_ms{};
+    /// "tiny_reads_exact=1" (VideoCore::SetTinyReadsExact).
+    bool tiny_reads_exact{};
     /// "exact_gpu_reads=0|1", over the game's own setting (VideoCore::SetExactGpuReads).
     std::optional<bool> exact_gpu_reads;
     /// "semaphore_order=supersede|strict" (VideoCore::SemaphoreOrder); supersede by default.

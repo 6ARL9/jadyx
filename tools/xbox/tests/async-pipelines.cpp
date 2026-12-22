@@ -62,6 +62,17 @@ int main() try {
     Expect(AsyncPipelines::Balanced, 0, cube_object, Skip, "balanced object on a small target");
     Expect(AsyncPipelines::Balanced, 0, grass, Skip, "balanced instanced triangles");
     Expect(AsyncPipelines::Full, 0, indexed_triangle, Skip, "full indexed pass");
+    // Objects of three or four vertices: a far decal, a particle.
+    constexpr PendingDraw far_decal{.vertices = 3, .instances = 1, .indexed = true, .new_target = false, .attributes = 5};
+    constexpr PendingDraw particle{.vertices = 4, .instances = 1, .indexed = false, .new_target = false, .attributes = 4};
+    constexpr PendingDraw textured_pass{.vertices = 4, .instances = 1, .indexed = false, .new_target = false, .attributes = 2};
+    constexpr PendingDraw icon{.vertices = 4, .instances = 1, .indexed = false, .new_target = false, .small_target = true, .attributes = 5};
+    constexpr PendingDraw first_particle{.vertices = 4, .instances = 1, .indexed = false, .new_target = true, .attributes = 5};
+    Expect(AsyncPipelines::Balanced, 0, far_decal, Skip, "balanced decal of one triangle");
+    Expect(AsyncPipelines::Balanced, 0, particle, Skip, "balanced particle");
+    Expect(AsyncPipelines::Balanced, 0, textured_pass, WaitFullScreen, "balanced pass with coordinates");
+    Expect(AsyncPipelines::Balanced, 0, icon, WaitFullScreen, "balanced quad on a small target");
+    Expect(AsyncPipelines::Balanced, 0, first_particle, WaitNewTarget, "balanced first particle on a target");
     SetWaitIndexedPasses(false);
     Expect(AsyncPipelines::Balanced, 0, indexed_triangle, Skip, "indexed passes off");
     Expect(AsyncPipelines::Balanced, 0, triangle, WaitFullScreen, "indexed passes off, plain triangle");
@@ -114,7 +125,7 @@ int main() try {
     if (stats.skipped != 5 || stats.waited_small != 1 || stats.waited_full_screen != 2 ||
         stats.waited_new_target != 1)
         throw std::runtime_error("stats miscounted");
-    std::cout << "PASS async pipelines: 25 decisions (balanced, full, small-draw threshold, indexed "
+    std::cout << "PASS async pipelines: 30 decisions (balanced, full, small-draw threshold, indexed "
                  "passes), recurrent targets, "
                  "settings and stats\n";
     return 0;

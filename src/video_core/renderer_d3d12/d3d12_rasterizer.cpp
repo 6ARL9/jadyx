@@ -210,6 +210,9 @@ bool RasterizerD3D12::WaitPendingPipeline(GraphicsPipeline* pipeline, u32 vertic
         .indexed = indexed,
         .new_target = HasNewTarget(framebuffer),
         .small_target = area.width <= SMALL_TARGET_SIZE && area.height <= SMALL_TARGET_SIZE,
+        .attributes = static_cast<u32>(
+            std::ranges::count_if(pipeline->Key().state.attributes,
+                                  [](const auto& attribute) { return attribute.enabled != 0; })),
     };
     // Off waits for every draw, here or in the pipeline cache when no budget is configured.
     const PendingDrawAction unbudgeted = mode == AsyncPipelines::Off
@@ -1467,11 +1470,26 @@ bool RasterizerD3D12::MustFlushRegion(DAddr address, u64 size, VideoCommon::Cach
 VideoCore::RasterizerDownloadArea RasterizerD3D12::GetFlushArea(DAddr address, u64 size) {
     using VideoCore::Perf::Counter;
     const bool gpu_thread = scheduler.IsRecordingThread();
+    const DAddr read_end = address + size;
+    DAddr start = Common::AlignDown(address, Core::DEVICE_PAGESIZE);
+    DAddr end = Common::AlignUp(read_end, Core::DEVICE_PAGESIZE);
     std::optional<VideoCore::RasterizerDownloadArea> texture_area;
     {
         GuestTimedLock lock{texture_cache.mutex, gpu_thread, Counter::GuestReadLockWaits,
                             Counter::GuestReadLockWaitUs};
         texture_area = texture_cache.GetFlushArea(address, size);
+        // The core that reads skips this check for the whole area returned. Another image with GPU
+        // data in it stays out: its next read has to come here, or it gets what memory held before
+        // (Breath of the Wild keeps a dozen targets of a few texels in two pages).
+        if (texture_area) {
+            texture_cache.ExcludeUnreadImages(address, read_end, texture_area->start_address,
+                                              texture_area->end_address);
+            start = (std::min)(start, Common::AlignDown(texture_area->start_address,
+                                                        Core::DEVICE_PAGESIZE));
+            end = (std::max)(end, Common::AlignUp(texture_area->end_address,
+                                                  Core::DEVICE_PAGESIZE));
+        }
+        texture_cache.ExcludeUnreadImages(address, read_end, start, end);
     }
     if (!VideoCore::BufferDownloadsRead()) {
         // Every GPU buffer write is downloaded at the fences: an image's answer settles the read.
@@ -1479,30 +1497,24 @@ VideoCore::RasterizerDownloadArea RasterizerD3D12::GetFlushArea(DAddr address, u
         {
             GuestTimedLock lock{buffer_cache.mutex, gpu_thread, Counter::GuestReadLockWaits,
                                 Counter::GuestReadLockWaitUs};
-            if (auto area = buffer_cache.GetFlushArea(address, size)) return *area;
+            if (auto area = buffer_cache.GetFlushArea(address, size)) {
+                area->start_address = (std::max)(area->start_address, start);
+                area->end_address = (std::min)(area->end_address, end);
+                return *area;
+            }
         }
-        return {.start_address = Common::AlignDown(address, Core::DEVICE_PAGESIZE),
-                .end_address = Common::AlignUp(address + size, Core::DEVICE_PAGESIZE),
-                .preemtive = true};
+        return {.start_address = start, .end_address = end, .preemtive = true};
     }
     // buffer_downloads=read: fences download the GPU's buffer writes only into pages marked read,
     // and the core then skips this check for every read inside the area returned, for as long as
-    // it reads nowhere else (Memory's rasterizer_read_areas; no epoch without exact GPU reads).
+    // it reads nowhere else in the frame (Memory's rasterizer_read_areas).
     // So the whole area is marked read, whatever answered: before, an image's area went back
     // with no page marked, and a buffer's answer marked the read's pages but an image's larger
     // area went back. A guest polling a GPU-written word inside such an area read the value of
     // its first check for good: no fence downloaded the GPU's later writes there and no check
     // ran to flush them. Suspected in Hyrule Warriors: Age of Calamity, whose characters sped up
     // and then stopped for good while the camera and the sound went on (0.4.4.52).
-    DAddr start = Common::AlignDown(address, Core::DEVICE_PAGESIZE);
-    DAddr end = Common::AlignUp(address + size, Core::DEVICE_PAGESIZE);
-    bool preemptive = true;
-    if (texture_area) {
-        start = (std::min)(start, Common::AlignDown(texture_area->start_address,
-                                                    Core::DEVICE_PAGESIZE));
-        end = (std::max)(end, Common::AlignUp(texture_area->end_address, Core::DEVICE_PAGESIZE));
-        preemptive = texture_area->preemtive;
-    }
+    bool preemptive = !texture_area || texture_area->preemtive;
     {
         GuestTimedLock lock{buffer_cache.mutex, gpu_thread, Counter::GuestReadLockWaits,
                             Counter::GuestReadLockWaitUs};

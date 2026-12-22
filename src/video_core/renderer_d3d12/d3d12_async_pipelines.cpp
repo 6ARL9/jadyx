@@ -138,10 +138,14 @@ PendingDrawAction DecidePendingDraw(AsyncPipelines mode, u32 small_draws,
         // Passes over the whole target (post-processing, resolves, copies) run once a frame and
         // what they leave out stays wrong until the next frame; a target's first draws are what
         // later passes sample.
-        if (!draw.indexed && draw.instances == 1 && draw.vertices <= FULL_SCREEN_MAX_VERTICES) {
+        // Told from a mesh by its attributes: in a 100 minute session of Breath of the Wild, decals
+        // of one triangle and particles of one quad took 172 of the 201 waits logged for passes.
+        const bool pass = draw.attributes <= PASS_MAX_ATTRIBUTES || draw.small_target;
+        if (!draw.indexed && draw.instances == 1 && draw.vertices <= FULL_SCREEN_MAX_VERTICES &&
+            pass) {
             return PendingDrawAction::WaitFullScreen;
         }
-        if (draw.indexed && draw.instances == 1 && GetWaitIndexedPasses() &&
+        if (draw.indexed && draw.instances == 1 && GetWaitIndexedPasses() && pass &&
             (draw.vertices == 3 || (draw.small_target && draw.vertices <= 6))) {
             return PendingDrawAction::WaitFullScreen;
         }

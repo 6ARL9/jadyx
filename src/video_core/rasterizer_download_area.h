@@ -114,9 +114,31 @@ inline void SetReadImagesKept(bool enabled) {
     read_images_kept.store(enabled, std::memory_order_relaxed);
 }
 
-/// Advanced before every fence and syncpoint the GPU thread signals while exact GPU reads are on. A
-/// CPU read that skips the flush check because an earlier read checked the same area must not skip
-/// it once the guest can have learned of GPU work done after that check.
+/// boot.cfg "tiny_reads_exact=1": exact GPU reads for render targets of a few texels alone. A read
+/// of one the CPU read before takes the last download that landed, without waiting for a newer one
+/// on its way: right for an exposure read every frame, wrong for a value the guest draws once,
+/// reads once and keeps. Breath of the Wild draws the colour of each type of water into one texel
+/// and reads it two frames later; one frame of ours late, the water has another colour, or none,
+/// for good. With this such a read waits for the download. They are few and rarely late.
+inline std::atomic<bool> tiny_reads_exact{false};
+/// One texel of a linear target takes a 128 byte row. The exposures and light queries a game reads
+/// every frame are larger and stay as they are: waiting for those would hold every frame.
+inline constexpr u64 TINY_READ_BYTES = 256;
+/// Up to this size, what lands goes to the log as numbers (VideoCommon::TinyReadbackLog).
+inline constexpr u64 TINY_LOG_BYTES = 1024;
+
+inline bool TinyReadsExact() {
+    return tiny_reads_exact.load(std::memory_order_relaxed);
+}
+
+inline void SetTinyReadsExact(bool enabled) {
+    tiny_reads_exact.store(enabled, std::memory_order_relaxed);
+}
+
+/// Advanced once a guest frame, and before every fence and syncpoint the GPU thread signals while
+/// exact GPU reads are on. A CPU read that skips the flush check because an earlier read checked
+/// the same area must not skip it once the guest can have learned of GPU work done after that
+/// check.
 inline std::atomic<u64> download_area_epoch{0};
 
 inline u64 DownloadAreaEpoch() {

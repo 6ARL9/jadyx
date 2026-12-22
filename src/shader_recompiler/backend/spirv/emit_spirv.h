@@ -40,6 +40,9 @@ constexpr u32 BLEND_CONSTANTS_OFFSET = sizeof(RescalingLayout);
 constexpr u32 STAGE_CONSTANTS_OFFSET = BLEND_CONSTANTS_OFFSET + 4 * sizeof(float);
 constexpr u32 STAGE_CONSTANT_WORDS = 8;
 constexpr u32 POLYGON_STIPPLE_WORDS = 32;
+/// RuntimeInfo::depth_bias_from_constants: constant, slope, clamp. Fixed tessellation levels use
+/// these words too, so pipelines that tessellate keep their bias in the program.
+constexpr u32 DEPTH_BIAS_FIRST_CONSTANT = 1;
 
 [[nodiscard]] std::vector<u32> EmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_info, IR::Program& program, Bindings& bindings);
 [[nodiscard]] inline std::vector<u32> EmitSPIRV(const Profile& profile, IR::Program& program) {

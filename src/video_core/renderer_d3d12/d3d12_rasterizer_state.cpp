@@ -14,6 +14,7 @@
 #include "common/bug_tracker.h"
 #include "common/logging.h"
 #include "common/settings.h"
+#include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/transform_feedback_storage.h"
 #include "video_core/memory_manager.h"
@@ -429,6 +430,12 @@ std::array<f32, STAGE_CONSTANT_WORDS> RasterizerD3D12::StageConstants(
         }
         constants[0] = regs.line_anti_alias_enable != 0 ? regs.line_width_smooth
                                                         : regs.line_width_aliased;
+        // depth_bias_constants. Maxwell's constant bias counts twice D3D12's units.
+        constexpr u32 BIAS = Shader::Backend::SPIRV::DEPTH_BIAS_FIRST_CONSTANT;
+        static_assert(BIAS + 2 < 4);
+        constants[BIAS] = regs.depth_bias / 2.0f;
+        constants[BIAS + 1] = regs.slope_scale_depth_bias;
+        constants[BIAS + 2] = regs.depth_bias_clamp;
         constants[4] = viewport.scale_x != 0.0f ? viewport.scale_x * 2.0f : 1.0f;
         constants[5] = height != 0.0f ? height : 1.0f;
     }

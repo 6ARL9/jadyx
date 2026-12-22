@@ -676,6 +676,7 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
             info.depth_bias_constant = std::bit_cast<f32>(key.depth_bias) / 2.0f;
             info.depth_bias_slope = std::bit_cast<f32>(key.slope_scaled_depth_bias);
             info.depth_bias_clamp = std::bit_cast<f32>(key.depth_bias_clamp);
+            info.depth_bias_from_constants = key.DepthBiasInConstants();
         }
         break;
     default:
@@ -1516,6 +1517,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
     std::unordered_set<u64> folded_keys;
     // Pipelines with a stored key in the hot set that was not the first to fold into them.
     std::unordered_set<u64> hot_through_fold;
+    size_t merged_keys{};
     const auto load_graphics{[&](std::ifstream& file, std::vector<FileEnvironment> envs) {
         GraphicsPipelineCacheKey key;
         file.read(reinterpret_cast<char*>(&key), sizeof(key));
@@ -1525,7 +1527,13 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
         const u64 stored_hash = key.Hash();
         if (fold_mode == PipelineKeyFold::Mode::On) {
             key = PipelineKeyFold::Fold(key, fold_rules);
+        }
+        // A key stored while the depth bias was part of it: the draws of today ask for the one
+        // without (depth_bias_constants), so all its variants are one pipeline.
+        key.MoveDepthBiasToConstants();
+        if (fold_mode == PipelineKeyFold::Mode::On || key.DepthBiasInConstants()) {
             if (!folded_keys.insert(key.Hash()).second) {
+                ++merged_keys;
                 if (hot_pipelines.Known(stored_hash)) {
                     hot_through_fold.insert(key.Hash());
                 }
@@ -1578,6 +1586,10 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
     if (fold_mode != PipelineKeyFold::Mode::Off) {
         LOG_INFO(Render, "D3D12: pipeline cache: {}", fold_census.Describe());
     }
+    LOG_INFO(Render,
+             "D3D12: {} stored pipelines merged into {} (depth bias in root constants {}{})",
+             merged_keys, folded_keys.size(), GetDepthBiasConstants() ? "on" : "off",
+             fold_mode == PipelineKeyFold::Mode::On ? ", key folding on" : "");
 
     std::unique_lock lock{state.mutex};
     callback(VideoCore::LoadCallbackStage::Build, 0, state.total);
@@ -1586,6 +1598,20 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
 
     const auto build_start = std::chrono::steady_clock::now();
     boot_workers.WaitForRequests(stop_loading);
+    if (!hot_through_fold.empty() && !stop_loading.stop_requested()) {
+        // Drawn in a kept session under a key that merged into theirs: no hash of their own says
+        // so yet, and the first draw of each would wait or be left out.
+        size_t woken = 0;
+        for (const auto& [key, pipeline] : graphics_cache) {
+            if (pipeline && pipeline->IsDormant() &&
+                hot_through_fold.contains(pipeline->KeyHash()) && pipeline->Wake(boot_workers)) {
+                ++woken;
+            }
+        }
+        boot_workers.WaitForRequests(stop_loading);
+        LOG_INFO(Render, "D3D12: PSOs at boot for {} more pipelines, drawn before under merged keys",
+                 woken);
+    }
     LOG_INFO(Render, "D3D12: disk cache built by {} loading screen workers in {} ms",
              boot_worker_count,
              std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1958,6 +1984,9 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     }
     if (key.state.dynamic_state.shader_polygon_stipple != 0 && key.unique_hashes[5] != 0) {
         programs[5].info.uses_polygon_stipple = true;
+        programs[5].info.uses_stage_constants = true;
+    }
+    if (key.DepthBiasInConstants() && key.unique_hashes[5] != 0) {
         programs[5].info.uses_stage_constants = true;
     }
     const PrimitiveGeometry primitive_geometry = PlanPrimitiveGeometry(

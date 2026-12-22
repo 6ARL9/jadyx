@@ -297,6 +297,8 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                            "heaps created without zeroing") ||
                 set_switch("depth_bias_shader", config.depth_bias_shader,
                            "depth bias in the shader") ||
+                set_switch("depth_bias_constants", config.depth_bias_constants,
+                           "depth bias from root constants") ||
                 set_switch("memory_import_probe", config.memory_import_probe,
                            "memory import probe")) {
                 return;
@@ -469,6 +471,27 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 } else {
                     WriteDiag("boot.cfg: invalid guest_clock_scale (50-100), ignored");
                 }
+                continue;
+            }
+            if (line.starts_with("guest_clock_frame_ms=")) {
+                const std::string_view value = std::string_view{line}.substr(21);
+                u32 parsed{};
+                const auto result =
+                    std::from_chars(value.data(), value.data() + value.size(), parsed);
+                if (result.ec == std::errc{} && result.ptr == value.data() + value.size() &&
+                    (parsed == 0 || (parsed >= 20 && parsed <= 60))) {
+                    config.guest_clock_frame_ms = parsed;
+                    WriteDiag("boot.cfg: guest clock waits for frames over " +
+                              std::to_string(parsed) + " ms (0: never)");
+                } else {
+                    WriteDiag("boot.cfg: invalid guest_clock_frame_ms (0, 20-60), ignored");
+                }
+                continue;
+            }
+            if (line == "tiny_reads_exact=0" || line == "tiny_reads_exact=1") {
+                config.tiny_reads_exact = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: exact reads of render targets of a few texels "} +
+                          (config.tiny_reads_exact ? "on" : "off"));
                 continue;
             }
             if (line.starts_with("gpu_capture_text_mib=")) {
@@ -1124,6 +1147,7 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 line.starts_with("bc_gpu_decode=") ||
                 line.starts_with("not_zeroed_heaps=") ||
                 line.starts_with("depth_bias_shader=") ||
+                line.starts_with("depth_bias_constants=") ||
                 line.starts_with("frame_gen=") ||
                 line.starts_with("memory_import_probe=") ||
                 line.starts_with("present_mailbox=") ||

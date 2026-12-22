@@ -977,6 +977,11 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool modified_
     }
     for (const ImageId image_id : images) {
         Image& image = slot_images[image_id];
+        if (VideoCore::TinyReadsExact() &&
+            image.unswizzled_size_bytes <= VideoCore::TINY_READ_BYTES) {
+            // An older copy on its way would land over this one.
+            DropPendingDownloads(image_id);
+        }
         auto map = runtime.DownloadStagingBuffer(image.unswizzled_size_bytes);
         const auto copies = FixSmallVectorADL(FullDownloadCopies(image.info));
         image.DownloadMemory(map, copies);
@@ -984,6 +989,7 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool modified_
         const VideoCommon::GeoHunt::WriterScope geo_writer{VideoCommon::GeoHunt::Writer::TextureDownload};
         SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, map.mapped_span,
                      swizzle_data_buffer);
+        LogTinyReadback(image, map.mapped_span, true);
         ReadbackTrace::Log("image sync", image.cpu_addr, image.unswizzled_size_bytes,
                            map.mapped_span.first(image.unswizzled_size_bytes),
                            static_cast<u32>(image.info.format), image.info.size.width,
@@ -1066,7 +1072,7 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
                                                                                u64 size) {
     std::optional<VideoCore::RasterizerDownloadArea> area{};
     bool page_probe = false;
-    ForEachImageInRegion(cpu_addr, size, [&](ImageId, ImageBase& image) {
+    ForEachImageInRegion(cpu_addr, size, [&](ImageId image_id, ImageBase& image) {
         if (False(image.flags & ImageFlagBits::GpuModified)) {
             return;
         }
@@ -1086,6 +1092,12 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
             page_probe |= NoteRepeatRead(image, cpu_addr, size);
         }
         area->preemtive &= image.info.forced_flushed;
+        if (area->preemtive && VideoCore::TinyReadsExact() &&
+            image.unswizzled_size_bytes <= VideoCore::TINY_READ_BYTES &&
+            HasPendingDownload(image_id)) {
+            area->preemtive = false;
+            VideoCore::Perf::Add(VideoCore::Perf::Counter::TinyReadsWaited, 1);
+        }
         image.info.forced_flushed = true;
     });
     if (area && area->preemtive && page_probe) {
@@ -1095,6 +1107,79 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
         area->end_address = Common::AlignUp(cpu_addr + size, Core::Memory::YUZU_PAGESIZE);
     }
     return area;
+}
+
+template <class P>
+void TextureCache<P>::ExcludeUnreadImages(DAddr read_start, DAddr read_end, DAddr& start,
+                                          DAddr& end) {
+    if (start >= end) {
+        return;
+    }
+    ForEachImageInRegion(start, end - start, [&](ImageId, ImageBase& image) {
+        if (False(image.flags & ImageFlagBits::GpuModified)) {
+            return;
+        }
+        if (image.cpu_addr_end <= read_start) {
+            start = (std::max)(start, image.cpu_addr_end);
+        } else if (image.cpu_addr >= read_end) {
+            end = (std::min)(end, image.cpu_addr);
+        }
+    });
+}
+
+template <class P>
+bool TextureCache<P>::HasPendingDownload(ImageId image_id) const {
+    const auto is_pending = [image_id](const PendingDownload& pending) {
+        return pending.is_swizzle && !pending.dropped && pending.object_id == image_id;
+    };
+    return std::ranges::any_of(uncommitted_downloads, is_pending) ||
+           std::ranges::any_of(committed_downloads, [&](const auto& downloads) {
+               return std::ranges::any_of(downloads, is_pending);
+           });
+}
+
+template <class P>
+void TextureCache<P>::DropPendingDownloads(ImageId image_id) {
+    std::erase_if(uncommitted_downloads, [image_id](const PendingDownload& pending) {
+        return pending.is_swizzle && pending.object_id == image_id;
+    });
+    for (std::vector<PendingDownload>& downloads : committed_downloads) {
+        for (PendingDownload& pending : downloads) {
+            if (pending.is_swizzle && !pending.dropped && pending.object_id == image_id) {
+                pending.dropped = true;
+                pending.dropped_bytes =
+                    Common::AlignUp(slot_images[image_id].unswizzled_size_bytes, 64);
+            }
+        }
+    }
+}
+
+template <class P>
+void TextureCache<P>::LogTinyReadback(const ImageBase& image, std::span<const u8> texels,
+                                      bool waited) {
+    if (!VideoCore::TinyReadsExact() ||
+        image.unswizzled_size_bytes > VideoCore::TINY_LOG_BYTES || image.info.size.height == 0) {
+        return;
+    }
+    using VideoCore::Surface::PixelFormat;
+    using Texel = TinyReadbackLog::Texel;
+    const Texel texel = image.info.format == PixelFormat::R32G32B32A32_FLOAT   ? Texel::Float32x4
+                        : image.info.format == PixelFormat::R16G16B16A16_FLOAT ? Texel::Half4
+                        : image.info.format == PixelFormat::R16G16B16A16_UNORM ? Texel::Unorm16x4
+                                                                               : Texel::Other;
+    if (texel == Texel::Other) {
+        return;
+    }
+    const std::string text = tiny_readbacks.Note(
+        image.cpu_addr, texel, image.info.size.width * BytesPerBlock(image.info.format),
+        image.info.size.height,
+        texels.first((std::min<size_t>)(texels.size(), image.unswizzled_size_bytes)),
+        std::chrono::steady_clock::now());
+    if (!text.empty()) {
+        LOG_INFO(HW_GPU, "Tiny readback {:#x} {} {}x{} ({}) {}", image.cpu_addr, image.info.format,
+                 image.info.size.width, image.info.size.height,
+                 waited ? "the CPU waited" : "queued", text);
+    }
 }
 
 template <class P>
@@ -1537,6 +1622,7 @@ void TextureCache<P>::PopAsyncFlushes() {
                                                               std::chrono::steady_clock::now() - swizzle_start)
                                                               .count()));
                 }
+                LogTinyReadback(image, download_span, false);
                 ReadbackTrace::Log("image async", image.cpu_addr, image.unswizzled_size_bytes,
                                    download_span.first((std::min<size_t>)(
                                        download_span.size(), image.unswizzled_size_bytes)),
@@ -4097,20 +4183,8 @@ u64 TextureCache<P>::HostSizeBytes(const ImageBase& image) const noexcept {
 
 template <class P>
 void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
-    // A download queued for it would read a slot reused by another image. One already committed
-    // keeps its place in the staging buffer and is skipped when the fence releases.
-    std::erase_if(uncommitted_downloads, [image_id](const PendingDownload& pending) {
-        return pending.is_swizzle && pending.object_id == image_id;
-    });
-    for (std::vector<PendingDownload>& downloads : committed_downloads) {
-        for (PendingDownload& pending : downloads) {
-            if (pending.is_swizzle && !pending.dropped && pending.object_id == image_id) {
-                pending.dropped = true;
-                pending.dropped_bytes =
-                    Common::AlignUp(slot_images[image_id].unswizzled_size_bytes, 64);
-            }
-        }
-    }
+    // A download queued for it would read a slot reused by another image.
+    DropPendingDownloads(image_id);
     ImageBase& image = slot_images[image_id];
     for (const auto& async_decode : async_decodes) {
         if (async_decode->image_id == image_id) {

@@ -1672,6 +1672,12 @@ void RasterizerD3D12::CaptureMaterialInputs(const GraphicsPipeline& pipeline,
         SCOPE_EXIT { if (pending.buffer.buffer) staging.FreeDeferred(pending.buffer); };
         if (source.kind == TracedBuffer::Kind::StreamedUniform && source.mapped) {
             pending.streamed.assign(source.mapped, source.mapped + bytes);
+            if (material_capture_thumbs.load(std::memory_order_relaxed) && bytes <= 4096) {
+                // The pictures in the log do not say which colours and depths a shader was given.
+                LOG_INFO(Render, "D3D12 constants {}: {}", name,
+                         ImageThumbnail::Base64({reinterpret_cast<const char*>(source.mapped),
+                                                 bytes}));
+            }
         } else if (source.buffer && source.buffer->Handle()) {
             pending.source = source.buffer->Handle();
             pending.buffer = staging.Request(bytes, MemoryUsage::Download, true);
@@ -1887,15 +1893,20 @@ void RasterizerD3D12::TraceDraw(std::string_view what, const GraphicsPipeline* p
                             Shader::Optimization::Name(helpers.demote_return),
                             helpers.quad_shuffles ? 1 : 0, helpers.derivatives ? 1 : 0);
         const auto& dynamic = key.state.dynamic_state;
+        // depth_bias_constants: the key holds no value, the draw's registers do.
+        const auto& bias_regs = maxwell3d->regs;
+        const bool in_constants = key.DepthBiasInConstants();
+        const float bias = in_constants ? bias_regs.depth_bias : std::bit_cast<float>(key.depth_bias);
         line += fmt::format(" PSO={} key={:016x} targets={:x} topology={} bias enable={} "
                             "guest={:.6g} host={} clamp={:.6g} slope={:.6g}",
                             static_cast<void*>(pipeline->Handle()), pipeline->KeyHash(),
                             pipeline->BoundColorTargets(),
                             static_cast<u32>(key.state.topology.Value()),
-                            dynamic.depth_bias_enable.Value(), std::bit_cast<float>(key.depth_bias),
-                            static_cast<INT>(std::bit_cast<float>(key.depth_bias) / 2.0f),
-                            std::bit_cast<float>(key.depth_bias_clamp),
-                            std::bit_cast<float>(key.slope_scaled_depth_bias));
+                            dynamic.depth_bias_enable.Value(), bias, static_cast<INT>(bias / 2.0f),
+                            in_constants ? bias_regs.depth_bias_clamp
+                                         : std::bit_cast<float>(key.depth_bias_clamp),
+                            in_constants ? bias_regs.slope_scale_depth_bias
+                                         : std::bit_cast<float>(key.slope_scaled_depth_bias));
         for (size_t rt = 0; rt < key.state.attachments.size(); ++rt) {
             const auto& blend = key.state.attachments[rt];
             if (!(pipeline->BoundColorTargets() & (1U << rt))) continue;

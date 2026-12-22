@@ -326,6 +326,20 @@ void ShaderDepthBias(EmitContext& ctx) {
     }
     const Id slope{ctx.OpFMax(type, ctx.OpFAbs(type, ctx.OpDPdx(type, depth)),
                               ctx.OpFAbs(type, ctx.OpDPdy(type, depth)))};
+    if (info.depth_bias_from_constants) {
+        const Id constant{EmitStageConstant(ctx, DEPTH_BIAS_FIRST_CONSTANT)};
+        const Id factor{EmitStageConstant(ctx, DEPTH_BIAS_FIRST_CONSTANT + 1)};
+        const Id clamp{EmitStageConstant(ctx, DEPTH_BIAS_FIRST_CONSTANT + 2)};
+        const Id zero{ctx.f32_zero_value};
+        const Id whole{ctx.OpFma(type, slope, factor, ctx.OpFMul(type, unit, constant))};
+        // A clamp of 0 is none, a negative one bounds the bias from below.
+        const Id from_below{ctx.OpSelect(type, ctx.OpFOrdLessThan(ctx.U1, clamp, zero),
+                                         ctx.OpFMax(type, whole, clamp), whole)};
+        const Id clamped{ctx.OpSelect(type, ctx.OpFOrdGreaterThan(ctx.U1, clamp, zero),
+                                      ctx.OpFMin(type, whole, clamp), from_below)};
+        ctx.OpStore(ctx.frag_depth, ctx.OpFAdd(type, depth, clamped));
+        return;
+    }
     Id bias{ctx.OpFma(type, slope, ctx.Const(info.depth_bias_slope),
                       ctx.OpFMul(type, unit, ctx.Const(info.depth_bias_constant)))};
     if (info.depth_bias_clamp > 0.0f) {

@@ -82,8 +82,14 @@ struct PendingDraw {
     /// The render area is at most SMALL_TARGET_SIZE a side: a sky table, a face of a reflection
     /// cube, a blur step.
     bool small_target{};
+    /// Vertex attributes the pipeline reads. A pass works out its corners from the vertex index, or
+    /// reads a position and a coordinate; a mesh or a particle brings normals, colours, sizes.
+    u32 attributes{};
 };
 constexpr u32 SMALL_TARGET_SIZE = 256;
+/// With more attributes than these, three or four vertices are an object of the scene and not a
+/// pass over the target.
+constexpr u32 PASS_MAX_ATTRIBUTES = 3;
 
 /// "wait_indexed_passes=" (default on): Balanced also waits for passes drawn with an index
 /// buffer, one triangle over the target or a quad over a small one. Zelda: Breath of the Wild

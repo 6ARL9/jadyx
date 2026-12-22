@@ -170,6 +170,7 @@ add_library(video_core STATIC
     texture_cache/texture_cache.cpp
     texture_cache/texture_cache.h
     texture_cache/texture_cache_base.h
+    texture_cache/tiny_readback_log.h
     texture_cache/types.h
     texture_cache/util.cpp
     texture_cache/util.h
