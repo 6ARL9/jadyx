@@ -172,10 +172,42 @@ void FoldNoEffect(Key& key) {
     }
 }
 
+/// The pipeline only has the kind of primitive: the draw sets how its vertices make them. Whether
+/// a restart cuts them is in the key on its own (strip_cut).
+void FoldTopology(Key& key) {
+    using Topology = Maxwell::PrimitiveTopology;
+    switch (key.state.topology) {
+    case Topology::TriangleStrip:
+    case Topology::TriangleFan:
+    case Topology::Quads:
+    case Topology::QuadStrip:
+    case Topology::Polygon:
+        key.state.topology.Assign(Topology::Triangles);
+        break;
+    default:
+        break; // A layer's emulation tells line strips from lines.
+    }
+}
+
+/// Points take the fixed size, and so may a geometry shader's or the vertices of a polygon.
+void FoldPointSize(Key& key) {
+    if (key.state.topology != Maxwell::PrimitiveTopology::Points && key.unique_hashes[4] == 0 &&
+        key.state.dynamic_state.generated_polygon_points == 0) {
+        key.state.point_size = 0;
+    }
+}
+
+/// Shaders swizzle for the first viewport.
+void FoldViewportSwizzles(Key& key) {
+    auto& swizzles = key.state.viewport_swizzles;
+    std::fill(swizzles.begin() + 1, swizzles.end(), u16{0});
+}
+
 using RuleFunction = void (*)(Key&);
 constexpr std::array<RuleFunction, NUM_RULES> RULE_FUNCTIONS{
     FoldStencilOff, FoldDepthWriteOff, FoldMaskedTargets, FoldDepthBias,
     FoldVertexStrides, FoldAlphaRef, FoldUnusedStages, FoldNoEffect,
+    FoldTopology, FoldPointSize, FoldViewportSwizzles,
 };
 
 } // Anonymous namespace
@@ -208,6 +240,21 @@ GraphicsPipelineCacheKey Fold(const GraphicsPipelineCacheKey& key, u32 rules) no
         }
     }
     return folded;
+}
+
+std::optional<Key> FoldUnreadAttributes(const Key& folded, u32 attributes, u32 rules) noexcept {
+    // Emulated tessellation fetches in a pass of its own.
+    if (folded.unique_hashes[2] != 0 || folded.unique_hashes[3] != 0 ||
+        MaxwellToD3D12::BuildVertexLayout(folded.state).RepackMask() != 0) {
+        return std::nullopt;
+    }
+    Key bare = folded;
+    for (size_t index = 0; index < bare.state.attributes.size(); ++index) {
+        if (((attributes >> index) & 1U) == 0) {
+            bare.state.attributes[index].raw = 0;
+        }
+    }
+    return Fold(bare, rules);
 }
 
 void Census::Add(const GraphicsPipelineCacheKey& key) {

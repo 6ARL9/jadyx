@@ -1049,7 +1049,14 @@ GraphicsPipeline::DxilReleaseStats GraphicsPipeline::GetDxilReleaseStats() noexc
 }
 
 void GraphicsPipeline::AddTransition(const GraphicsPipelineCacheKey& from_key,
-                                     GraphicsPipeline* transition) {
+                                     GraphicsPipeline* transition, size_t limit) {
+    if (transitions.size() >= limit) {
+        // Each hit moves one place forward (FindPipelineTransition), so the last is a rare one.
+        const u32 index = transition_order.back();
+        transition_keys[index] = from_key;
+        transitions[index] = transition;
+        return;
+    }
     transition_order.push_back(static_cast<u32>(transition_keys.size()));
     transition_keys.push_back(from_key);
     transitions.push_back(transition);

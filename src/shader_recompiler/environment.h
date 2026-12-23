@@ -151,6 +151,18 @@ public:
     ::Common::unordered_map<CbufWordKey, u32, CbufWordKeyHash> cbuf_word_cache;
     ::Common::unordered_map<HandleKey,  u32, HandleKeyHash> handle_cache;
     ::Common::unordered_map<const IR::Inst*, ConstBufferAddr> track_cache;
+
+    // What became of the constant buffer words read, for the whole translation: the handles made of
+    // some, of which only the texture matters, and the words whose value was used.
+    ::Common::unordered_map<HandleKey, u32, HandleKeyHash> handles_read;
+    ::Common::unordered_map<CbufWordKey, u32, CbufWordKeyHash> words_used;
+
+    /// ReadCbufValue for a word whose value goes in the shader.
+    [[nodiscard]] u32 UseCbufValue(u32 cbuf_index, u32 cbuf_offset) {
+        const u32 value = ReadCbufValue(cbuf_index, cbuf_offset);
+        words_used.emplace(CbufWordKey{cbuf_index, cbuf_offset}, value);
+        return value;
+    }
 };
 
 } // namespace Shader

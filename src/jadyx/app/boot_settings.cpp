@@ -439,6 +439,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     D3D12::SetPipelineEviction(config.pso_eviction);
     D3D12::SetPipelinePrewarm(config.pso_prewarm);
     D3D12::SetProvokingByIndex(config.provoking_by_index);
+    D3D12::SetPipelineSharing(config.pipeline_share);
     D3D12::SetPipelineBootMax(config.pso_boot_max);
     D3D12::SetPipelinePrewarmFree(config.pso_prewarm_free_mib);
     D3D12::SetTexturePressureMib(config.texture_pressure_mib);

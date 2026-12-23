@@ -924,10 +924,10 @@ void FoldDriverConstBuffer(Environment& env, IR::Block& block, IR::Inst& inst, u
     }
     IR::IREmitter ir{block, IR::Block::InstructionList::s_iterator_to(inst)};
     if (inst.GetOpcode() == IR::Opcode::GetCbufU32) {
-        inst.ReplaceUsesWith(IR::Value{env.ReadCbufValue(bank_value, offset_value)});
+        inst.ReplaceUsesWith(IR::Value{env.UseCbufValue(bank_value, offset_value)});
     } else {
         inst.ReplaceUsesWith(
-            IR::Value{std::bit_cast<f32>(env.ReadCbufValue(bank_value, offset_value))});
+            IR::Value{std::bit_cast<f32>(env.UseCbufValue(bank_value, offset_value))});
     }
 }
 

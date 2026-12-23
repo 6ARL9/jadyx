@@ -143,6 +143,7 @@ add_library(video_core STATIC
     shader_cache.h
     shader_environment.cpp
     shader_environment.h
+    translation_inputs.h
     shader_notify.cpp
     shader_notify.h
     smaa_area_tex.h
@@ -569,6 +570,7 @@ if (ENABLE_D3D12)
         renderer_d3d12/d3d12_pipeline_key_mode.h
         renderer_d3d12/d3d12_pipeline_key_fold.cpp
         renderer_d3d12/d3d12_pipeline_key_fold.h
+        renderer_d3d12/d3d12_shared_pipelines.h
         renderer_d3d12/d3d12_pipeline_key_tracking.cpp
         renderer_d3d12/d3d12_pipeline_key_tracking.h
         renderer_d3d12/d3d12_dxil_disk_cache.cpp

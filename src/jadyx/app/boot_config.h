@@ -714,6 +714,9 @@ struct BootConfig {
     /// "provoking_by_index=1": flat inputs of the last vertex of each triangle through the order of
     /// the indices, instead of a generated geometry stage (D3D12::SetProvokingByIndex).
     bool provoking_by_index{};
+    /// "pipeline_share=1": a draw whose pipeline would only repeat one that exists takes that one
+    /// (D3D12::SetPipelineSharing).
+    bool pipeline_share{};
     /// Diagnostics: "guest_code_refs=text,text": the game's instructions around each use of those
     /// strings go to the log when it loads (Loader::SetCodeReferences).
     std::string guest_code_refs;

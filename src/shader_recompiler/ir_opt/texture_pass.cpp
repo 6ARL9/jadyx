@@ -412,6 +412,7 @@ static inline u32 GetTextureHandleCached(Environment& env, const ConstBufferAddr
                   cbuf.secondary_mask;
     }
     env.handle_cache.emplace(hk, handle);
+    env.handles_read.emplace(hk, handle);
     return handle;
 }
 
@@ -480,7 +481,9 @@ std::optional<u32> TryGetConstant(IR::Value& value, Environment& env) {
         return std::nullopt;
     }
     const auto offset_number = offset.U32();
-    return ReadCbufCached(env, index_number, offset_number);
+    const u32 word = ReadCbufCached(env, index_number, offset_number);
+    env.words_used.emplace(CbufWordKey{index_number, offset_number}, word);
+    return word;
 }
 
 std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {
@@ -736,13 +739,7 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
 }
 
 u32 GetTextureHandle(Environment& env, const ConstBufferAddr& cbuf) {
-    u32 handle{(env.ReadCbufValue(cbuf.index, cbuf.offset) << cbuf.shift_left) & cbuf.mask};
-    if (cbuf.has_secondary) {
-        handle |= (env.ReadCbufValue(cbuf.secondary_index, cbuf.secondary_offset)
-                   << cbuf.secondary_shift_left) &
-                  cbuf.secondary_mask;
-    }
-    return handle;
+    return GetTextureHandleCached(env, cbuf);
 }
 
 [[maybe_unused]] TextureType ReadTextureType(Environment& env, const ConstBufferAddr& cbuf) {

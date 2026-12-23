@@ -107,6 +107,78 @@ static std::string_view StageToPrefix(Shader::Stage stage) {
     }
 }
 
+/// Of the vertex attributes a geometry shader passes through: no other stage has any.
+static u32 HashPassthroughMask(const Shader::Environment& env) {
+    if (env.ShaderStage() != Shader::Stage::Geometry) {
+        return 0;
+    }
+    const auto& mask = env.GpPassthroughMask();
+    const u64 hash = Common::CityHash64(reinterpret_cast<const char*>(mask.data()), sizeof(mask));
+    return static_cast<u32>(hash ^ hash >> 32);
+}
+
+static std::optional<u32> FindRead(const auto& map, const auto& key) {
+    const auto it = map.find(key);
+    return it != map.end() ? std::optional{static_cast<u32>(it->second)} : std::nullopt;
+}
+
+static TranslationInputs::Reads SortedReads(const auto& map) {
+    TranslationInputs::Reads reads;
+    reads.reserve(map.size());
+    for (const auto& [key, value] : map) {
+        reads.emplace_back(key, static_cast<u32>(value));
+    }
+    std::ranges::sort(reads);
+    return reads;
+}
+
+/// What a translation took from the environment whose reads these are, but the viewport's state.
+static TranslationInputs MakeInputs(const Shader::Environment& env, const auto& cbuf_values,
+                                    const auto& texture_types, const auto& texture_pixel_formats,
+                                    const auto& cbuf_replacements) {
+    TranslationInputs inputs;
+    std::unordered_set<u64> in_handles;
+    for (const auto& [words, handle] : env.handles_read) {
+        const u64 first = TranslationInputs::CbufKey(words.index, words.offset);
+        in_handles.insert(first);
+        TranslationInputs::Texture& texture = inputs.textures.emplace_back();
+        texture.first = {first, words.shift_left, words.mask};
+        if (words.has_secondary) {
+            const u64 second = TranslationInputs::CbufKey(words.sec_index, words.sec_offset);
+            in_handles.insert(second);
+            texture.second = {second, words.sec_shift_left, words.sec_mask};
+        }
+        texture.type = FindRead(texture_types, handle);
+        texture.format = FindRead(texture_pixel_formats, handle);
+    }
+    // Any word not known to have ended in a handle counts for its value.
+    for (const auto& [key, value] : cbuf_values) {
+        const Shader::CbufWordKey word{static_cast<u32>(key >> 32), static_cast<u32>(key)};
+        if (!in_handles.contains(key) || env.words_used.contains(word)) {
+            inputs.words.emplace_back(key, value);
+        }
+    }
+    std::ranges::sort(inputs.words);
+    inputs.replacements = SortedReads(cbuf_replacements);
+    inputs.texture_bound = env.TextureBoundBuffer();
+    inputs.passthrough_mask = HashPassthroughMask(env);
+    return inputs;
+}
+
+static Shader::ReplaceConstant ConvertReplacement(
+    Tegra::Engines::Maxwell3D::HLEReplacementAttributeType name) {
+    switch (name) {
+    case Tegra::Engines::Maxwell3D::HLEReplacementAttributeType::BaseVertex:
+        return Shader::ReplaceConstant::BaseVertex;
+    case Tegra::Engines::Maxwell3D::HLEReplacementAttributeType::BaseInstance:
+        return Shader::ReplaceConstant::BaseInstance;
+    case Tegra::Engines::Maxwell3D::HLEReplacementAttributeType::DrawID:
+        return Shader::ReplaceConstant::DrawID;
+    default:
+        UNREACHABLE();
+    }
+}
+
 static void WriteGuestCode(const std::filesystem::path& name, std::span<const u64> code,
                            u32 initial_offset) {
     std::fstream shader_file(name, std::ios::out | std::ios::binary);
@@ -353,7 +425,7 @@ std::optional<u64> GenericEnvironment::TryFindSize() {
 }
 
 std::optional<Tegra::Texture::TICEntry> GenericEnvironment::ReadTextureInfo(
-    GPUVAddr tic_addr, u32 tic_limit, bool via_header_index, u32 raw) {
+    GPUVAddr tic_addr, u32 tic_limit, bool via_header_index, u32 raw) const {
     const auto handle{Tegra::Texture::TexturePair(raw, via_header_index)};
     // Unused texture slots keep whatever the guest left in the constant buffer (0xffffffff, or an
     // index whose descriptor was never written); the draw binds a null texture to them.
@@ -438,18 +510,7 @@ std::optional<Shader::ReplaceConstant> GraphicsEnvironment::GetReplaceConstBuffe
     if (it == maxwell3d->replace_table.end()) {
         return std::nullopt;
     }
-    const auto converted_value = [](Tegra::Engines::Maxwell3D::HLEReplacementAttributeType name) {
-        switch (name) {
-        case Tegra::Engines::Maxwell3D::HLEReplacementAttributeType::BaseVertex:
-            return Shader::ReplaceConstant::BaseVertex;
-        case Tegra::Engines::Maxwell3D::HLEReplacementAttributeType::BaseInstance:
-            return Shader::ReplaceConstant::BaseInstance;
-        case Tegra::Engines::Maxwell3D::HLEReplacementAttributeType::DrawID:
-            return Shader::ReplaceConstant::DrawID;
-        default:
-            UNREACHABLE();
-        }
-    }(it->second);
+    const Shader::ReplaceConstant converted_value = ConvertReplacement(it->second);
     cbuf_replacements.emplace(key, converted_value);
     return converted_value;
 }
@@ -482,7 +543,74 @@ bool GraphicsEnvironment::IsTexturePixelFormatInteger(u32 handle) {
 u32 GraphicsEnvironment::ReadViewportTransformState() {
     const auto& regs{maxwell3d->regs};
     viewport_transform_state = regs.viewport_scale_offset_enabled;
+    viewport_transform_read = true;
     return viewport_transform_state;
+}
+
+TranslationInputs::Reads GraphicsEnvironment::Replaceable() const {
+    TranslationInputs::Reads reads;
+    if (has_hle_engine_state) {
+        for (const auto& [key, name] : maxwell3d->replace_table) {
+            reads.emplace_back(key, static_cast<u32>(ConvertReplacement(name)));
+        }
+        std::ranges::sort(reads);
+    }
+    return reads;
+}
+
+TranslationInputs GraphicsEnvironment::Inputs() const {
+    TranslationInputs inputs =
+        MakeInputs(*this, cbuf_values, texture_types, texture_pixel_formats, cbuf_replacements);
+    inputs.replaceable = Replaceable();
+    if (viewport_transform_read) {
+        inputs.viewport_transform = viewport_transform_state;
+    }
+    return inputs;
+}
+
+bool GraphicsEnvironment::WouldRead(const TranslationInputs& inputs) const {
+    struct Now {
+        const GraphicsEnvironment& env;
+
+        [[nodiscard]] u32 TextureBound() const {
+            return env.texture_bound;
+        }
+        [[nodiscard]] u32 PassthroughMask() const {
+            return HashPassthroughMask(env);
+        }
+        [[nodiscard]] u32 ViewportTransform() const {
+            return env.maxwell3d->regs.viewport_scale_offset_enabled;
+        }
+        [[nodiscard]] TranslationInputs::Reads Replaceable() const {
+            return env.Replaceable();
+        }
+        [[nodiscard]] std::optional<u32> Word(u64 key) const {
+            const u32 index = static_cast<u32>(key >> 32);
+            const u32 offset = static_cast<u32>(key);
+            const auto& buffers =
+                env.maxwell3d->state.shader_stages[env.stage_index].const_buffers;
+            if (index >= buffers.size() || !buffers[index].enabled) {
+                return std::nullopt;
+            }
+            if (offset >= buffers[index].size) {
+                return 0U;
+            }
+            return env.gpu_memory->Read<u32>(buffers[index].address + offset);
+        }
+        [[nodiscard]] std::optional<Tegra::Texture::TICEntry> Descriptor(u32 handle) const {
+            const auto& regs{env.maxwell3d->regs};
+            return env.ReadTextureInfo(
+                regs.tex_header.Address(), regs.tex_header.limit,
+                regs.sampler_binding == Maxwell::SamplerBinding::ViaHeaderBinding, handle);
+        }
+        [[nodiscard]] std::optional<u32> TextureType(u32 handle) const {
+            return static_cast<u32>(ConvertTextureType(Descriptor(handle)));
+        }
+        [[nodiscard]] std::optional<u32> TextureFormat(u32 handle) const {
+            return static_cast<u32>(ConvertTexturePixelFormat(Descriptor(handle)));
+        }
+    };
+    return inputs.SameAs(Now{*this});
 }
 
 ComputeEnvironment::ComputeEnvironment(Tegra::Engines::KeplerCompute& kepler_compute_,
@@ -602,6 +730,45 @@ void FileEnvironment::Deserialize(std::ifstream& file) {
     is_proprietary_driver = texture_bound == 2;
 }
 
+TranslationInputs FileEnvironment::Inputs() const {
+    TranslationInputs inputs =
+        MakeInputs(*this, cbuf_values, texture_types, texture_pixel_formats, cbuf_replacements);
+    if (viewport_transform_read) {
+        inputs.viewport_transform = viewport_transform_state;
+    }
+    return inputs;
+}
+
+bool FileEnvironment::WouldRead(const TranslationInputs& inputs) const {
+    struct Now {
+        const FileEnvironment& env;
+
+        [[nodiscard]] u32 TextureBound() const {
+            return env.texture_bound;
+        }
+        [[nodiscard]] u32 PassthroughMask() const {
+            return HashPassthroughMask(env);
+        }
+        [[nodiscard]] u32 ViewportTransform() const {
+            return env.viewport_transform_state;
+        }
+        // Those it asked for. It asks for the same as the other as long as it gets the same.
+        [[nodiscard]] TranslationInputs::Reads Replaceable() const {
+            return SortedReads(env.cbuf_replacements);
+        }
+        [[nodiscard]] std::optional<u32> Word(u64 key) const {
+            return FindRead(env.cbuf_values, key);
+        }
+        [[nodiscard]] std::optional<u32> TextureType(u32 handle) const {
+            return FindRead(env.texture_types, handle);
+        }
+        [[nodiscard]] std::optional<u32> TextureFormat(u32 handle) const {
+            return FindRead(env.texture_pixel_formats, handle);
+        }
+    };
+    return inputs.SameAs(Now{*this});
+}
+
 void FileEnvironment::Dump(u64 pipeline_hash, u64 shader_hash) {
     DumpImpl(pipeline_hash, shader_hash, code, read_highest, read_lowest, initial_offset, stage);
 }
@@ -647,6 +814,7 @@ bool FileEnvironment::IsTexturePixelFormatInteger(u32 handle) {
 }
 
 u32 FileEnvironment::ReadViewportTransformState() {
+    viewport_transform_read = true;
     return viewport_transform_state;
 }
 

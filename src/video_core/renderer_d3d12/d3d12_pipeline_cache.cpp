@@ -93,6 +93,12 @@ bool HasShaderHash(const std::array<std::atomic<u64>, 4>& slots, u64 unique_hash
 }
 std::atomic_bool pipeline_eviction{true};
 std::atomic_bool provoking_by_index{false}; ///< SetProvokingByIndex
+std::atomic_bool pipeline_sharing{false};   ///< SetPipelineSharing
+/// Transitions a pipeline keeps when keys share it: past these, a look in a table costs less.
+constexpr size_t SHARED_TRANSITIONS = 12;
+/// Keys remembered to have another's pipeline, of about a kilobyte each. A game that animates such
+/// state would add them for ever; past these all are forgotten, and found again as they come.
+constexpr size_t MOST_SHARED_KEYS = 16384;
 std::atomic_bool pipeline_prewarm{true};
 std::atomic<u32> pipeline_boot_max{static_cast<u32>(HotPipelineSet::MAX_PREWARM)};
 std::atomic<u64> pipeline_prewarm_free{PipelineResidencyPolicy::PLENTY_FREE};
@@ -416,6 +422,12 @@ u16 EmulatedViewportSwizzle(u16 swizzle) {
         swizzle = static_cast<u16>((swizzle & ~Y_MASK) | 2 << 4);
     }
     return swizzle == IDENTITY ? 0 : swizzle;
+}
+
+/// The hash of a folded key without the vertex attributes missing from the mask, if they may go.
+std::optional<u64> HashWithout(const GraphicsPipelineCacheKey& folded, u32 attributes, u32 rules) {
+    const auto bare = PipelineKeyFold::FoldUnreadAttributes(folded, attributes, rules);
+    return bare ? std::optional<u64>{bare->Hash()} : std::nullopt;
 }
 
 /// splits_draws: each draw is recorded in parts of the guest's own index list.
@@ -826,6 +838,10 @@ void SetGeometryDroppedShader(u64 unique_hash) {
 
 void SetProvokingByIndex(bool enabled) {
     provoking_by_index.store(enabled, std::memory_order_relaxed);
+}
+
+void SetPipelineSharing(bool enabled) {
+    pipeline_sharing.store(enabled, std::memory_order_relaxed);
 }
 
 void SetPipelineEviction(bool enabled) {
@@ -1269,6 +1285,15 @@ void PipelineCache::LogPipelineStats(std::string_view when) const {
                  when, fold_aliases, fold_check_compared, fold_check_mismatches,
                  fold_check_pending.size());
     }
+    if (shares_pipelines) {
+        const auto& counts = shared_pipelines.GetCounts();
+        LOG_INFO(Render,
+                 "D3D12 shared pipelines ({}): {} new keys took one that existed; {} did not: {} "
+                 "with new shaders, {} with other state, {} with other constants or textures; {} "
+                 "pipelines to share",
+                 when, counts.shared, counts.new_shaders + counts.new_state + counts.new_inputs,
+                 counts.new_shaders, counts.new_state, counts.new_inputs, shared_pipelines.Size());
+    }
     LogDxilDigestChecks();
     LogTranslatorPhases(when);
 }
@@ -1523,10 +1548,17 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
         size_t built{};
         size_t graphics{};   ///< Graphics pipelines read, in file order (HotPipelineSet::Prewarm).
         size_t prewarmed{};
+        size_t woken{}; ///< PSOs queued by the workers, for the progress (SetPipelineSharing).
         /// Left without a PSO, by position in the file, for the background prewarm.
         std::vector<std::pair<size_t, GraphicsPipeline*>> dormant;
         bool has_loaded{};
     } state;
+    // Pipelines with a stored key in the hot set that was not the first to fold into them.
+    std::unordered_set<u64> hot_through_fold;
+    // SetPipelineSharing: one worker at a time for the keys that fold to the same, so that all but
+    // the first find its pipeline.
+    std::unordered_map<u64, std::unique_ptr<std::mutex>> shared_turns;
+    std::unordered_set<u64> shared_names; ///< Keys that pipelines have.
     const size_t boot_worker_count = GetTotalPipelineBootWorkers();
     Common::ThreadWorker boot_workers(boot_worker_count, "D3D12PipelineBoot", {},
                                       Common::ThreadPlacement::Background);
@@ -1551,10 +1583,11 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
     }};
     const PipelineKeyFold::Mode fold_mode = PipelineKeyFold::GetMode();
     const u32 fold_rules = PipelineKeyFold::ActiveRules();
+    shares_pipelines = pipeline_sharing.load(std::memory_order_relaxed) &&
+                       fold_mode == PipelineKeyFold::Mode::Off;
+    shared_keys.clear();
     PipelineKeyFold::Census fold_census{fold_rules};
     std::unordered_set<u64> folded_keys;
-    // Pipelines with a stored key in the hot set that was not the first to fold into them.
-    std::unordered_set<u64> hot_through_fold;
     size_t merged_keys{};
     const auto load_graphics{[&](std::ifstream& file, std::vector<FileEnvironment> envs) {
         GraphicsPipelineCacheKey key;
@@ -1569,6 +1602,52 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
         // A key stored while the depth bias was part of it: the draws of today ask for the one
         // without (depth_bias_constants), so all its variants are one pipeline.
         key.MoveDepthBiasToConstants();
+        if (shares_pipelines) {
+            const size_t shared_index = state.graphics++;
+            const bool first_built = hot_pipelines.Prewarm(stored_hash, shared_index) ||
+                                     hot_pipelines.Prewarm(key.Hash(), shared_index);
+            const GraphicsPipelineCacheKey folded = PipelineKeyFold::Fold(key, fold_rules);
+            auto& turn = shared_turns[folded.Hash()];
+            if (!turn) {
+                turn = std::make_unique<std::mutex>();
+            }
+            boot_workers.QueueWork([this, key, folded, envs_ = std::move(envs), &state, &callback,
+                                    &boot_workers, &turn_mutex = *turn, &shared_names,
+                                    &hot_through_fold, first_built, shared_index, fold_rules,
+                                    is_known = hot_pipelines.Known(stored_hash)]() mutable {
+                GraphicsPipeline* const pipeline = LoadSharedPipeline(
+                    key, folded, envs_, fold_rules, turn_mutex, state.mutex, shared_names,
+                    [&state, shared_index](GraphicsPipeline* added) {
+                        state.dormant.emplace_back(shared_index, added);
+                    });
+                // Those it had in a kept session count for it, whatever key they had then.
+                const bool wakes =
+                    pipeline && (first_built || is_known) && pipeline->Wake(boot_workers);
+                if (wakes) {
+                    // Behind the PSO in the queue, so the progress on the screen follows them.
+                    boot_workers.QueueWork([&state, &callback] {
+                        std::scoped_lock lock{state.mutex};
+                        ++state.built;
+                        if (state.has_loaded) {
+                            callback(VideoCore::LoadCallbackStage::Build, state.built,
+                                     state.total + state.woken);
+                        }
+                    });
+                }
+                std::scoped_lock lock{state.mutex};
+                if (pipeline && is_known) {
+                    hot_through_fold.insert(pipeline->KeyHash());
+                }
+                state.woken += wakes ? 1 : 0;
+                ++state.built;
+                if (state.has_loaded) {
+                    callback(VideoCore::LoadCallbackStage::Build, state.built,
+                             state.total + state.woken);
+                }
+            });
+            ++state.total;
+            return;
+        }
         if (fold_mode == PipelineKeyFold::Mode::On || key.DepthBiasInConstants()) {
             if (!folded_keys.insert(key.Hash()).second) {
                 ++merged_keys;
@@ -1636,7 +1715,14 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
 
     const auto build_start = std::chrono::steady_clock::now();
     boot_workers.WaitForRequests(stop_loading);
-    if (!hot_through_fold.empty() && !stop_loading.stop_requested()) {
+    if (shares_pipelines) {
+        const auto& counts = shared_pipelines.GetCounts();
+        LOG_INFO(Render,
+                 "D3D12: {} stored graphics pipelines are {}: {} only repeated another; {} PSOs at "
+                 "boot",
+                 state.graphics, shared_pipelines.Size(), counts.shared, state.woken);
+        shared_pipelines.ResetCounts();
+    } else if (!hot_through_fold.empty() && !stop_loading.stop_requested()) {
         // Drawn in a kept session under a key that merged into theirs: no hash of their own says
         // so yet, and the first draw of each would wait or be left out.
         size_t woken = 0;
@@ -1701,6 +1787,22 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
 }
 
 GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
+    if (shares_pipelines) {
+        GraphicsPipeline* const shared = SharedGraphicsPipeline();
+        if (!shared) {
+            BUG_TRACK_KEY(
+                DrawSkipped,
+                graphics_key.unique_hashes[1] ^ std::rotl(graphics_key.unique_hashes[5], 1),
+                "draws skipped: no pipeline for VS {:016x} PS {:016x} (shader build failed)",
+                graphics_key.unique_hashes[1], graphics_key.unique_hashes[5]);
+            return nullptr;
+        }
+        if (current_pipeline) {
+            current_pipeline->AddTransition(graphics_key, shared, SHARED_TRANSITIONS);
+        }
+        current_pipeline = shared;
+        return BuiltPipeline(current_pipeline);
+    }
     // Only here, past every faster way to find a pipeline: the draws that find one pay nothing,
     // and graphics_key stays as the registers give it, since Refresh rewrites only what changed.
     const PipelineKeyFold::Mode fold_mode = PipelineKeyFold::GetMode();
@@ -1740,6 +1842,140 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
     }
     current_pipeline = pipeline.get();
     return BuiltPipeline(current_pipeline);
+}
+
+GraphicsPipeline* PipelineCache::SharedGraphicsPipeline() {
+    if (const auto own = graphics_cache.find(graphics_key); own != graphics_cache.end()) {
+        return own->second.get();
+    }
+    if (const auto known = shared_keys.find(graphics_key); known != shared_keys.end()) {
+        return known->second;
+    }
+    const u32 rules = PipelineKeyFold::ActiveRules();
+    const GraphicsPipelineCacheKey folded = PipelineKeyFold::Fold(graphics_key, rules);
+    const auto* const entry = shared_pipelines.Find(
+        folded.unique_hashes, folded.Hash(),
+        [&folded, rules](u32 attributes) { return HashWithout(folded, attributes, rules); },
+        [this, &folded](const PipelineInputs& inputs) {
+            return WouldRead(folded.unique_hashes, inputs);
+        });
+    if (shared_keys.size() >= MOST_SHARED_KEYS) {
+        shared_keys.clear();
+    }
+    if (entry) {
+        shared_keys.emplace(graphics_key, entry->pipeline);
+        return entry->pipeline;
+    }
+    // Under the folded key unless a pipeline with other constants or textures has it.
+    const GraphicsPipelineCacheKey key = graphics_cache.contains(folded) ? graphics_key : folded;
+    std::optional<PipelineInputs> inputs;
+    std::unique_ptr<GraphicsPipeline> created;
+    {
+        // Translating the shaders runs here, on the GPU thread, before the build is queued.
+        VideoCore::Perf::ScopedTimer timer{VideoCore::Perf::Counter::PipelineStallUs};
+        VideoCore::Perf::ScopedTimer frontend{VideoCore::Perf::Counter::PipelineFrontendUs};
+        const u64 frontend_start = SteadyMicros();
+        created = CreateGraphicsPipeline(key, &inputs);
+        GetPipelineStats().Record(PipelineStage::Frontend, SteadyMicros() - frontend_start);
+    }
+    GraphicsPipeline* const pipeline = created.get();
+    graphics_cache.emplace(key, std::move(created));
+    if (key != graphics_key) {
+        shared_keys.emplace(graphics_key, pipeline);
+    }
+    if (pipeline) {
+        residency_sweep.push_back(pipeline);
+        if (inputs) {
+            ShareGraphicsPipeline(folded, std::move(*inputs), pipeline, rules);
+        }
+    }
+    return pipeline;
+}
+
+GraphicsPipeline* PipelineCache::LoadSharedPipeline(
+    const GraphicsPipelineCacheKey& key, const GraphicsPipelineCacheKey& folded,
+    std::vector<VideoCommon::FileEnvironment>& envs, u32 rules, std::mutex& turn,
+    std::mutex& state_mutex, std::unordered_set<u64>& names,
+    const std::function<void(GraphicsPipeline*)>& added) {
+    const std::scoped_lock turn_lock{turn};
+    GraphicsPipelineCacheKey name = folded;
+    {
+        const std::scoped_lock lock{state_mutex};
+        const auto* const entry = shared_pipelines.Find(
+            key.unique_hashes, folded.Hash(),
+            [&folded, rules](u32 attributes) { return HashWithout(folded, attributes, rules); },
+            [&envs](const PipelineInputs& inputs) {
+                bool same = inputs.size() == envs.size();
+                for (size_t index = 0; same && index < envs.size(); ++index) {
+                    same = envs[index].WouldRead(inputs[index]);
+                }
+                return same;
+            });
+        if (entry) {
+            return entry->pipeline;
+        }
+        // Under the folded key unless a pipeline with other constants or textures has it.
+        if (!names.insert(folded.Hash()).second) {
+            if (!names.insert(key.Hash()).second) {
+                return nullptr;
+            }
+            name = key;
+        }
+    }
+    ShaderPools pools;
+    boost::container::static_vector<Shader::Environment*, 5> env_ptrs;
+    for (auto& env : envs) {
+        env_ptrs.push_back(&env);
+    }
+    auto pipeline{CreateGraphicsPipeline(pools, name, MakeSpan(env_ptrs), false, false)};
+    if (!pipeline) {
+        return nullptr;
+    }
+    PipelineInputs inputs;
+    for (const auto& env : envs) {
+        inputs.push_back(env.Inputs());
+    }
+    GraphicsPipeline* const result = pipeline.get();
+    const std::scoped_lock lock{state_mutex};
+    ShareGraphicsPipeline(folded, std::move(inputs), result, rules);
+    graphics_cache.emplace(name, std::move(pipeline));
+    added(result);
+    return result;
+}
+
+bool PipelineCache::WouldRead(const std::array<u64, 6>& unique_hashes,
+                              const PipelineInputs& inputs) const {
+    const GPUVAddr program_base = maxwell3d->regs.program_region.Address();
+    size_t stage = 0;
+    for (size_t index = 0; index < unique_hashes.size(); ++index) {
+        if (unique_hashes[index] == 0) {
+            continue;
+        }
+        if (stage >= inputs.size()) {
+            return false;
+        }
+        const VideoCommon::GraphicsEnvironment env{
+            *maxwell3d, *gpu_memory, static_cast<Maxwell::ShaderType>(index), program_base,
+            maxwell3d->regs.pipelines[index].offset};
+        if (!env.WouldRead(inputs[stage++])) {
+            return false;
+        }
+    }
+    return stage == inputs.size();
+}
+
+void PipelineCache::ShareGraphicsPipeline(const GraphicsPipelineCacheKey& folded,
+                                          PipelineInputs inputs, GraphicsPipeline* pipeline,
+                                          u32 rules) {
+    const u32 attributes = pipeline->VertexAttributesRead();
+    std::optional<std::pair<u32, u64>> bare;
+    if (const std::optional<u64> hash = HashWithout(folded, attributes, rules)) {
+        bare.emplace(attributes, *hash);
+    }
+    shared_pipelines.Add(folded.unique_hashes, {.folded = folded.Hash(),
+                                                .inputs = std::move(inputs),
+                                                .pipeline = pipeline,
+                                                .bare = bare});
 }
 
 GraphicsPipeline* PipelineCache::BuiltPipeline(GraphicsPipeline* pipeline) {
@@ -2334,7 +2570,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
 }
 
 std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
-    const GraphicsPipelineCacheKey& key) {
+    const GraphicsPipelineCacheKey& key, std::optional<PipelineInputs>* inputs) {
     VideoCore::FrameTrace::ScopedSpan frontend_span{
         VideoCore::FrameTrace::Event::PipelineFrontendLong, key.Hash()};
     GraphicsEnvironments environments;
@@ -2342,6 +2578,20 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
 
     main_pools.ReleaseContents();
     auto pipeline{CreateGraphicsPipeline(main_pools, key, environments.Span(), true)};
+    if (pipeline && inputs) {
+        inputs->emplace();
+        for (size_t index = 0; index < Maxwell::MaxShaderProgram && *inputs; ++index) {
+            if (key.unique_hashes[index] == 0) {
+                continue;
+            }
+            const auto& env = environments.envs[index];
+            if (env.CanBeSerialized()) {
+                (*inputs)->push_back(env.Inputs());
+            } else {
+                inputs->reset(); // It read code past what the hash of the shader covers.
+            }
+        }
+    }
     if (!pipeline || pipeline_cache_filename.empty()) {
         return pipeline;
     }

@@ -6,7 +6,10 @@
 #include <array>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <stop_token>
@@ -32,6 +35,7 @@
 #include "video_core/renderer_d3d12/d3d12_pipeline_key_tracking.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_residency.h"
 #include "video_core/renderer_d3d12/d3d12_root_signature.h"
+#include "video_core/renderer_d3d12/d3d12_shared_pipelines.h"
 #include "video_core/renderer_vulkan/fixed_pipeline_state.h"
 #include "video_core/shader_cache.h"
 
@@ -68,6 +72,11 @@ void SetGeometryDroppedShader(u64 unique_hash);
 /// from a generated geometry stage (d3d12_index_rotation.h says why). Set before boot (boot.cfg
 /// "provoking_by_index=1").
 void SetProvokingByIndex(bool enabled);
+
+/// A new key whose pipeline would only repeat one that exists takes that one, and its shaders are
+/// not translated again (d3d12_shared_pipelines.h). Set before boot (boot.cfg "pipeline_share=1");
+/// without effect with "pso_fold=".
+void SetPipelineSharing(bool enabled);
 
 /// Diagnostics: false keeps idle pipelines' PSOs resident unless memory is nearly exhausted, to
 /// tell a problem with rebuilt PSOs from one in what they draw. Set before boot (boot.cfg
@@ -222,7 +231,27 @@ private:
     /// Logs each preparation stage's distribution and the waits by cause, totals so far.
     void LogPipelineStats(std::string_view when) const;
 
-    std::unique_ptr<GraphicsPipeline> CreateGraphicsPipeline(const GraphicsPipelineCacheKey& key);
+    /// inputs: what the translation read from the guest, nothing if that is not all there is to it.
+    std::unique_ptr<GraphicsPipeline> CreateGraphicsPipeline(
+        const GraphicsPipelineCacheKey& key, std::optional<PipelineInputs>* inputs = nullptr);
+
+    /// SetPipelineSharing: the pipeline of graphics_key, which has none of its own: one that
+    /// exists or a new one. The draws find it under graphics_key from now on. Null: it failed.
+    [[nodiscard]] GraphicsPipeline* SharedGraphicsPipeline();
+    /// Whether translating the shaders of the draw would read what `inputs` has.
+    [[nodiscard]] bool WouldRead(const std::array<u64, 6>& unique_hashes,
+                                 const PipelineInputs& inputs) const;
+    /// Lets later keys take the pipeline, whose translation read `inputs`.
+    void ShareGraphicsPipeline(const GraphicsPipelineCacheKey& folded, PipelineInputs inputs,
+                               GraphicsPipeline* pipeline, u32 rules);
+    /// SetPipelineSharing, for a pipeline of the disk cache, on a worker: one loaded before that it
+    /// would repeat, or a new one without a PSO, passed to `added` under state_mutex. Null: it
+    /// failed. `turn` belongs to the keys that fold to this one; `names` has the keys in use.
+    [[nodiscard]] GraphicsPipeline* LoadSharedPipeline(
+        const GraphicsPipelineCacheKey& key, const GraphicsPipelineCacheKey& folded,
+        std::vector<VideoCommon::FileEnvironment>& envs, u32 rules, std::mutex& turn,
+        std::mutex& state_mutex, std::unordered_set<u64>& names,
+        const std::function<void(GraphicsPipeline*)>& added);
 
     /// boot.cfg "pso_fold=check": queues the pipeline against the first one folding would merge it
     /// with. GPU thread, or the loading thread once its workers are done.
@@ -283,6 +312,12 @@ private:
     std::unordered_set<u64> mirror_border_shaders;
     ::Common::unordered_map<GraphicsPipelineCacheKey, std::unique_ptr<GraphicsPipeline>>
         graphics_cache;
+    /// SetPipelineSharing, read once: the disk cache and the draws must agree. GPU thread only once
+    /// the disk cache is loaded.
+    bool shares_pipelines{};
+    SharedPipelines<GraphicsPipeline> shared_pipelines;
+    /// The keys of draws whose pipeline has another. Null: its shaders failed.
+    ::Common::unordered_map<GraphicsPipelineCacheKey, GraphicsPipeline*> shared_keys;
     u64 fold_aliases{}; ///< Keys that found a pipeline only through folding. GPU thread only.
     // boot.cfg "pso_fold=check". GPU thread only once the disk cache is loaded.
     ::Common::unordered_map<GraphicsPipelineCacheKey, GraphicsPipeline*> fold_check_first;

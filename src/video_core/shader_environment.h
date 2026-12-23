@@ -23,6 +23,7 @@
 #include "common/unique_function.h"
 #include "shader_recompiler/environment.h"
 #include "video_core/engines/maxwell_3d.h"
+#include "video_core/translation_inputs.h"
 
 namespace Tegra {
 class Memorymanager;
@@ -84,7 +85,7 @@ protected:
     std::optional<u64> TryFindSize();
 
     std::optional<Tegra::Texture::TICEntry> ReadTextureInfo(GPUVAddr tic_addr, u32 tic_limit,
-                                                            bool via_header_index, u32 raw);
+                                                            bool via_header_index, u32 raw) const;
 
     Tegra::MemoryManager* gpu_memory{};
     GPUVAddr program_base{};
@@ -108,6 +109,7 @@ protected:
     u32 initial_offset = 0;
 
     u32 viewport_transform_state = 1;
+    bool viewport_transform_read = false;
 
     bool has_unbound_instructions = false;
     bool has_hle_engine_state = false;
@@ -135,7 +137,17 @@ public:
 
     std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32 bank, u32 offset) override;
 
+    /// What the translation just done with this environment took from it besides the code.
+    [[nodiscard]] TranslationInputs Inputs() const;
+
+    /// Whether translating the shader for the draw of now would take the same. The environment
+    /// needs no code for this, and keeps no trace of it.
+    [[nodiscard]] bool WouldRead(const TranslationInputs& inputs) const;
+
 private:
+    /// What the macro of the draw replaces, sorted.
+    [[nodiscard]] TranslationInputs::Reads Replaceable() const;
+
     Tegra::Engines::Maxwell3D* maxwell3d{};
     size_t stage_index{};
 };
@@ -212,6 +224,12 @@ public:
 
     void DumpToLogFolder(const std::string& file_name) override;
 
+    /// What the translation just done with this environment took from it besides the code.
+    [[nodiscard]] TranslationInputs Inputs() const;
+
+    /// Whether translating the shader with this environment would take the same.
+    [[nodiscard]] bool WouldRead(const TranslationInputs& inputs) const;
+
 private:
     std::vector<u64> code;
     ::Common::unordered_map<u32, Shader::TextureType> texture_types;
@@ -226,6 +244,7 @@ private:
     u32 read_highest{};
     u32 initial_offset{};
     u32 viewport_transform_state = 1;
+    bool viewport_transform_read = false; ///< by this session's translation
 };
 
 void SerializePipeline(std::span<const char> key, std::span<const GenericEnvironment* const> envs,

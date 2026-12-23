@@ -28,7 +28,7 @@ void SetMode(Mode mode);
 [[nodiscard]] Mode GetMode();
 
 /// The mask of rules (PipelineKeyFold::Rule) folding may use.
-inline constexpr u32 ALL_RULES = 0xFF;
+inline constexpr u32 ALL_RULES = 0x7FF;
 void SetRules(u32 rules);
 [[nodiscard]] u32 GetRules();
 

@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -28,6 +29,9 @@ enum class Rule : u32 {
     AlphaRef,
     UnusedStages,
     NoEffect,
+    Topology,
+    PointSize,
+    ViewportSwizzles,
     Count,
 };
 
@@ -35,6 +39,7 @@ inline constexpr size_t NUM_RULES = static_cast<size_t>(Rule::Count);
 inline constexpr std::array<const char*, NUM_RULES> RULE_NAMES{
     "stencil_off", "depth_write", "masked_target", "bias_round",
     "strides",     "alpha_ref",   "unused_stages", "no_effect",
+    "topology",    "point_size",  "swizzles",
 };
 
 [[nodiscard]] constexpr u32 RuleBit(Rule rule) noexcept {
@@ -48,6 +53,11 @@ inline constexpr std::array<const char*, NUM_RULES> RULE_NAMES{
 /// Pure: the same key and rules give the same result, and folding again changes nothing.
 [[nodiscard]] GraphicsPipelineCacheKey Fold(const GraphicsPipelineCacheKey& key,
                                             u32 rules) noexcept;
+
+/// `folded` without the vertex attributes missing from the mask of those its vertex shader reads:
+/// they are in no input layout. None if they place the others (VertexLayout).
+[[nodiscard]] std::optional<GraphicsPipelineCacheKey> FoldUnreadAttributes(
+    const GraphicsPipelineCacheKey& folded, u32 attributes, u32 rules) noexcept;
 
 /// What the keys of a disk cache come to: one thread feeds it while the cache is read.
 class Census {

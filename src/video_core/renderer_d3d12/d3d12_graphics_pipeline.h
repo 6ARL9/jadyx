@@ -350,7 +350,18 @@ public:
 
     /// A draw with from_key, the key as the guest's registers give it, goes to transition. Folding
     /// makes that a key other than the transition's own, and may make the transition this pipeline.
-    void AddTransition(const GraphicsPipelineCacheKey& from_key, GraphicsPipeline* transition);
+    /// With a limit, the transition used the longest ago makes room for one past it.
+    void AddTransition(const GraphicsPipelineCacheKey& from_key, GraphicsPipeline* transition,
+                       size_t limit = SIZE_MAX);
+
+    /// The vertex attributes its vertex shader reads, one bit each.
+    [[nodiscard]] u32 VertexAttributesRead() const noexcept {
+        u32 attributes = 0;
+        for (size_t index = 0; stage_infos[0] && index < Maxwell::NumVertexAttributes; ++index) {
+            attributes |= stage_infos[0]->loads.Generic(index) ? 1U << index : 0U;
+        }
+        return attributes;
+    }
 
     [[nodiscard]] GraphicsPipeline* Next(const GraphicsPipelineCacheKey& current_key) noexcept {
         if (key == current_key) {

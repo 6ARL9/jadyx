@@ -247,6 +247,36 @@ void Rules() {
           "conservative rasterization on wireframe");
     Stays(Base(), [](Key& k) { k.state.conservative_raster_enable.Assign(1); },
           "conservative rasterization on solid triangles");
+
+    using Topology = Maxwell::PrimitiveTopology;
+    Key strip = Base();
+    strip.state.topology.Assign(Topology::Triangles);
+    for (const Topology topology : {Topology::TriangleStrip, Topology::TriangleFan, Topology::Quads}) {
+        Folds(Rule::Topology, strip, [topology](Key& k) { k.state.topology.Assign(topology); },
+              "how vertices make triangles");
+    }
+    Stays(strip, [](Key& k) { k.state.topology.Assign(Topology::TrianglesAdjacency); },
+          "triangles with their neighbours");
+    Folds(Rule::PointSize, strip, [](Key& k) { k.state.point_size = 0x40000000; },
+          "point size of triangles");
+    Key points = Base();
+    points.state.topology.Assign(Topology::Points);
+    Stays(points, [](Key& k) { k.state.point_size = 0x40000000; }, "point size of points");
+    Folds(Rule::ViewportSwizzles, Base(), [](Key& k) { k.state.viewport_swizzles[3] = 7; },
+          "swizzle of a viewport shaders do not swizzle for");
+    Stays(Base(), [](Key& k) { k.state.viewport_swizzles[0] = 7; }, "swizzle of the first viewport");
+
+    Key two = Base();
+    SetAttribute(two, 0, 0, Type::Float, Size::Size_R32_G32_B32, 0);
+    Key more = two;
+    SetAttribute(more, 1, 3, Type::Float, Size::Size_R32_G32, 0);
+    more.state.vertex_strides[3] = 8;
+    Check(*FoldUnreadAttributes(Fold(two, ALL_RULES), 1, ALL_RULES) ==
+              *FoldUnreadAttributes(Fold(more, ALL_RULES), 1, ALL_RULES),
+          "an attribute the vertex shader does not read");
+    Check(*FoldUnreadAttributes(Fold(two, ALL_RULES), 3, ALL_RULES) !=
+              *FoldUnreadAttributes(Fold(more, ALL_RULES), 3, ALL_RULES),
+          "an attribute the vertex shader reads");
     std::cout << "PASS rules: each drops its state only while it has no effect\n";
 }
 

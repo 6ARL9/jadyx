@@ -520,6 +520,12 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                                                      : "a generated geometry stage"));
                 continue;
             }
+            if (line == "pipeline_share=0" || line == "pipeline_share=1") {
+                config.pipeline_share = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: pipelines that only repeat one share it "} +
+                          (config.pipeline_share ? "on" : "off"));
+                continue;
+            }
             if (line.starts_with("guest_code_refs=")) {
                 config.guest_code_refs = line.substr(16);
                 WriteDiag("boot.cfg: the game's code around " + config.guest_code_refs +
