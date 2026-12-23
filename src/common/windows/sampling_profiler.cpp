@@ -46,6 +46,7 @@ constexpr u64 PERIOD_60_FPS_NS = 16'666'667;
 constexpr u64 BURST_NS = 1'000'000'000;
 constexpr u64 BURST_REST_NS = 45'000'000'000;
 constexpr auto BURST_POLL = std::chrono::milliseconds(50);
+constexpr auto NUDGE_POLL = std::chrono::milliseconds(2);
 constexpr size_t BURST_FRAMES = 16;
 constexpr size_t BURST_LINE = 1800;
 /// Options::burst_guest: the blocks a burst names, those whose guest code it writes and those whose
@@ -417,6 +418,9 @@ private:
             if (options.bursts != 0) {
                 if (InBurst()) {
                     Tick();
+                } else if (options.nudge_between) {
+                    Nudge();
+                    next = std::chrono::steady_clock::now() + NUDGE_POLL - interval;
                 } else {
                     next = std::chrono::steady_clock::now() + BURST_POLL - interval;
                 }
@@ -795,6 +799,29 @@ private:
             entry->waiting_samples = 0;
             entry->capture_skips = 0;
             entry->slow_captures = 0;
+        }
+    }
+
+    /// Options::nudge_between: suspends and resumes the emulated cores while a frame is late.
+    void Nudge() {
+        RefreshThreads();
+        const u64 frame = g_last_frame_ns.load(std::memory_order_relaxed);
+        u64 late_ns = stall_ns;
+        if (options.follow_frame_rate) {
+            const u32 swap_interval =
+                std::clamp<u32>(g_swap_interval.load(std::memory_order_relaxed), 1, MAX_SWAP_INTERVAL);
+            late_ns += u64{swap_interval - 1} * PERIOD_60_FPS_NS;
+        }
+        if (frame == 0 || NowNs() - frame <= late_ns) {
+            return;
+        }
+        for (ThreadEntry* const entry : threads) {
+            if (!entry->dead && entry->name.starts_with("CPUCore")) {
+                CONTEXT context{};
+                size_t copied{};
+                ULONG_PTR origin{};
+                Capture(*entry, context, copied, origin);
+            }
         }
     }
 

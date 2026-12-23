@@ -730,7 +730,7 @@ struct BootConfig {
     /// which the GPU thread is sampled 1000 times a second; the stacks go to the log.
     u32 gpu_hot_spots{};
     /// "core_hot_spots=N[,draws]": the same for the emulated cores and the GPU thread together, with
-    /// the game's code behind each sample, past `draws` draws a frame. Takes the place of core_nudge.
+    /// the game's code behind each sample, past `draws` draws a frame. core_nudge goes on between them.
     u32 core_hot_spots{};
     u32 core_hot_spots_draws{1500};
     /// Guest memory through the host-mapped arena. Xbox uses a bounded hybrid section; "full" is

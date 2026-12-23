@@ -612,10 +612,13 @@ void GameSession::StartGuest() {
     } else if (config.core_hot_spots != 0) {
         // Where the emulated cores spend a frame, and the GPU thread beside them.
         Common::SamplingProfiler::Start({.hz = 1000,
+                                         .stall_ms = config.core_nudge_ms,
                                          .threads = "CPUCore,GPU",
+                                         .follow_frame_rate = config.core_nudge_follow,
                                          .bursts = config.core_hot_spots,
                                          .burst_load = config.core_hot_spots_draws,
-                                         .burst_guest = true});
+                                         .burst_guest = true,
+                                         .nudge_between = config.core_nudge});
         WriteDiag("step: emulated cores and GPU thread sampled for a second at a time, " +
                   std::to_string(config.core_hot_spots) + " times, past " +
                   std::to_string(config.core_hot_spots_draws) + " draws a frame");
