@@ -11,7 +11,10 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <set>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -131,12 +134,34 @@ u32 WorkgroupSplitFor(const Tegra::Engines::KeplerCompute& kepler_compute) {
 /// driver does write.
 constexpr bool TRANSFORM_FEEDBACK_STORAGE = true;
 
+/// The IR of a dumped stage in the log itself, once per stage and session: a console player sends
+/// the log, and files next to it are easy to miss. Lines are joined with '`' in parts of PART.
+void LogShaderText(const std::string& name, std::string text) {
+    static std::mutex mutex;
+    static std::set<std::string> logged;
+    {
+        std::scoped_lock lock{mutex};
+        if (!logged.insert(name).second) {
+            return;
+        }
+    }
+    constexpr size_t PART = 3000;
+    std::replace(text.begin(), text.end(), '\n', '`');
+    const size_t parts = (text.size() + PART - 1) / PART;
+    for (size_t part = 0; part < parts; ++part) {
+        LOG_INFO(Render, "D3D12 shader text {} {}/{}: {}", name, part + 1, parts,
+                 std::string_view{text}.substr(part * PART, PART));
+    }
+}
+
 /// Writes a translated stage's IR and SPIR-V next to the log (SetDumpedShader).
 void DumpShader(u64 unique_hash, size_t stage, const Shader::IR::Program& program,
                 std::span<const u32> spirv) {
     const auto directory = Common::FS::GetEdenPath(Common::FS::EdenPath::LogDir);
     const std::string base = fmt::format("shader_{:016x}_{}", unique_hash, stage);
-    std::ofstream{directory / (base + ".ir.txt"), std::ios::trunc} << Shader::IR::DumpProgram(program);
+    std::string text = Shader::IR::DumpProgram(program);
+    std::ofstream{directory / (base + ".ir.txt"), std::ios::trunc} << text;
+    LogShaderText(base, std::move(text));
     std::ofstream{directory / (base + ".spv"), std::ios::binary | std::ios::trunc}.write(
         reinterpret_cast<const char*>(spirv.data()),
         static_cast<std::streamsize>(spirv.size_bytes()));
@@ -2138,6 +2163,9 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         spirv[stage_index] = EmitSPIRV(profile, runtime_info, program, binding);
         if (IsDumpedShader(key.unique_hashes[index])) [[unlikely]] {
             DumpShader(key.unique_hashes[index], stage_index, program, spirv[stage_index]);
+        } else if (is_generated_stage && dumps_dxil) [[unlikely]] {
+            // The stage written here between the guest's: under the vertex shader's name.
+            DumpShader(key.unique_hashes[1], stage_index, program, spirv[stage_index]);
         }
         stage_indices.push_back(stage_index);
         previous_stage = &program;
