@@ -247,8 +247,8 @@ void Fuzz(bool load_table, bool inline_accesses) {
         jit[side] = std::make_unique<Dynarmic::A64::Jit>(config);
         callbacks[side].jit = jit[side].get();
     }
-    const std::array<std::size_t, 2> space{jit[0]->CodeCacheSpaceRemaining(),
-                                           jit[1]->CodeCacheSpaceRemaining()};
+    const std::array<std::size_t, 2> space{jit[0]->GetCodeCacheSpaceRemaining(),
+                                           jit[1]->GetCodeCacheSpaceRemaining()};
 
     for (int round = 0; round < 6 * Programs; ++round) {
         const int program = int(rng() % Programs);
@@ -341,7 +341,7 @@ void Fuzz(bool load_table, bool inline_accesses) {
     }
     CHECK(callbacks[0].reads != 0 && callbacks[0].writes != 0);
     const auto bytes = [&](std::size_t side) {
-        return double(space[side] - jit[side]->CodeCacheSpaceRemaining()) /
+        return double(space[side] - jit[side]->GetCodeCacheSpaceRemaining()) /
                double(Programs * Instructions);
     };
     std::printf("SIZE %s: %.1f bytes an access, %.1f expecting an entry\n",
