@@ -332,6 +332,7 @@ enum class Counter : size_t {
     SampledFrameUs,         ///< and how long they took
     SampledIdleUs,          ///< and how long the GPU thread had nothing to do in them
     BufferGcDeferred,       ///< buffer_downloads=read: buffers the collector kept for a later download
+    BufferFirstReadBytes,   ///< buffer_downloads=read: pages with GPU writes a guest CPU read marked
     Count,
 };
 

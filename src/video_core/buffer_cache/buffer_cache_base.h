@@ -38,6 +38,7 @@
 #include "common/slot_vector.h"
 #include "video_core/buffer_cache/gpu_page_map.h"
 #include "video_core/buffer_cache/buffer_base.h"
+#include "video_core/buffer_cache/download_parts.h"
 #include "video_core/buffer_cache/download_shadow.h"
 #include "video_core/buffer_cache/virtual_range_cache.h"
 #include "video_core/control/channel_state_cache.h"
@@ -629,6 +630,10 @@ private:
     Common::RangeMap<DAddr, u64> write_origins{0};
     u64 write_origin_seq{};
     std::deque<Common::RangeSet<DAddr>> committed_gpu_modified_ranges;
+    /// buffer_downloads=read: GPU writes the collector asked to have downloaded once, whatever the
+    /// guest CPU has read, so that it can delete their buffer (download_parts.h).
+    Common::RangeSet<DAddr> collector_downloads;
+    std::vector<DownloadPart> download_parts; ///< scratch of ForEachDownloadPart
 
     // Async Buffers
     Common::OverlapRangeSet<DAddr> async_downloads;

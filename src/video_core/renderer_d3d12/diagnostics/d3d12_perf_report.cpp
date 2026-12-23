@@ -908,7 +908,8 @@ void RendererD3D12::ReportPerfWindow(u32 frames, double total_ms) {
                  "the fence thread landed {:.1f} MiB of GPU buffer writes holding the cache locks "
                  "{:.1f} ms, letting them go {} times | buffer downloads queued {:.1f} MiB, "
                  "{:.1f} MiB of GPU writes left on the GPU (pages the CPU never read), {} buffers "
-                 "the collector kept for a later download",
+                 "the collector kept for a later download, {:.2f} MiB of pages with GPU writes "
+                 "read by the CPU for the first time",
                  d.fs_requests, to_ms(d.fs_queue_us), to_ms(d.fs_handle_us), d.fs_reads,
                  static_cast<double>(d.fs_read_bytes) / (1024.0 * 1024.0), to_ms(d.fs_pace_us),
                  to_ms(d.fs_decrypt_us), to_ms(d.file_read_us), d.file_reads, d.guest_requests,
@@ -940,7 +941,9 @@ void RendererD3D12::ReportPerfWindow(u32 frames, double total_ms) {
                      (1024.0 * 1024.0),
                  static_cast<double>(VideoCore::Perf::Get(delta, Counter::BufferDownloadSkippedBytes)) /
                      (1024.0 * 1024.0),
-                 VideoCore::Perf::Get(delta, Counter::BufferGcDeferred));
+                 VideoCore::Perf::Get(delta, Counter::BufferGcDeferred),
+                 static_cast<double>(VideoCore::Perf::Get(delta, Counter::BufferFirstReadBytes)) /
+                     (1024.0 * 1024.0));
         // Where the process's page faults came from (the parts only with gpu_profile=1). Each
         // part counts every thread's faults while that work ran, so the parts can overlap.
         const auto get = [&delta](Counter counter) { return VideoCore::Perf::Get(delta, counter); };

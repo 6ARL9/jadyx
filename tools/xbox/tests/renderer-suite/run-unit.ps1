@@ -24,6 +24,7 @@ $units = @{
     'overlay-memory'      = @{ flags = $common; sources = ''; link = '/link build-uwp/_deps/fmt-build/fmt.lib' }
     'pipeline-residency'  = @{ flags = ''; sources = ''; link = '' }
     'prewarm-budget'      = @{ flags = ''; sources = ''; link = '' }
+    'download-parts'      = @{ flags = ''; sources = ''; link = '' }
     'fsr-plan'            = @{ flags = '/Zc:preprocessor /I externals/FidelityFX-FSR/ffx-fsr'; sources = 'src/video_core/fsr.cpp'; link = '' }
     'command-recorder'    = @{ flags = $common; sources = ''; link = $commonLibs }
     'spsc-wake-queue'     = @{ flags = $common; sources = ''; link = $commonLibs }

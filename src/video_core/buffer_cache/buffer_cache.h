@@ -76,16 +76,17 @@ void BufferCache<P>::RunGarbageCollector() {
         --num_iterations;
         auto& buffer = slot_buffers[buffer_id];
         if (VideoCore::BufferDownloadsRead()) {
-            // GPU writes nobody read are still only on the GPU: download them at the next fence,
-            // as read pages are, and delete the buffer on a later pass instead of waiting now.
+            // GPU writes nobody read are still only on the GPU: download them once, at the next
+            // fence, and delete the buffer on a later pass instead of waiting now. The pages are
+            // not marked read: that would have every later fence download them too.
             const DAddr start = buffer.CpuAddr();
             const u64 size = buffer.SizeBytes();
             if (IsRegionGpuModified(start, size)) {
                 bool in_flight = false;
                 async_downloads.ForEachInRange(start, size, [&](DAddr, DAddr, s32) { in_flight = true; });
                 if (!in_flight) {
-                    memory_tracker.MarkRegionAsPreflushable(start, size);
                     gpu_modified_ranges.ForEachInRange(start, size, [&](DAddr lo, DAddr hi) {
+                        collector_downloads.Add(lo, hi - lo);
                         uncommitted_gpu_modified_ranges.Add(lo, hi - lo);
                     });
                     VideoCore::Perf::Add(VideoCore::Perf::Counter::BufferGcDeferred, 1);
@@ -339,6 +340,8 @@ std::optional<VideoCore::RasterizerDownloadArea> BufferCache<P>::GetFlushArea(DA
                     marked += hi > lo ? hi - lo : 0;
                 });
             flush_now = marked < aligned_size || VideoCore::ExactGpuReads();
+            VideoCore::Perf::Add(VideoCore::Perf::Counter::BufferFirstReadBytes,
+                                 aligned_size - (std::min)(marked, aligned_size));
         }
         memory_tracker.MarkRegionAsPreflushable(device_addr_start_aligned, aligned_size);
         area->preemtive = !flush_now;
@@ -369,6 +372,9 @@ template <class P>
 void BufferCache<P>::ClearDownload(DAddr device_addr, u64 size) {
     async_downloads.DeleteAll(device_addr, size);
     uncommitted_gpu_modified_ranges.Subtract(device_addr, size);
+    if (!collector_downloads.Empty()) {
+        collector_downloads.Subtract(device_addr, size);
+    }
     for (auto& interval_set : committed_gpu_modified_ranges) {
         interval_set.Subtract(device_addr, size);
     }
@@ -886,23 +892,26 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
                             total_size_bytes += (new_size + align - 1) & mask;
                             largest_copy = (std::max)(largest_copy, new_size);
                         };
-                        // The parts of [start, end) in pages the guest CPU has read; the rest
-                        // stays GPU-modified, for a read to flush.
+                        // The parts of [start, end) in pages the guest CPU has read, and those
+                        // the collector asked for; the rest stays GPU-modified, for a read to
+                        // flush.
                         const auto add_download = [&](DAddr start, DAddr end) {
                             if (!read_pages_only) {
                                 add_copy(start, end);
                                 return;
                             }
-                            u64 kept = 0;
-                            memory_tracker.ForEachPreflushableRange(
-                                start, end - start, [&](u64 read_start, u64 read_size) {
-                                    const DAddr lo = (std::max)(start, static_cast<DAddr>(read_start));
-                                    const DAddr hi = (std::min)(end, static_cast<DAddr>(read_start + read_size));
-                                    if (lo < hi) {
-                                        add_copy(lo, hi);
-                                        kept += hi - lo;
-                                    }
-                                });
+                            const u64 kept = ForEachDownloadPart(
+                                download_parts, start, end,
+                                [&](const auto& add) {
+                                    memory_tracker.ForEachPreflushableRange(
+                                        start, end - start, [&](u64 read_start, u64 read_size) {
+                                            add(read_start, read_start + read_size);
+                                        });
+                                },
+                                [&](const auto& add) {
+                                    collector_downloads.ForEachInRange(start, end - start, add);
+                                },
+                                add_copy);
                             skipped_bytes += (end - start) - kept;
                         };
 
@@ -931,6 +940,9 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
         second_copy.src_offset = static_cast<size_t>(buffer.CpuAddr()) + copy.src_offset;
         const DAddr orig_device_addr = static_cast<DAddr>(second_copy.src_offset);
         async_downloads.Add(orig_device_addr, copy.size);
+        if (!collector_downloads.Empty()) {
+            collector_downloads.Subtract(orig_device_addr, copy.size); // Once is enough.
+        }
         buffer.MarkUsage(copy.src_offset, copy.size);
         runtime.CopyBuffer(download_staging.buffer, buffer, copies, false);
         normalized_copies.push_back(second_copy);

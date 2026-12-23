@@ -39,6 +39,7 @@
  "unit-cache-pressure": "pass",
  "unit-command-recorder": "pass",
  "unit-descriptor-copy": "pass",
+ "unit-download-parts": "pass",
  "unit-fsr-plan": "pass",
  "unit-linked-shader-cache": "pass",
  "unit-memory-guard": "pass",

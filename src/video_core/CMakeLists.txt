@@ -97,6 +97,7 @@ add_library(video_core STATIC
     frame_trace.cpp
     perf_faults.cpp
     cpu_write_queue.h
+    buffer_cache/download_parts.h
     buffer_cache/download_shadow.h
     geometry_hunt.cpp
     geometry_hunt.h
