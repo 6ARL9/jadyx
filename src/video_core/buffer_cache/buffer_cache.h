@@ -1219,6 +1219,13 @@ void BufferCache<P>::BindHostIndexBuffer() {
             }
             runtime.SetVertexLimit(limit, static_cast<s64>(static_cast<s32>(draw_state.base_index)));
         }
+        if constexpr (requires { runtime.KeepIndexOrder(); }) {
+            // Indices the GPU wrote are not in the memory they would be rewritten from.
+            if (runtime.LastVertexFirst() && draw_state.inline_index_draw_indexes.empty() &&
+                IsRegionGpuModified(buffer.CpuAddr() + offset, size)) {
+                runtime.KeepIndexOrder();
+            }
+        }
         runtime.BindIndexBuffer(draw_state.topology, draw_state.index_buffer.format, draw_state.index_buffer.first, draw_state.index_buffer.count, buffer, offset, size);
     }
 }

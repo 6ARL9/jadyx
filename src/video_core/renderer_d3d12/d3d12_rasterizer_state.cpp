@@ -222,7 +222,9 @@ void RasterizerD3D12::BindDrawState(const GraphicsPipeline& pipeline,
     const bool emulates_tess = pipeline.TessPlan().Active();
     const D3D12_PRIMITIVE_TOPOLOGY d3d_topology =
         emulates_tess ? command_state.topology
-                      : MaxwellToD3D12::PrimitiveTopology(topology, regs.patch_vertices);
+        : buffer_runtime.LastVertexFirst()
+            ? D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST
+            : MaxwellToD3D12::PrimitiveTopology(topology, regs.patch_vertices);
     if (!command_state.valid || command_state.topology != d3d_topology) {
         cmd->IASetPrimitiveTopology(d3d_topology);
         command_state.topology = d3d_topology;

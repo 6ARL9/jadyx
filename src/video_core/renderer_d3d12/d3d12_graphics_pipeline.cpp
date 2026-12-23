@@ -1405,6 +1405,7 @@ void GraphicsPipeline::Configure(bool is_indexed, const PipelineBindContext& con
     // pipeline places differently than the last one must be bound again.
     BufferCacheRuntime& buffer_runtime = buffer_cache.runtime;
     buffer_runtime.SetVertexLayout(vertex_layout.get());
+    buffer_runtime.SetLastVertexFirst(last_vertex_first);
     if (const u32 rebind = buffer_runtime.RepackedVertexSlots() |
                            (vertex_layout ? vertex_layout->RepackMask() : 0U);
         rebind != 0) [[unlikely]] {

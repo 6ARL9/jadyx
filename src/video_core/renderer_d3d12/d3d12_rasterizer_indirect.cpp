@@ -121,6 +121,7 @@ void RasterizerD3D12::DrawIndirect() {
     buffer_cache.SetDrawIndirect(&params);
     // The draw counts live in GPU memory, so its indices cannot be rewritten here.
     buffer_runtime.SetIndexRestart(std::nullopt);
+    buffer_runtime.SetCanRewriteIndices(false);
     pipeline->Configure(params.is_indexed,
                         {*maxwell3d, *gpu_memory, buffer_cache, texture_cache, descriptor_queue,
                          sampler_heap, scheduler},
@@ -403,6 +404,7 @@ void RasterizerD3D12::DrawByteCount(const IndirectParams& params) {
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
     // With the indirect state set, Configure also synchronizes the byte count.
     PipelineBindings bindings;
+    buffer_runtime.SetCanRewriteIndices(false); // The vertex count lives in GPU memory.
     buffer_cache.SetDrawIndirect(&params);
     pipeline->Configure(false,
                         {*maxwell3d, *gpu_memory, buffer_cache, texture_cache, descriptor_queue,

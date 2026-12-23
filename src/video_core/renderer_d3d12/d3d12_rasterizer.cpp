@@ -575,6 +575,7 @@ void RasterizerD3D12::DrawRun(bool is_indexed, u32 instance_count,
     const auto& restart = maxwell3d->regs.primitive_restart;
     buffer_runtime.SetIndexRestart(restart.enabled != 0 ? std::optional<u32>{restart.index}
                                                         : std::nullopt);
+    buffer_runtime.SetCanRewriteIndices(true);
     pipeline->Configure(is_indexed,
                         {*maxwell3d, *gpu_memory, buffer_cache, texture_cache, descriptor_queue,
                          sampler_heap, scheduler},
@@ -659,7 +660,8 @@ void RasterizerD3D12::DrawRun(bool is_indexed, u32 instance_count,
         .runtime_first_vertex = is_indexed ? draw_state.base_index : draw_state.vertex_buffer.first,
     };
     const bool emulated_topology =
-        !is_indexed && BufferCacheRuntime::IsEmulatedTopology(draw_state.topology);
+        !is_indexed && (BufferCacheRuntime::IsEmulatedTopology(draw_state.topology) ||
+                        buffer_runtime.LastVertexFirst());
     hunt.Geometry(params.num_vertices, params.num_instances,
                   static_cast<u32>(draw_state.topology),
                   emulated_topology ? Hunt::EmulatedTopology : 0);

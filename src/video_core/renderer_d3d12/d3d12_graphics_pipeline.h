@@ -568,6 +568,16 @@ public:
         fragment_helpers = helpers;
     }
 
+    /// Whether its draws need the last vertex of each triangle first in the index list: the guest
+    /// takes flat inputs from the last one, D3D12 from the first.
+    void SetLastVertexFirst(bool value) noexcept {
+        last_vertex_first = value;
+    }
+
+    [[nodiscard]] bool LastVertexFirst() const noexcept {
+        return last_vertex_first;
+    }
+
     /// Whether the pipeline draws through a geometry shader generated for state D3D12 lacks.
     void SetGeneratesGeometry(bool value) noexcept {
         generates_geometry = value;
@@ -652,6 +662,7 @@ private:
     FragmentHelpers fragment_helpers{};
     std::optional<VertexTextureHandle> vertex_texture_handle;
     bool generates_geometry{};
+    bool last_vertex_first{};
     SharedDxilStages dxil; ///< Immutable linked bytecode shared across fixed-state PSOs.
     std::array<bool, NUM_STAGES> has_stage{};
     std::array<std::shared_ptr<const StageBindings>, NUM_STAGES> stage_infos;

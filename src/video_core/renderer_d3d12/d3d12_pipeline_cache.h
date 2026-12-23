@@ -64,6 +64,11 @@ bool UsesSkippedShader(const std::array<u64, 6>& unique_hashes);
 /// wrong. Set before boot (boot.cfg "drop_gs=", one line per hash).
 void SetGeometryDroppedShader(u64 unique_hash);
 
+/// Flat inputs of the last vertex of each triangle come from the order of the draw's indices, not
+/// from a generated geometry stage (d3d12_index_rotation.h says why). Set before boot (boot.cfg
+/// "provoking_by_index=1").
+void SetProvokingByIndex(bool enabled);
+
 /// Diagnostics: false keeps idle pipelines' PSOs resident unless memory is nearly exhausted, to
 /// tell a problem with rebuilt PSOs from one in what they draw. Set before boot (boot.cfg
 /// "pso_eviction=0").

@@ -26,6 +26,7 @@
 #include "video_core/renderer_d3d12/d3d12_vertex_realign.h"
 #include "video_core/renderer_d3d12/d3d12_descriptor_heap.h"
 #include "video_core/renderer_d3d12/d3d12_draw_metrics.h"
+#include "video_core/renderer_d3d12/d3d12_index_rotation.h"
 #include "video_core/renderer_d3d12/d3d12_resource_utils.h"
 #include "video_core/renderer_d3d12/d3d12_scheduler.h"
 #include "video_core/renderer_d3d12/d3d12_texture_cache.h"
@@ -902,7 +903,7 @@ void BufferCacheRuntime::BindIndexBuffer(PrimitiveTopology topology, IndexFormat
     rewritten_count.reset();
     if (trace_buffers) {
         const bool rewritten = IsEmulatedTopology(topology) || format == IndexFormat::UnsignedByte ||
-                               NeedsRestartRewrite(format);
+                               NeedsRestartRewrite(format) || last_vertex_first;
         trace_buffers->push_back({.kind = rewritten ? TracedBuffer::Kind::RewrittenIndex
                                                     : TracedBuffer::Kind::Index,
                                   .buffer = &buffer, .offset = offset, .size = size,
@@ -913,7 +914,7 @@ void BufferCacheRuntime::BindIndexBuffer(PrimitiveTopology topology, IndexFormat
     const u64 byte_offset = offset + static_cast<u64>(first) * index_size;
     const u32 index_limit = CheckIndexRange(topology, buffer, byte_offset, num_indices, index_size);
     if (index_limit == 0 && !IsEmulatedTopology(topology) && format != IndexFormat::UnsignedByte &&
-        !NeedsRestartRewrite(format)) {
+        !NeedsRestartRewrite(format) && !last_vertex_first) {
         buffer.Transition(D3D12_RESOURCE_STATE_GENERIC_READ);
         pending_index = D3D12_INDEX_BUFFER_VIEW{
             .BufferLocation = buffer.Address() + offset,
@@ -934,7 +935,7 @@ void BufferCacheRuntime::BindIndexBuffer(PrimitiveTopology topology, IndexFormat
     }
     const IndexRewriteCache::Key key{.buffer_id = buffer.Id(), .offset = byte_offset,
                                      .count = num_indices, .format = static_cast<u8>(index_size),
-                                     .topology = static_cast<u8>(topology),
+                                     .topology = RewriteTopology(topology),
                                      .restart = index_restart.value_or(0),
                                      .has_restart = index_restart.has_value(),
                                      .index_limit = index_limit};
@@ -990,6 +991,9 @@ void BufferCacheRuntime::BindIndexBuffer(PrimitiveTopology topology, IndexFormat
         AssembleTopology(topology, num_indices, read, rewrite_scratch);
         if (index_limit != 0) {
             DropOutOfRange(topology, rewrite_scratch, index_limit, cut, index_restart.has_value());
+        }
+        if (last_vertex_first) {
+            RotateRewrite(topology, index_restart ? std::optional<u32>{cut} : std::nullopt);
         }
         entry = &rewrite_cache.Obtain(key);
         entry->generation = buffer.Generation();
@@ -1147,18 +1151,36 @@ bool BufferCacheRuntime::NeedsRestartRewrite(IndexFormat format) const noexcept 
 void BufferCacheRuntime::EmulateTopology(PrimitiveTopology topology, u32 first, u32 count) {
     // A generated list depends on nothing but the draw: no generation, no source bytes.
     const IndexRewriteCache::Key key{.buffer_id = 0, .offset = first, .count = count,
-                                     .format = 0, .topology = static_cast<u8>(topology)};
+                                     .format = 0, .topology = RewriteTopology(topology)};
     IndexRewriteCache::Entry* entry = rewrite_cache.Find(key);
     if (entry) {
         VideoCore::Perf::Add(VideoCore::Perf::Counter::IndexRewriteReuses, 1);
     } else {
         AssembleTopology(topology, count, [first](u32 i) { return first + i; }, rewrite_scratch);
+        if (last_vertex_first) {
+            RotateRewrite(topology, std::nullopt);
+        }
         entry = &rewrite_cache.Obtain(key);
         entry->SetRewrite(rewrite_scratch, first + count > 0xFFFF);
         rewrite_cache.Account();
         VideoCore::Perf::Add(VideoCore::Perf::Counter::IndexRewrites, 1);
     }
     BindRewrittenIndices(*entry);
+}
+
+void BufferCacheRuntime::RotateRewrite(PrimitiveTopology topology, std::optional<u32> cut) {
+    switch (topology) {
+    case PrimitiveTopology::TriangleStrip:
+        StripToRotatedTriangles(rewrite_scratch, cut, rotation_scratch);
+        break;
+    case PrimitiveTopology::Triangles:
+        RotateTriangles(rewrite_scratch, cut);
+        break;
+    default:
+        // Assembled above in whole triangles, cuts included.
+        RotateTriangles(rewrite_scratch);
+        break;
+    }
 }
 
 void BufferCacheRuntime::BindRewrittenIndices(IndexRewriteCache::Entry& entry) {

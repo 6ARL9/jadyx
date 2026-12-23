@@ -217,6 +217,17 @@ public:
     /// cannot leave the new command list without them.
     /// The restart index of the next indexed draws, empty when restart is off.
     void SetIndexRestart(std::optional<u32> value) noexcept { index_restart = value; }
+    /// The draw's triangles are drawn from a list with their last vertex first, which D3D12 takes
+    /// flat inputs from (GraphicsPipeline::LastVertexFirst). Set before the index buffer is bound.
+    void SetLastVertexFirst(bool value) noexcept {
+        last_vertex_first = value && can_rewrite_indices;
+    }
+    /// Whether the draw is one from such a list: its topology is a triangle list then.
+    [[nodiscard]] bool LastVertexFirst() const noexcept { return last_vertex_first; }
+    /// Leaves the indices of this draw as they are: the CPU does not have them.
+    void KeepIndexOrder() noexcept { last_vertex_first = false; }
+    /// False for indirect draws: the counts live in GPU memory, so indices stay as they are.
+    void SetCanRewriteIndices(bool value) noexcept { can_rewrite_indices = value; }
     /// Vertices the largest per-vertex stream of the next indexed draw holds (0: unknown) and
     /// its base vertex: indices past them fetch zeros (out-of-range check and fix).
     void SetVertexLimit(u32 limit, s64 base) noexcept {
@@ -313,6 +324,12 @@ public:
     [[nodiscard]] static bool IsEmulatedTopology(PrimitiveTopology topology) noexcept;
 
 private:
+    /// Puts the last vertex of each triangle in rewrite_scratch first (SetLastVertexFirst).
+    void RotateRewrite(PrimitiveTopology topology, std::optional<u32> cut);
+    /// The topology of an IndexRewriteCache key: rotated lists are not the plain ones.
+    [[nodiscard]] u8 RewriteTopology(PrimitiveTopology topology) const noexcept {
+        return static_cast<u8>(static_cast<u32>(topology) | (last_vertex_first ? 0x80U : 0U));
+    }
     /// Uploads indices to staging memory and binds them as a 32-bit or 16-bit index buffer.
     void BindRewrittenIndices(IndexRewriteCache::Entry& entry);
     /// Binds the copy VertexRealigner makes of a stream the input assembler cannot fetch where
@@ -387,8 +404,11 @@ private:
     std::array<D3D12_VERTEX_BUFFER_VIEW, VideoCommon::NUM_VERTEX_BUFFERS> last_vertex{};
     std::optional<u32> rewritten_count;
     std::optional<u32> index_restart;
+    bool last_vertex_first{};
+    bool can_rewrite_indices{true};
     std::array<TransformFeedbackBinding, 4> transform_feedback{};
     std::vector<u32> rewrite_scratch;
+    std::vector<u32> rotation_scratch;
     IndexRewriteCache rewrite_cache;
     u64 next_buffer_id{1};
     struct RecycledBuffer {

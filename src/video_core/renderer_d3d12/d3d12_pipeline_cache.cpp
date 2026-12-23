@@ -92,6 +92,7 @@ bool HasShaderHash(const std::array<std::atomic<u64>, 4>& slots, u64 unique_hash
     return false;
 }
 std::atomic_bool pipeline_eviction{true};
+std::atomic_bool provoking_by_index{false}; ///< SetProvokingByIndex
 std::atomic_bool pipeline_prewarm{true};
 std::atomic<u32> pipeline_boot_max{static_cast<u32>(HotPipelineSet::MAX_PREWARM)};
 std::atomic<u64> pipeline_prewarm_free{PipelineResidencyPolicy::PLENTY_FREE};
@@ -333,6 +334,8 @@ struct PrimitiveGeometry {
     Kind kind{Kind::None};
     /// Generic with the pixels from the line's start, for the fragment program's stipple.
     std::optional<u32> stipple_generic;
+    /// No stage: the draw's index list names the last vertex first (SetProvokingByIndex).
+    bool last_vertex_first{};
 };
 
 PointGeometry PlanPointGeometry(std::span<Shader::IR::Program> programs,
@@ -415,8 +418,10 @@ u16 EmulatedViewportSwizzle(u16 swizzle) {
     return swizzle == IDENTITY ? 0 : swizzle;
 }
 
+/// splits_draws: each draw is recorded in parts of the guest's own index list.
 PrimitiveGeometry PlanPrimitiveGeometry(std::span<Shader::IR::Program> programs,
-                                        const GraphicsPipelineCacheKey& key, bool excluded) {
+                                        const GraphicsPipelineCacheKey& key, bool excluded,
+                                        bool splits_draws) {
     using Shader::IR::Attribute;
     using Kind = PrimitiveGeometry::Kind;
     PrimitiveGeometry plan;
@@ -456,7 +461,11 @@ PrimitiveGeometry PlanPrimitiveGeometry(std::span<Shader::IR::Program> programs,
         for (u32 index = 0; index < Shader::IR::NUM_GENERICS; ++index) {
             if (fragment.interpolation[index] == Shader::Interpolation::Flat &&
                 fragment.loads.Generic(index) && vertex.stores.Generic(index)) {
-                plan.kind = Kind::ProvokingLast;
+                plan.last_vertex_first =
+                    provoking_by_index.load(std::memory_order_relaxed) && !splits_draws &&
+                    MaxwellToD3D12::PrimitiveTopologyType(key.state.topology) ==
+                        D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+                plan.kind = plan.last_vertex_first ? Kind::None : Kind::ProvokingLast;
                 break;
             }
         }
@@ -813,6 +822,10 @@ bool UsesSkippedShader(const std::array<u64, 6>& unique_hashes) {
 
 void SetGeometryDroppedShader(u64 unique_hash) {
     AddShaderHash(gs_dropped_shaders, unique_hash);
+}
+
+void SetProvokingByIndex(bool enabled) {
+    provoking_by_index.store(enabled, std::memory_order_relaxed);
 }
 
 void SetPipelineEviction(bool enabled) {
@@ -2017,7 +2030,8 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     const PrimitiveGeometry primitive_geometry = PlanPrimitiveGeometry(
         programs, key,
         point_geometry.enabled || drops_geometry || captures_xfb ||
-            layer_source_program != nullptr);
+            layer_source_program != nullptr,
+        vertex_texture_handle.has_value());
     const bool generates_geometry{point_geometry.enabled ||
                                   primitive_geometry.kind != PrimitiveGeometry::Kind::None};
     const bool has_any_geometry{has_geometry_stage || generates_geometry};
@@ -2296,6 +2310,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
                                                        lower_noperspective_mask, tess_plan);
     pipeline->SetFragmentHelpers(fragment_helpers);
     pipeline->SetGeneratesGeometry(generates_geometry);
+    pipeline->SetLastVertexFirst(primitive_geometry.last_vertex_first);
     pipeline->SetVertexTextureHandle(vertex_texture_handle);
     return pipeline;
 
