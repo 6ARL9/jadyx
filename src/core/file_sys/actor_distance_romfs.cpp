@@ -23,8 +23,8 @@ constexpr std::string_view FILE_NAME = "ActorInfo.product.sbyml";
 
 using Overlays = std::shared_ptr<const std::vector<Overlay>>;
 
-std::mutex mutex;
-Percents wanted;
+std::mutex state_mutex;
+Percents configured;
 /// The game may open its RomFS more than once; compressing takes a good part of a second.
 struct Cache {
     Percents percents;
@@ -32,7 +32,7 @@ struct Cache {
     FileLocation file;
     Overlays overlays;
 };
-std::optional<Cache> cache;
+std::optional<Cache> built;
 
 /// The RomFS with other bytes in some places, and maybe more after its end.
 class OverlaidFile final : public VfsFile {
@@ -147,16 +147,16 @@ Overlays Build(const VfsFile& romfs, const FileLocation& file, const Percents& p
 } // Anonymous namespace
 
 void SetPercents(const Percents& percents) {
-    const std::scoped_lock lock{mutex};
-    wanted = percents;
+    const std::scoped_lock lock{state_mutex};
+    configured = percents;
 }
 
 VirtualFile Wrap(VirtualFile romfs, u64 title_id) {
     if (title_id != TITLE_ID || romfs == nullptr) {
         return romfs;
     }
-    const std::scoped_lock lock{mutex};
-    if (!wanted.Any()) {
+    const std::scoped_lock lock{state_mutex};
+    if (!configured.Any()) {
         return romfs;
     }
     const auto file = FindFile(
@@ -169,14 +169,14 @@ VirtualFile Wrap(VirtualFile romfs, u64 title_id) {
         return romfs;
     }
     const u64 romfs_size = romfs->GetSize();
-    if (!cache || cache->percents != wanted || cache->romfs_size != romfs_size ||
-        cache->file != *file) {
-        cache = Cache{wanted, romfs_size, *file, Build(*romfs, *file, wanted)};
+    if (!built || built->percents != configured || built->romfs_size != romfs_size ||
+        built->file != *file) {
+        built = Cache{configured, romfs_size, *file, Build(*romfs, *file, configured)};
     }
-    if (cache->overlays == nullptr) {
+    if (built->overlays == nullptr) {
         return romfs;
     }
-    return std::make_shared<OverlaidFile>(std::move(romfs), cache->overlays);
+    return std::make_shared<OverlaidFile>(std::move(romfs), built->overlays);
 }
 
 } // namespace FileSys::ActorDistance
