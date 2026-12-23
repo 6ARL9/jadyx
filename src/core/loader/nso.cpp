@@ -7,7 +7,10 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cstring>
+#include <mutex>
 #include <span>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "common/common_funcs.h"
@@ -23,6 +26,7 @@
 #include "core/hle/kernel/k_page_table.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_thread.h"
+#include "core/loader/code_references.h"
 #include "core/loader/nso.h"
 #include "core/memory.h"
 
@@ -66,6 +70,50 @@ FileType AppLoader_NSO::IdentifyType(const FileSys::VirtualFile& in_file) {
     }
 
     return FileType::NSO;
+}
+
+namespace {
+std::mutex code_references_mutex;
+std::string code_references; ///< SetCodeReferences
+
+void LogCodeReferences(const Kernel::CodeSet& codeset) {
+    std::string texts;
+    {
+        const std::scoped_lock lock{code_references_mutex};
+        texts = code_references;
+    }
+    if (texts.empty()) {
+        return;
+    }
+    constexpr std::size_t MOST = 24; ///< per string: each takes a few lines of the log
+    constexpr std::size_t BEFORE = 48 * 4;
+    constexpr std::size_t AFTER = 112 * 4;
+    const std::span<const u8> image{codeset.memory.data(), codeset.memory.size()};
+    const auto& code = codeset.CodeSegment();
+    const std::size_t begin = code.offset;
+    const std::size_t end = (std::min<std::size_t>)(begin + code.size, image.size());
+    while (!texts.empty()) {
+        const std::size_t comma = (std::min)(texts.find(','), texts.size());
+        const std::string text = texts.substr(0, comma);
+        texts.erase(0, comma + 1);
+        const auto found =
+            CodeReferences::Find(image, begin, end, CodeReferences::FindText(image, text));
+        LOG_INFO(Loader, "Code references: \"{}\": {} uses and calls", text, found.size());
+        for (std::size_t i = 0; i < found.size() && i < MOST; ++i) {
+            const auto& [at, call] = found[i];
+            const std::size_t from = at >= begin + BEFORE ? at - BEFORE : begin;
+            const std::size_t to = (std::min)(at + AFTER, end);
+            LOG_INFO(Loader, "Code references: \"{}\" {} at {:#x}, from {:#x}: {}", text,
+                     call ? "call" : "use", at, from,
+                     Common::HexToString(image.subspan(from, to - from)));
+        }
+    }
+}
+} // Anonymous namespace
+
+void SetCodeReferences(std::string texts) {
+    const std::scoped_lock lock{code_references_mutex};
+    code_references = std::move(texts);
 }
 
 std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::System& system, const FileSys::VfsFile& nso_file, VAddr load_base, bool should_pass_arguments, bool load_into_process, std::optional<FileSys::PatchManager> pm, std::vector<Core::NCE::Patcher>* patches, s32 patch_index) {
@@ -259,6 +307,10 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
         if (!cheats.empty()) {
             system.RegisterCheatList(cheats, nso_header.build_id, load_base, image_size);
         }
+    }
+
+    if (name == "main" && load_into_process) {
+        LogCodeReferences(codeset);
     }
 
     // Load codeset for current process

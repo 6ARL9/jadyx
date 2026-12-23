@@ -480,7 +480,9 @@ struct BootConfig {
     bool guest_clock_follow_interval{};
     /// "actor_distance=animals,enemies,objects": percents (100-300) of the distance at which Breath
     /// of the Wild shows each kind of actor (FileSys::ActorDistance).
-    std::optional<FileSys::ActorDistance::Percents> actor_distance;
+    /// "actor_first_px=animals,enemies,objects": also so far that an actor is no taller than that
+    /// many lines of a 1080p picture when it first shows (6-200).
+    FileSys::ActorDistance::Settings actor_distance;
     /// "tiny_reads_exact=1" (VideoCore::SetTinyReadsExact).
     bool tiny_reads_exact{};
     /// "exact_gpu_reads=0|1", over the game's own setting (VideoCore::SetExactGpuReads).
@@ -709,6 +711,12 @@ struct BootConfig {
     /// "texture_age_by_time=1": short of memory, how long an unused texture stays counts in time
     /// and not in frames once a game runs under 30 fps (D3D12::SetTextureAgeByTime).
     bool texture_age_by_time{};
+    /// "provoking_by_index=1": flat inputs of the last vertex of each triangle through the order of
+    /// the indices, instead of a generated geometry stage (D3D12::SetProvokingByIndex).
+    bool provoking_by_index{};
+    /// Diagnostics: "guest_code_refs=text,text": the game's instructions around each use of those
+    /// strings go to the log when it loads (Loader::SetCodeReferences).
+    std::string guest_code_refs;
     /// "texture_large_keep_s=N": textures of 8 MiB and more stay N seconds after their last use
     /// unless memory is critical (D3D12::SetLargeTextureKeep). 0: like any other.
     u32 texture_large_keep_s{};

@@ -24,10 +24,10 @@ constexpr std::string_view FILE_NAME = "ActorInfo.product.sbyml";
 using Overlays = std::shared_ptr<const std::vector<Overlay>>;
 
 std::mutex state_mutex;
-Percents configured;
+Settings configured;
 /// The game may open its RomFS more than once; compressing takes a good part of a second.
 struct Cache {
-    Percents percents;
+    Settings settings;
     u64 romfs_size;
     FileLocation file;
     Overlays overlays;
@@ -99,7 +99,7 @@ private:
     std::size_t size;
 };
 
-Overlays Build(const VfsFile& romfs, const FileLocation& file, const Percents& percents) {
+Overlays Build(const VfsFile& romfs, const FileLocation& file, const Settings& settings) {
     const auto start = std::chrono::steady_clock::now();
     if (file.size > Common::Yaz0::MAX_SIZE) {
         LOG_WARNING(Loader, "Actor distances: {} is {} bytes, left alone", FILE_NAME, file.size);
@@ -111,7 +111,7 @@ Overlays Build(const VfsFile& romfs, const FileLocation& file, const Percents& p
         LOG_WARNING(Loader, "Actor distances: {} could not be read, left alone", FILE_NAME);
         return nullptr;
     }
-    const auto stats = Scale(*byml, percents);
+    const auto stats = Scale(*byml, settings);
     if (!stats) {
         LOG_WARNING(Loader, "Actor distances: {} is not laid out as expected, left alone",
                     FILE_NAME);
@@ -127,16 +127,21 @@ Overlays Build(const VfsFile& romfs, const FileLocation& file, const Percents& p
     }
     for (const auto& [profile, group] : stats->profiles) {
         LOG_INFO(Loader,
-                 "Actor distances: profile {} ({}...): {} actors, {} changed, {} with a far model, "
-                 "the game's distance {:.0f}-{:.0f} (mean {:.0f})",
-                 profile, group.example, group.actors, group.changed, group.with_far_model, group.nearest,
-                 group.farthest, group.sum / group.actors);
+                 "Actor distances: profile {} ({}...): {} actors, {} of them with a distance, "
+                 "{:.0f}-{:.0f} (mean {:.0f}), {} changed, {} given one, {} with a far model",
+                 profile, group.example, group.actors, group.with_distance, group.nearest,
+                 group.farthest,
+                 group.with_distance != 0 ? group.sum / group.with_distance : 0.0, group.changed,
+                 group.given, group.with_far_model);
     }
     LOG_INFO(Loader,
-             "Actor distances: {} of {} actors changed (animals {} %, enemies {} %, objects {} %); "
-             "{} -> {} bytes compressed ({}), {} ms",
-             stats->changed, stats->actors, percents.animals, percents.enemies, percents.objects,
-             file.size, packed.size(), packed.size() <= file.size ? "in place" : "moved to the end",
+             "Actor distances: {} of {} actors changed and {} given one (animals {} %, enemies "
+             "{} %, objects {} %, first seen {}/{}/{} lines tall); {} bytes, {} -> {} compressed "
+             "({}), {} ms",
+             stats->changed, stats->actors, stats->given, settings.percents.animals,
+             settings.percents.enemies, settings.percents.objects, settings.first_pixels.animals,
+             settings.first_pixels.enemies, settings.first_pixels.objects, byml->size(), file.size,
+             packed.size(), packed.size() <= file.size ? "in place" : "moved to the end",
              std::chrono::duration_cast<std::chrono::milliseconds>(
                  std::chrono::steady_clock::now() - start)
                  .count());
@@ -146,9 +151,9 @@ Overlays Build(const VfsFile& romfs, const FileLocation& file, const Percents& p
 
 } // Anonymous namespace
 
-void SetPercents(const Percents& percents) {
+void Configure(const Settings& settings) {
     const std::scoped_lock lock{state_mutex};
-    configured = percents;
+    configured = settings;
 }
 
 VirtualFile Wrap(VirtualFile romfs, u64 title_id) {
@@ -169,7 +174,7 @@ VirtualFile Wrap(VirtualFile romfs, u64 title_id) {
         return romfs;
     }
     const u64 romfs_size = romfs->GetSize();
-    if (!built || built->percents != configured || built->romfs_size != romfs_size ||
+    if (!built || built->settings != configured || built->romfs_size != romfs_size ||
         built->file != *file) {
         built = Cache{configured, romfs_size, *file, Build(*romfs, *file, configured)};
     }

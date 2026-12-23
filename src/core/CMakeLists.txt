@@ -1171,6 +1171,7 @@ add_library(core STATIC
     loader/nca.h
     loader/nro.cpp
     loader/nro.h
+    loader/code_references.h
     loader/nso.cpp
     loader/nso.h
     loader/nsp.cpp

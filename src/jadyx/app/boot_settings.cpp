@@ -37,6 +37,7 @@
 #include "core/hle/service/nvdrv/devices/nvdisp_disp0.h"
 #include "core/hle/service/nvdrv/devices/nvhost_ctrl.h"
 #include "core/loader/loader.h"
+#include "core/loader/nso.h"
 #include "common/windows/sampling_profiler.h"
 #include "dynarmic/interface/code_memory.h"
 #include "dynarmic/interface/jit_profile.h"
@@ -373,8 +374,8 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     SetRomDiskCacheKeep(config.rom_cache_keep);
     SetRomDiskCacheMiB(config.rom_cache_mib);
     Service::FileSystem::storage_read_pacing.store(config.read_pacing, std::memory_order_relaxed);
-    FileSys::ActorDistance::SetPercents(
-        config.actor_distance.value_or(FileSys::ActorDistance::Percents{}));
+    FileSys::ActorDistance::Configure(config.actor_distance);
+    Loader::SetCodeReferences(config.guest_code_refs);
     Tegra::Texture::SetParallelUnswizzle(config.parallel_unswizzle);
     D3D12::SetTextureMemoryCap(u64{config.texture_cap_mib} << 20);
     D3D12::SetTextureMemoryLine(
@@ -437,6 +438,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     D3D12::SetCloseProbeEnabled(config.close_probe);
     D3D12::SetPipelineEviction(config.pso_eviction);
     D3D12::SetPipelinePrewarm(config.pso_prewarm);
+    D3D12::SetProvokingByIndex(config.provoking_by_index);
     D3D12::SetPipelineBootMax(config.pso_boot_max);
     D3D12::SetPipelinePrewarmFree(config.pso_prewarm_free_mib);
     D3D12::SetTexturePressureMib(config.texture_pressure_mib);

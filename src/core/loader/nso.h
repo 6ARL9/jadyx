@@ -8,6 +8,7 @@
 
 #include <array>
 #include <optional>
+#include <string>
 #include <type_traits>
 #include "common/common_types.h"
 #include "common/swap.h"
@@ -38,6 +39,10 @@ struct NSOSegmentHeader {
     };
 };
 static_assert(sizeof(NSOSegmentHeader) == 0x10, "NsoSegmentHeader has incorrect size.");
+
+/// Diagnostics: the instructions around each use of these strings (separated by commas) in the
+/// main module of the next program go to the log (code_references.h). Empty: none.
+void SetCodeReferences(std::string texts);
 
 struct NSOHeader {
     using SHA256Hash = std::array<u8, 0x20>;

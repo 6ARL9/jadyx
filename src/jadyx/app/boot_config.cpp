@@ -485,13 +485,45 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 continue;
             }
             if (line.starts_with("actor_distance=")) {
+                namespace Actors = FileSys::ActorDistance;
                 const std::string value = line.substr(15);
-                config.actor_distance = FileSys::ActorDistance::Parse(value);
-                WriteDiag(config.actor_distance
-                              ? "boot.cfg: distance of animals, enemies and objects at " + value +
-                                    " % of the game's"
-                              : std::string{"boot.cfg: invalid actor_distance (three percents of "
-                                            "100-300: animals,enemies,objects), ignored"});
+                const auto percents =
+                    Actors::Parse(value, Actors::MIN_PERCENT, Actors::MAX_PERCENT);
+                if (percents) {
+                    config.actor_distance.percents = *percents;
+                    WriteDiag("boot.cfg: distance of animals, enemies and objects at " + value +
+                              " % of the game's");
+                } else {
+                    WriteDiag("boot.cfg: invalid actor_distance (three percents of 100-300: "
+                              "animals,enemies,objects), ignored");
+                }
+                continue;
+            }
+            if (line.starts_with("actor_first_px=")) {
+                namespace Actors = FileSys::ActorDistance;
+                const std::string value = line.substr(15);
+                const auto pixels = Actors::Parse(value, Actors::MIN_PIXELS, Actors::MAX_PIXELS);
+                if (pixels) {
+                    config.actor_distance.first_pixels = *pixels;
+                    WriteDiag("boot.cfg: animals, enemies and objects first seen at most " + value +
+                              " lines tall");
+                } else {
+                    WriteDiag("boot.cfg: invalid actor_first_px (three heights of 6-200 lines: "
+                              "animals,enemies,objects), ignored");
+                }
+                continue;
+            }
+            if (line == "provoking_by_index=0" || line == "provoking_by_index=1") {
+                config.provoking_by_index = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: flat inputs of a triangle's last vertex through "} +
+                          (config.provoking_by_index ? "the order of the indices"
+                                                     : "a generated geometry stage"));
+                continue;
+            }
+            if (line.starts_with("guest_code_refs=")) {
+                config.guest_code_refs = line.substr(16);
+                WriteDiag("boot.cfg: the game's code around " + config.guest_code_refs +
+                          " goes to the log");
                 continue;
             }
             if (line.starts_with("guest_clock_frame_ms=")) {

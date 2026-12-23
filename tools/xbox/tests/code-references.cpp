@@ -1,0 +1,47 @@
+// SPDX-FileCopyrightText: Copyright 2026 Jadyx Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Finds a string's uses, and the calls to the function around them, in a made-up A64 image.
+// clang++ -std=c++20 -I src tools/xbox/tests/code-references.cpp && ./a.out
+
+#include <cstdio>
+#include <cstdlib>
+
+#include "core/loader/code_references.h"
+
+#define CHECK(...)                                                                                 \
+    do {                                                                                           \
+        if (!(__VA_ARGS__)) {                                                                      \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #__VA_ARGS__);                     \
+            std::exit(1);                                                                          \
+        }                                                                                          \
+    } while (0)
+
+int main() {
+    using namespace Loader::CodeReferences;
+    std::vector<u8> image(0x8000);
+    const auto put = [&](std::size_t at, u32 word) { std::memcpy(image.data() + at, &word, 4); };
+    const auto address = [&](std::size_t at, std::size_t gap, std::size_t target, u32 reg) {
+        const s64 pages = (static_cast<s64>(target >> 12)) - static_cast<s64>(at >> 12);
+        const u32 imm = static_cast<u32>(pages) & 0x1FFFFF;
+        put(at, 0x90000000 | (imm & 3) << 29 | (imm >> 2) << 5 | reg);
+        put(at + gap, 0x91000000 | static_cast<u32>(target & 0xFFF) << 10 | reg << 5 | reg);
+    };
+    std::memcpy(image.data() + 0x6123, "distance", 8);     // after a zero, ends in one
+    std::memcpy(image.data() + 0x6200, "farDistance", 11); // not a whole match
+    std::memcpy(image.data() + 0x0010, "distance", 8);     // another copy, before the code
+    const auto texts = FindText(image, "distance");
+    CHECK(texts == std::vector<std::size_t>{0x10, 0x6123});
+    address(0x2040, 4, 0x6123, 1);
+    address(0x3080, 12, 0x10, 5); // a page behind
+    address(0x4000, 4, 0x6200, 1); // another string
+    put(0x5000, 0x94000000 | ((0x2020 - 0x5000) / 4 & 0x3FFFFFF)); // back to the first function
+    put(0x1000, 0x94000000 | ((0x3078 - 0x1000) / 4 & 0x3FFFFFF)); // ahead to the second
+    put(0x1004, 0x94000000 | ((0x4000 - 0x1004) / 4 & 0x3FFFFFF)); // to a third, of no interest
+    const auto found = Find(image, 0x1000, 0x6000, texts);
+    CHECK(found.size() == 4);
+    CHECK(found[0].at == 0x2044 && !found[0].call && found[1].at == 0x308C && !found[1].call);
+    CHECK(found[2].at == 0x1000 && found[2].call && found[3].at == 0x5000 && found[3].call);
+    CHECK(Find(image, 0x1000, 0x6000, {}).empty());
+    std::puts("PASS");
+}
