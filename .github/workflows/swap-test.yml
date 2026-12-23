@@ -1,0 +1,19 @@
+name: Guest swap test
+on:
+  push:
+    branches: [test/guest-swap]
+jobs:
+  permafrost:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        lanes: [4, 12]
+        n: [1, 2, 3]
+    env:
+      LANES: ${{ matrix.lanes }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./tools/xbox/tests/run-permafrost.ps1
+        shell: pwsh

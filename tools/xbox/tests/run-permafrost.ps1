@@ -20,7 +20,7 @@ void* DynamicLibrary::GetSymbolAddress(const char* name) const {
 '@ -Encoding ascii
 $swapCommands = @('@echo off', ('call "' + $swapVs + '\VC\Auxiliary\Build\vcvarsall.bat" x64'),
     'if errorlevel 1 exit /b 1',
-    'cl /nologo /O2 /MD /std:c++20 /EHsc /utf-8 /W4 /WX /Isrc tools\xbox\tests\permafrost.cpp test-results\permafrost\dynamic_library.cpp /Fotest-results\permafrost\ /Fetest-results\permafrost\permafrost.exe',
+    'cl /nologo /O2 /MD /std:c++20 /EHsc /utf-8 /W4 /WX /DJADYX_LANES=%LANES% /Isrc tools\xbox\tests\permafrost.cpp test-results\permafrost\dynamic_library.cpp /Fotest-results\permafrost\ /Fetest-results\permafrost\permafrost.exe',
     'if errorlevel 1 exit /b 1',
     'test-results\permafrost\permafrost.exe',
     'if not %errorlevel% == 0 echo exit code %errorlevel% & exit /b 1')

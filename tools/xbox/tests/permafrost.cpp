@@ -800,7 +800,7 @@ struct PlainReader {
 // short. Returns the pages that came out wrong.
 u64 SaveSession(const std::vector<u32>& version, size_t pages, bool copy_pages, CopiedPages& copied) {
     constexpr size_t BLOCK = 256; // pages
-    constexpr int LANES = 8;
+    constexpr int LANES = JADYX_LANES;
     std::atomic<size_t> cursor{0};
     std::atomic<u64> wrong{0};
     std::atomic<bool> stop{false};
@@ -860,7 +860,7 @@ void TestCopyPages(std::vector<u32>& version) {
     u64 copy_wrong = 0;
     CopiedPages plain;
     CopiedPages copied;
-    for (int round = 0; round < 6; ++round) {
+    for (int round = 0; round < 60; ++round) {
         Drain(128 * MiB, Urgency::Emergency);
         plain_wrong += SaveSession(version, USED, false, plain);
         Drain(128 * MiB, Urgency::Emergency);
@@ -868,7 +868,7 @@ void TestCopyPages(std::vector<u32>& version) {
         copy_wrong += SaveSession(version, USED, true, copied);
         assert(GetStats().swap_ins == swap_ins); // nothing was read back into memory
     }
-    std::printf("saving a session, 6 times each: ordinary reads %llu wrong pages, CopyPages %llu; it "
+    std::printf("saving a session, 60 times each: ordinary reads %llu wrong pages, CopyPages %llu; it "
                 "took %llu pages from disk and found %llu untouched\n",
                 static_cast<unsigned long long>(plain_wrong),
                 static_cast<unsigned long long>(copy_wrong),
@@ -876,7 +876,7 @@ void TestCopyPages(std::vector<u32>& version) {
                 static_cast<unsigned long long>(copied.untouched));
     assert(copy_wrong == 0);
     assert(copied.from_disk > 0);
-    assert(copied.untouched >= 6 * GRANULE_PAGES);
+    assert(copied.untouched >= 60 * GRANULE_PAGES);
     std::vector<u8> out(PAGE_SIZE);
     CopiedPages none;
     assert(CopyPages(out.data(), 1, out.data(), g_decommit, none) == CopyResult::NotCovered);
