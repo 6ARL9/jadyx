@@ -38,6 +38,11 @@ enum class SourceColor : u8 {
 /// The smallest target the pass is looked for in: below it a full-screen draw is a step of an
 /// effect (bloom, reflections), not the picture.
 inline constexpr u32 MIN_TARGET_HEIGHT = 720;
+/// And the smallest picture a game draws, at its lowest dynamic resolution. Breath of the Wild also
+/// enlarges a blurred 640x360 copy of it to 1280x720, behind its menu: a step of an effect, which
+/// gains nothing from being sharpened, and which had the pass make its targets again at another
+/// size each time the menu opened and closed.
+inline constexpr u32 MIN_SOURCE_HEIGHT = 540;
 /// EASU's range (ffx_fsr1.h: up to 4x the area), and what is worth a pass.
 inline constexpr f32 MIN_SCALE = 1.02f;
 inline constexpr f32 MAX_SCALE = 2.0f;
@@ -74,7 +79,7 @@ enum class Verdict : u8 {
 
 [[nodiscard]] inline Verdict Decide(const Draw& draw) noexcept {
     if (!CoversWithFewVertices(draw.vertices, draw.instances) || draw.source_width == 0 ||
-        draw.source_height == 0 || draw.target_height < MIN_TARGET_HEIGHT) {
+        draw.source_height < MIN_SOURCE_HEIGHT || draw.target_height < MIN_TARGET_HEIGHT) {
         return Verdict::OtherDraw;
     }
     // The draw covers its whole target: a picture shown in a corner is not the game's frame.

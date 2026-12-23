@@ -93,10 +93,30 @@ int main() {
     bloom.viewport_width = 320.0f;
     bloom.viewport_height = 180.0f;
     CHECK(Decide(bloom) == Verdict::OtherDraw);
-    // Half-size lighting spread over the picture: float colors, never mistaken for the picture.
+    // The blurred copy behind the menu, 640x360 to 1280x720: the picture is never that small.
+    Draw menu = Picture();
+    menu.source_width = 640;
+    menu.source_height = 360;
+    menu.target_width = 1280;
+    menu.target_height = 720;
+    menu.viewport_width = 1280.0f;
+    menu.viewport_height = 720.0f;
+    CHECK(Decide(menu) == Verdict::OtherDraw);
+    // The lowest resolutions the game itself falls to, and 540 lines of a portable mode.
+    for (const u32 height : {675u, 720u, 810u, 900u}) {
+        Draw lowered = Picture();
+        lowered.source_width = height * 16 / 9;
+        lowered.source_height = height;
+        CHECK(Decide(lowered) == Verdict::Enlarge);
+    }
+    Draw portable = menu;
+    portable.source_width = 960;
+    portable.source_height = 540;
+    CHECK(Decide(portable) == Verdict::Enlarge);
+    // Lighting spread over the picture: float colors, never mistaken for the picture.
     Draw lighting = Picture();
-    lighting.source_width = 800;
-    lighting.source_height = 450;
+    lighting.source_width = 1280;
+    lighting.source_height = 720;
     lighting.target_width = 1600;
     lighting.target_height = 900;
     lighting.viewport_width = 1600.0f;
