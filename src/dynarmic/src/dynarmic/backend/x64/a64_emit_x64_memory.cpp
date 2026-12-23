@@ -24,6 +24,7 @@
 #include "dynarmic/backend/x64/exclusive_monitor_friend.h"
 #include "dynarmic/backend/x64/perf_map.h"
 #include "dynarmic/common/spin_lock_x64.h"
+#include "dynarmic/frontend/A64/a64_types.h"
 #include "dynarmic/interface/code_memory.h"
 #include "dynarmic/interface/exclusive_monitor.h"
 #include "dynarmic/interface/jit_profile.h"
