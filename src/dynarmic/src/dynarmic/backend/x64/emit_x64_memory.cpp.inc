@@ -128,6 +128,11 @@ void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
         EmitReadMemoryMov<bitsize>(code, value_idx, src_ptr, ordered);
 
         ctx.deferred_emits.emplace_back([=, this, &ctx] {
+            // First: the check for a misaligned address falls through to here.
+            code.L(*abort);
+            code.call(wrapped_fn);
+            EmitCheckMemoryAbort(ctx, inst, end);
+            code.jmp(*end, code.T_NEAR);
             if (expects) {
                 code.L(*other);
                 code.test(page, page);
@@ -135,10 +140,6 @@ void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
                 EmitReadMemoryMov<bitsize>(code, value_idx, page + vaddr, false);
                 code.jmp(*end, code.T_NEAR);
             }
-            code.L(*abort);
-            code.call(wrapped_fn);
-            EmitCheckMemoryAbort(ctx, inst, end);
-            code.jmp(*end, code.T_NEAR);
         });
     }
     code.L(*end);
@@ -227,6 +228,11 @@ void AxxEmitX64::EmitMemoryWrite(AxxEmitContext& ctx, IR::Inst* inst) {
         EmitWriteMemoryMov<bitsize>(code, dest_ptr, value_idx, ordered);
 
         ctx.deferred_emits.emplace_back([=, this, &ctx] {
+            // First: the check for a misaligned address falls through to here.
+            code.L(*abort);
+            code.call(wrapped_fn);
+            EmitCheckMemoryAbort(ctx, inst, end);
+            code.jmp(*end, code.T_NEAR);
             if (expects) {
                 code.L(*other);
                 code.test(page, page);
@@ -234,10 +240,6 @@ void AxxEmitX64::EmitMemoryWrite(AxxEmitContext& ctx, IR::Inst* inst) {
                 EmitWriteMemoryMov<bitsize>(code, page + vaddr, value_idx, false);
                 code.jmp(*end, code.T_NEAR);
             }
-            code.L(*abort);
-            code.call(wrapped_fn);
-            EmitCheckMemoryAbort(ctx, inst, end);
-            code.jmp(*end, code.T_NEAR);
         });
     }
     code.L(*end);
