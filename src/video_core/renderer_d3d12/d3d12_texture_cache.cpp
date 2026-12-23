@@ -574,15 +574,21 @@ void TextureCacheRuntime::TickFrame() {
     {
         static auto last_census = std::chrono::steady_clock::now();
         const auto now = std::chrono::steady_clock::now();
+        if (last_tick != std::chrono::steady_clock::time_point{}) {
+            frame_time.Frame(static_cast<u64>(
+                std::chrono::duration_cast<std::chrono::microseconds>(now - last_tick).count()));
+        }
+        last_tick = now;
         if (now - last_census >= std::chrono::seconds(10)) {
             last_census = now;
             LOG_INFO(Render, "D3D12: {}", texture_allocator.Report());
             LOG_INFO(Render, "D3D12: texture memory: pressure {}, over cap {}, cap {} MiB, "
-                     "app {}/{} MiB, gpu {}/{} MiB",
+                     "app {}/{} MiB, gpu {}/{} MiB, frames {} ms apart",
                      static_cast<int>(pressure_level), over_texture_cap,
                      texture_cap / 1_MiB,
                      pressure_snapshot.app_used / 1_MiB, pressure_snapshot.app_limit / 1_MiB,
-                     pressure_snapshot.gpu_used / 1_MiB, pressure_snapshot.gpu_budget / 1_MiB);
+                     pressure_snapshot.gpu_used / 1_MiB, pressure_snapshot.gpu_budget / 1_MiB,
+                     frame_time.Microseconds() / 1000);
             LOG_INFO(Render, "D3D12: {}", texture_allocator.Census(6));
         }
     }
@@ -674,15 +680,24 @@ std::optional<VideoCommon::TextureGcPolicy> TextureCacheRuntime::GetTextureGcPol
     // Over the texture cap the clean textures nobody sampled for a while go before the app runs
     // short: they decode again from guest memory when used, and render targets are kept.
     CachePressure level = pressure_level;
+    const auto for_frame_time = [this](const VideoCommon::TextureGcPolicy& policy) {
+        return texture_age_by_time.load(std::memory_order_relaxed)
+                   ? PolicyForFrameTime(policy, frame_time.Microseconds())
+                   : policy;
+    };
     // Yielding to the guest: below Critical the yield's shorter age applies, over the cap or not.
     if (level < CachePressure::Critical && texture_yield.load(std::memory_order_relaxed)) {
-        return CachePressureController::YieldPolicy();
+        return for_frame_time(CachePressureController::YieldPolicy());
     }
-    if (level == CachePressure::Normal && over_texture_cap) {
+    if (level == CachePressure::Normal) {
+        // Neither short of memory nor over the cap: nothing hurries.
+        if (!over_texture_cap) {
+            return CachePressureController::Policy(level, second_pass);
+        }
         level = CachePressure::Pressure;
     }
-    return CachePressureController::Policy(level, second_pass,
-        CachePressureController::RequiresImmediateRecovery(pressure_snapshot));
+    return for_frame_time(CachePressureController::Policy(level, second_pass,
+        CachePressureController::RequiresImmediateRecovery(pressure_snapshot)));
 }
 bool TextureCacheRuntime::InSparseHeap(const Image& image) const {
     if (!image.resource_allocation) return false;

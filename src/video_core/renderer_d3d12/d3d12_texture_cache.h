@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -395,6 +396,8 @@ private:
     CachePressure pressure_level{};
     CacheMemorySnapshot pressure_snapshot{};
     bool pressure_sampled{};
+    FrameTimeAverage frame_time;
+    std::chrono::steady_clock::time_point last_tick{};
     bool over_texture_cap{}; ///< texture heaps above texture_cap, sampled each frame
     u64 texture_cap{}; ///< this frame's cap: texture_memory_cap grown into the headroom
     std::vector<bool> sparse_heaps; ///< by heap index, refreshed each GC frame over the cap

@@ -520,6 +520,13 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                           " first");
                 continue;
             }
+            if (line == "texture_age_by_time=0" || line == "texture_age_by_time=1") {
+                config.texture_age_by_time = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: idle textures kept for as many "} +
+                          (config.texture_age_by_time ? "seconds in a slow game as at 30 fps"
+                                                      : "frames whatever the speed"));
+                continue;
+            }
             if (line.starts_with("texture_large_keep_s=")) {
                 config.texture_large_keep_s = (std::min)(
                     static_cast<u32>(std::strtoul(line.c_str() + 21, nullptr, 10)), 600u);

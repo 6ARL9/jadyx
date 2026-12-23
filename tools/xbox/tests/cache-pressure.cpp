@@ -92,5 +92,37 @@ int main() {
         assert(standard.Update(at(895)) == D3D12::CachePressure::Pressure);
         assert(standard.Update(at(896)) == D3D12::CachePressure::Normal);
     }
-    std::cout << "PASS: independent domains, app/GPU budget exhaustion, hysteresis, query failure, overflow, emergency recovery policy and headroom texture cap\n";
+    {
+        // texture_age_by_time=1: a slow game keeps an unused texture as long as one at 30 fps.
+        const auto idle = CachePressureController::Policy(CachePressure::Pressure, false);
+        const auto same = [](const auto& a, const auto& b) {
+            return a.high_priority == b.high_priority && a.aggressive == b.aggressive &&
+                   a.min_age == b.min_age && a.iterations == b.iterations &&
+                   a.time_budget_us == b.time_budget_us && a.max_downloads == b.max_downloads;
+        };
+        assert(same(PolicyForFrameTime(idle, 0), idle));      // not measured yet
+        assert(same(PolicyForFrameTime(idle, 16'667), idle)); // 60 fps
+        assert(same(PolicyForFrameTime(idle, 33'334), idle)); // 30 fps
+        const auto slow = PolicyForFrameTime(idle, 133'336); // 7.5 fps: 4 s are 30 frames
+        assert(slow.min_age == 30 && slow.iterations == 32 && slow.time_budget_us == 4000);
+        assert(slow.high_priority && !slow.aggressive && slow.max_downloads == 0);
+        const auto crawl = PolicyForFrameTime(idle, 5'000'000); // the ages stop at 4 fps
+        assert(crawl.min_age == 15 && crawl.iterations == 64);
+        const auto urgent =
+            PolicyForFrameTime(c.Policy(CachePressure::Emergency, true), 266'672);
+        assert(urgent.min_age == 8 && urgent.max_downloads == 1); // never what the GPU still reads
+        // No budget means no limit, at any speed.
+        assert(PolicyForFrameTime(c.Policy(CachePressure::Emergency, true, true), 266'672)
+                   .time_budget_us == 0);
+        // One long frame does not shorten the ages by much; a slow stretch does.
+        FrameTimeAverage time;
+        for (int i = 0; i < 60; ++i) time.Frame(33'333);
+        time.Frame(2'000'000);
+        assert(time.Microseconds() < 65'000);
+        for (int i = 0; i < 60; ++i) time.Frame(33'333);
+        assert(time.Microseconds() < 34'500);
+        for (int i = 0; i < 80; ++i) time.Frame(140'000);
+        assert(time.Microseconds() > 135'000);
+    }
+    std::cout << "PASS: independent domains, app/GPU budget exhaustion, hysteresis, query failure, overflow, emergency recovery policy, headroom texture cap and ages by time\n";
 }

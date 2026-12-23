@@ -699,6 +699,9 @@ struct BootConfig {
     /// "coordinator_free_first=1": a stalled guest gets free memory before textures are dropped
     /// (MemoryCoordinator::Config::free_first).
     bool coordinator_free_first{};
+    /// "texture_age_by_time=1": short of memory, how long an unused texture stays counts in time
+    /// and not in frames once a game runs under 30 fps (D3D12::SetTextureAgeByTime).
+    bool texture_age_by_time{};
     /// "texture_large_keep_s=N": textures of 8 MiB and more stay N seconds after their last use
     /// unless memory is critical (D3D12::SetLargeTextureKeep). 0: like any other.
     u32 texture_large_keep_s{};

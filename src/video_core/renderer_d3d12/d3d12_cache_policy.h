@@ -82,6 +82,45 @@ public:
 private:
     CachePressure app{}, gpu{};
 };
+/// boot.cfg "texture_age_by_time=1": the ages of a TextureGcPolicy, counted in frames for a game at
+/// 30 fps, follow the clock in a slower one, and each frame evicts more. Tears of the Kingdom ran
+/// at 7-19 fps short of memory: 60-120 frames unused were 8-17 seconds there, so the textures grew
+/// to twice their cap, the guest's memory went to disk to make room for them, and the frames got
+/// slower still.
+inline std::atomic<bool> texture_age_by_time{false};
+inline void SetTextureAgeByTime(bool enabled) {
+    texture_age_by_time.store(enabled, std::memory_order_relaxed);
+}
+/// `policy` for frames `frame_us` apart. Unchanged at 30 fps and above.
+[[nodiscard]] constexpr VideoCommon::TextureGcPolicy PolicyForFrameTime(
+    VideoCommon::TextureGcPolicy policy, u64 frame_us) {
+    constexpr u64 REFERENCE_US = 33'334;
+    // Past eight times slower (4 fps) the ages stop shrinking.
+    constexpr u64 MAX_US = REFERENCE_US * 8;
+    // The GPU still reads what the last frames drew.
+    constexpr u64 MIN_AGE = 8;
+    if (frame_us <= REFERENCE_US) return policy;
+    frame_us = std::min(frame_us, MAX_US);
+    if (policy.min_age > MIN_AGE) {
+        policy.min_age = std::max(MIN_AGE, policy.min_age * REFERENCE_US / frame_us);
+    }
+    policy.iterations = static_cast<std::size_t>(policy.iterations * frame_us / REFERENCE_US);
+    policy.time_budget_us = policy.time_budget_us * frame_us / REFERENCE_US;
+    return policy;
+}
+/// The frame time PolicyForFrameTime follows: a slow average, so that one long frame (a load, a
+/// pipeline build) does not evict what the next one draws.
+class FrameTimeAverage {
+public:
+    void Frame(u64 frame_us) {
+        constexpr u64 LONGEST_US = 500'000;
+        frame_us = std::min(frame_us, LONGEST_US);
+        average_us = average_us == 0 ? frame_us : (average_us * 15 + frame_us) / 16;
+    }
+    [[nodiscard]] u64 Microseconds() const { return average_us; }
+private:
+    u64 average_us{};
+};
 /// Texture heap bytes over which clean idle textures are evicted this frame. The heaps may grow
 /// into whatever headroom the app has above `line` (and the GPU above a quarter of its budget, the
 /// Normal exit), never below `floor`. Heaps plus headroom barely move while textures come and go,
