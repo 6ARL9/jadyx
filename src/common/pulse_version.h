@@ -31,7 +31,10 @@ struct Version {
 // 1.1.1: restore Npad revisions accepted by live HID, without changing the state layout.
 // 1.2: sessions saved before the semaphore order fix can hold a GPU semaphore counter that went
 //      backwards, and a game resumed from one stays frozen. Older sessions are dropped.
-inline constexpr Version CurrentVersion{1, 2, 0};
+// 1.1002: sessions saved with the guest swap on can hold pages of zeros where the game had data
+//         (Permafrost::CopyPages), and the game resumed from one reads null pointers. Older sessions
+//         are dropped. The minor is out of the official builds' way: their next one is 1.3.
+inline constexpr Version CurrentVersion{1, 1002, 0};
 
 namespace Detail {
 // Marks Identity::revision as a version, not the build hash older sessions stored there.

@@ -15,6 +15,7 @@
 
 #include "common/host_memory.h"
 #include "common/logging.h"
+#include "common/permafrost.h"
 #include "common/pulse_diagnostics.h"
 #include "common/pulse_store.h"
 #include "core/arm/exclusive_monitor.h"
@@ -1033,9 +1034,34 @@ void ProcessCheckpoint::Write(Common::Pulse::Writer& writer) const {
     auto& memory = process->GetMemory();
     // The writer reads several blocks at once, from its own threads; the game is paused.
     std::atomic<u64> untouched_bytes{};
+    std::atomic<u64> swapped_bytes{};
     const auto read_guest = [&](u64 address, u8* out, size_t size) {
         UntouchedPages untouched;
         for (size_t done = 0; done < size;) {
+            // With the guest swap on, ordinary reads from these threads can see a page as zero
+            // while another brings it back from disk (Permafrost::CopyPages), and the session then
+            // holds blanks where the game had data.
+            if (const u8* const host = memory.GetPointerSilent(address + done);
+                host && ((address + done) & (PageSize - 1)) == 0 && size - done >= PageSize) {
+                size_t pages = 1;
+                while ((pages + 1) * PageSize <= size - done &&
+                       memory.GetPointerSilent(address + done + pages * PageSize) ==
+                           host + pages * PageSize) {
+                    ++pages;
+                }
+                Common::Permafrost::CopiedPages copied;
+                const auto result = Common::Permafrost::CopyPages(
+                    host, pages, out + done, Common::DramDecommitMutex(), copied);
+                if (result == Common::Permafrost::CopyResult::Failed) {
+                    Invalid("Pulse: guest memory on disk could not be read");
+                }
+                if (result == Common::Permafrost::CopyResult::Copied) {
+                    untouched_bytes.fetch_add(copied.untouched * PageSize, std::memory_order_relaxed);
+                    swapped_bytes.fetch_add(copied.from_disk * PageSize, std::memory_order_relaxed);
+                    done += pages * PageSize;
+                    continue;
+                }
+            }
             const auto count = static_cast<size_t>(
                 std::min<u64>(size - done, PageSize - ((address + done) & (PageSize - 1))));
             if (untouched.Contains(memory.GetPointerSilent(address + done))) {
@@ -1075,8 +1101,9 @@ void ProcessCheckpoint::Write(Common::Pulse::Writer& writer) const {
         }
         write_bytes(entry);
     }
-    LOG_INFO(Core, "Pulse: {} of {} MiB of guest memory never committed, stored as zero",
-             untouched_bytes.load() >> 20, memory_size >> 20);
+    LOG_INFO(Core, "Pulse: {} of {} MiB of guest memory never committed, stored as zero; {} MiB "
+                   "copied from the guest swap",
+             untouched_bytes.load() >> 20, memory_size >> 20, swapped_bytes.load() >> 20);
 }
 
 // ---------------------------------------------------------------------------------- restore

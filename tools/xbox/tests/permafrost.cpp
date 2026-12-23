@@ -740,6 +740,93 @@ void TestBatches(const Config& base_config) {
     Shutdown();
 }
 
+// Writes the used part of the backing out as a session is saved: a few threads that no read back
+// pauses, a 1 MiB block each, the two halves of a granule at once, with the game paused and memory
+// short. Returns the pages that came out wrong.
+u64 SaveSession(const std::vector<u32>& version, size_t pages, bool copy_pages, CopiedPages& copied) {
+    constexpr size_t BLOCK = 256; // pages
+    constexpr int LANES = 4;
+    std::atomic<size_t> cursor{0};
+    std::atomic<u64> wrong{0};
+    std::atomic<bool> stop{false};
+    std::mutex total_mutex;
+    std::thread swapper([&] {
+        while (!stop.load(std::memory_order_relaxed)) {
+            Step(64 * MiB, Urgency::Emergency, g_decommit);
+            Pause(5);
+        }
+    });
+    std::vector<std::thread> lanes;
+    for (int l = 0; l < LANES; ++l) {
+        lanes.emplace_back([&] {
+            std::vector<u8> block(BLOCK * PAGE_SIZE);
+            CopiedPages mine;
+            for (size_t first; (first = cursor.fetch_add(BLOCK)) < pages;) {
+                const u8* const begin = g_base + first * PAGE_SIZE;
+                if (copy_pages) {
+                    assert(CopyPages(begin, BLOCK, block.data(), g_decommit, mine) == CopyResult::Copied);
+                } else {
+                    for (size_t page = 0; page < BLOCK; ++page) {
+                        std::memcpy(block.data() + page * PAGE_SIZE, begin + page * PAGE_SIZE, PAGE_SIZE);
+                    }
+                }
+                for (size_t page = 0; page < BLOCK; ++page) {
+                    const auto* const words = reinterpret_cast<const u64*>(block.data() + page * PAGE_SIZE);
+                    for (size_t w = 0; w < PAGE_SIZE / 8; ++w) {
+                        if (words[w] != Word(first + page, version[first + page], w)) {
+                            wrong.fetch_add(1);
+                            break;
+                        }
+                    }
+                }
+            }
+            std::scoped_lock lock{total_mutex};
+            copied.from_disk += mine.from_disk;
+            copied.untouched += mine.untouched;
+        });
+    }
+    for (auto& lane : lanes) lane.join();
+    stop = true;
+    swapper.join();
+    Settle();
+    return wrong.load();
+}
+
+void TestCopyPages(std::vector<u32>& version) {
+    constexpr size_t USED = 192 * MiB / PAGE_SIZE;
+    for (size_t page = 0; page < USED; ++page) {
+        Fill(page, ++version[page]);
+    }
+    // Pages never touched, and a page cleared while its granule is on disk, read as zero.
+    Clear(USED - GRANULE_PAGES, GRANULE_PAGES);
+    std::fill_n(version.begin() + static_cast<ptrdiff_t>(USED - GRANULE_PAGES), GRANULE_PAGES, 0u);
+    u64 plain_wrong = 0;
+    u64 copy_wrong = 0;
+    CopiedPages plain;
+    CopiedPages copied;
+    for (int round = 0; round < 6; ++round) {
+        Drain(128 * MiB, Urgency::Emergency);
+        plain_wrong += SaveSession(version, USED, false, plain);
+        Drain(128 * MiB, Urgency::Emergency);
+        const u64 swap_ins = GetStats().swap_ins;
+        copy_wrong += SaveSession(version, USED, true, copied);
+        assert(GetStats().swap_ins == swap_ins); // nothing was read back into memory
+    }
+    std::printf("saving a session, 6 times each: ordinary reads %llu wrong pages, CopyPages %llu; it "
+                "took %llu pages from disk and found %llu untouched\n",
+                static_cast<unsigned long long>(plain_wrong),
+                static_cast<unsigned long long>(copy_wrong),
+                static_cast<unsigned long long>(copied.from_disk),
+                static_cast<unsigned long long>(copied.untouched));
+    assert(copy_wrong == 0);
+    assert(copied.from_disk > 0);
+    assert(copied.untouched >= 6 * GRANULE_PAGES);
+    std::vector<u8> out(PAGE_SIZE);
+    CopiedPages none;
+    assert(CopyPages(out.data(), 1, out.data(), g_decommit, none) == CopyResult::NotCovered);
+    CheckAll(version);
+}
+
 void TestReserve() {
     assert(!ReserveReleased());
     assert(ReleaseReserve());
@@ -789,6 +876,7 @@ int main() {
     TestProbes(version);
     TestInspect(version);
     TestInspectConcurrent(version);
+    TestCopyPages(version);
     TestConcurrent(version);
     std::cout << Describe() << '\n';
 

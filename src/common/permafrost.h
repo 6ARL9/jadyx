@@ -181,6 +181,25 @@ void InspectCommitted(const u8* begin, size_t pages, PageVisitor visit, void* co
 /// once, and a page read back or evicted meanwhile belongs to InspectCommitted.
 [[nodiscard]] bool InspectSwapped(const u8* begin, size_t pages, PageVisitor visit, void* context);
 
+struct CopiedPages {
+    u64 from_disk{}; ///< pages the swap file held
+    u64 untouched{}; ///< pages neither committed nor on disk: they read as zero
+};
+enum class CopyResult : u8 {
+    Copied,
+    NotCovered, ///< no swap, or a range outside its backing: nothing was copied
+    Failed,     ///< the swap file could not be read
+};
+
+/// Copies the range as the guest reads it, wherever each page is, and moves nothing: no page is
+/// read back into memory. For a reader that is not one of the threads a read back pauses, such as
+/// the ones that write a session to disk. Through ordinary reads such a thread sees a page being
+/// read back by another as zero, from the moment it is committed until it is filled, and two of
+/// them on the halves of one granule do that to each other. Takes `decommit_mutex` around each
+/// granule; the caller must not hold it.
+[[nodiscard]] CopyResult CopyPages(const u8* begin, size_t pages, u8* out,
+                                   std::mutex& decommit_mutex, CopiedPages& copied);
+
 enum class Urgency : u8 {
     Watch,     // not short yet: the scout samples, nothing goes out
     Normal,    // short: idle granules go out

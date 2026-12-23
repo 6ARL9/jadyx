@@ -1499,6 +1499,33 @@ void LookAtPages(const u8* granule, size_t first, size_t last, Mask& committed, 
     }
 }
 
+// Gives the no-access pages of a held granule read access, and says which it could.
+Mask OpenPages(Engine& e, u8* granule, const Mask& no_access) {
+    Mask opened;
+    ForEachRun(no_access, [&](size_t run, size_t count) {
+        if (e.platform.protect(granule + run * PAGE_SIZE, count * PAGE_SIZE, PAGE_READONLY)) {
+            for (size_t i = run; i < run + count; ++i) opened.set(i);
+        }
+    });
+    return opened;
+}
+
+// Puts those pages back as they were, for the state the granule had before it was held.
+void ClosePages(Engine& e, Granule& g, u8* granule, u8 state, Mask opened) {
+    if (state == Probation) {
+        ProtectRuns(e, granule, opened, PAGE_NOACCESS);
+        return;
+    }
+    // Only the probe stays closed. If its fault came meanwhile the probe is gone, and if it comes
+    // between this check and the protect the commit in OnFault gives the access back.
+    const u16 probe = g.probe.load();
+    if (probe != NO_PROBE && opened[probe]) {
+        opened.reset(probe);
+        e.platform.protect(granule + size_t{probe} * PAGE_SIZE, PAGE_SIZE, PAGE_NOACCESS);
+    }
+    ProtectRuns(e, granule, opened, PAGE_READWRITE);
+}
+
 // Pages [first, last) of a granule; `shown` is how many pages of the range came before them.
 void InspectGranuleCommitted(Engine& e, size_t index, size_t first, size_t last, size_t shown,
                              PageVisitor visit, void* context) {
@@ -1508,27 +1535,11 @@ void InspectGranuleCommitted(Engine& e, size_t index, size_t first, size_t last,
     Mask committed;
     Mask no_access;
     LookAtPages(granule, first, last, committed, no_access);
-    Mask opened;
-    ForEachRun(no_access, [&](size_t run, size_t count) {
-        if (e.platform.protect(granule + run * PAGE_SIZE, count * PAGE_SIZE, PAGE_READONLY)) {
-            for (size_t i = run; i < run + count; ++i) opened.set(i);
-        }
-    });
+    const Mask opened = OpenPages(e, granule, no_access);
     ForEachRun(committed & (~no_access | opened), [&](size_t run, size_t count) {
         visit(context, shown + run - first, count, granule + run * PAGE_SIZE);
     });
-    if (state == Probation) {
-        ProtectRuns(e, granule, opened, PAGE_NOACCESS);
-    } else {
-        // Only the probe stays closed. If its fault came meanwhile the probe is gone, and if it comes
-        // between this check and the protect the commit in OnFault gives the access back.
-        const u16 probe = g.probe.load();
-        if (probe != NO_PROBE && opened[probe]) {
-            opened.reset(probe);
-            e.platform.protect(granule + size_t{probe} * PAGE_SIZE, PAGE_SIZE, PAGE_NOACCESS);
-        }
-        ProtectRuns(e, granule, opened, PAGE_READWRITE);
-    }
+    ClosePages(e, g, granule, state, opened);
     Settle(g, static_cast<State>(state));
 }
 
@@ -1561,6 +1572,59 @@ bool InspectGranuleSwapped(Engine& e, size_t index, size_t first, size_t last, s
         });
     }
     ReleaseReadBuffer(e, buffer_index);
+    return ok;
+}
+
+// Pages [first, last) of a granule as the guest reads them, to `out`. The granule is held from the
+// first page to the last, so none moves between memory and disk while they are looked for.
+bool CopyGranule(Engine& e, size_t index, size_t first, size_t last, u8* out,
+                 std::mutex& decommit_mutex, CopiedPages& copied) {
+    Granule& g = e.table[index];
+    u8* const granule = e.base + index * GRANULE_SIZE;
+    bool ok = true;
+    Mask found;
+    std::unique_lock lock{decommit_mutex};
+    const u8 state = Hold(g);
+    {
+        Mask no_access;
+        LookAtPages(granule, first, last, found, no_access);
+        const Mask opened = OpenPages(e, granule, no_access);
+        ok = opened == no_access;
+        ForEachRun(found & (~no_access | opened), [&](size_t run, size_t count) {
+            std::memcpy(out + (run - first) * PAGE_SIZE, granule + run * PAGE_SIZE, count * PAGE_SIZE);
+        });
+        ClosePages(e, g, granule, state, opened);
+    }
+    // What is on disk needs the granule alone: nothing else waits for this read.
+    lock.unlock();
+    Mask want;
+    for (size_t page = first; page < last; ++page) {
+        if (g.data[page]) want.set(page);
+    }
+    if (ok && want.any()) {
+        const auto [span_first, span_last] = Span(want);
+        const size_t buffer_index = AcquireReadBuffer(e);
+        u8* const buffer = e.read_buffers[buffer_index];
+        ok = Transfer(e.file, e.read_events[buffer_index], false, buffer + span_first * PAGE_SIZE,
+                      u64{g.slot} * GRANULE_SIZE + span_first * PAGE_SIZE,
+                      (span_last - span_first) * PAGE_SIZE);
+        if (ok) {
+            ForEachRun(want, [&](size_t run, size_t count) {
+                std::memcpy(out + (run - first) * PAGE_SIZE, buffer + run * PAGE_SIZE,
+                            count * PAGE_SIZE);
+            });
+            copied.from_disk += want.count();
+        }
+        ReleaseReadBuffer(e, buffer_index);
+    }
+    Settle(g, static_cast<State>(state));
+    found |= want;
+    for (size_t page = first; page < last; ++page) {
+        if (!found[page]) {
+            std::memset(out + (page - first) * PAGE_SIZE, 0, PAGE_SIZE);
+            ++copied.untouched;
+        }
+    }
     return ok;
 }
 
@@ -1618,6 +1682,21 @@ bool InspectSwapped(const u8* begin, size_t pages, PageVisitor visit, void* cont
         return ok;
     });
     return ok;
+}
+
+CopyResult CopyPages(const u8* begin, size_t pages, u8* out, std::mutex& decommit_mutex,
+                     CopiedPages& copied) {
+    size_t index{};
+    Engine* const e = Find(begin, index);
+    if (e == nullptr || pages == 0 || begin + pages * PAGE_SIZE > e->base + e->size) {
+        return CopyResult::NotCovered;
+    }
+    bool ok = true;
+    ForEachGranulePart(*e, begin, pages, [&](size_t granule, size_t first, size_t last, size_t shown) {
+        ok = CopyGranule(*e, granule, first, last, out + shown * PAGE_SIZE, decommit_mutex, copied);
+        return ok;
+    });
+    return ok ? CopyResult::Copied : CopyResult::Failed;
 }
 
 StepResult Step(u64 want, Urgency urgency, std::mutex& decommit_mutex) {
@@ -2063,6 +2142,9 @@ const u8* ClipUntouched(const u8*, const u8* end) {
 }
 void InspectCommitted(const u8* begin, size_t pages, PageVisitor visit, void* context) {
     visit(context, 0, pages, begin);
+}
+CopyResult CopyPages(const u8*, size_t, u8*, std::mutex&, CopiedPages&) {
+    return CopyResult::NotCovered;
 }
 bool InspectSwapped(const u8*, size_t, PageVisitor, void*) {
     return true;
