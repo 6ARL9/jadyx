@@ -5,10 +5,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 #include "common/alignment.h"
 #include "common/assert.h"
+#include "common/page_table.h"
 #include "common/scope_exit.h"
 #include "core/core.h"
 #include "core/device_memory.h"
@@ -265,6 +267,16 @@ Result KMemoryManager::AllocatePageGroupImpl(KPageGroup* out, size_t num_pages, 
         out->Finalize();
     };
 
+    // jit_expect_offset: the lowest blocks first, handed out in order, so that they join.
+    const bool ordered = Common::PageTable::JitExpectsOffset();
+    std::vector<std::pair<KPhysicalAddress, size_t>> taken;
+    size_t num_added = 0;
+    ON_RESULT_FAILURE_2 {
+        for (size_t i = num_added; i < taken.size(); ++i) {
+            this->GetManager(taken[i].first).Free(taken[i].first, taken[i].second);
+        }
+    };
+
     // Keep allocating until we've allocated all our pages.
     for (s32 index = heap_index; index >= 0 && num_pages > 0; index--) {
         const size_t pages_per_alloc = KPageHeap::GetBlockNumPages(index);
@@ -272,7 +284,7 @@ Result KMemoryManager::AllocatePageGroupImpl(KPageGroup* out, size_t num_pages, 
              cur_manager = this->GetNextManager(cur_manager, dir)) {
             while (num_pages >= pages_per_alloc) {
                 // Allocate a block.
-                KPhysicalAddress allocated_block = cur_manager->AllocateBlock(index, random);
+                KPhysicalAddress allocated_block = cur_manager->AllocateBlock(index, random && !ordered);
                 if (allocated_block == 0) {
                     break;
                 }
@@ -283,7 +295,11 @@ Result KMemoryManager::AllocatePageGroupImpl(KPageGroup* out, size_t num_pages, 
                 };
 
                 // Add the block to our group.
-                R_TRY(out->AddBlock(allocated_block, pages_per_alloc));
+                if (ordered) {
+                    taken.emplace_back(allocated_block, pages_per_alloc);
+                } else {
+                    R_TRY(out->AddBlock(allocated_block, pages_per_alloc));
+                }
 
                 // Maintain the optimized memory bitmap, if we should.
                 if (unoptimized) {
@@ -298,6 +314,12 @@ Result KMemoryManager::AllocatePageGroupImpl(KPageGroup* out, size_t num_pages, 
 
     // Only succeed if we allocated as many pages as we wanted.
     R_UNLESS(num_pages == 0, ResultOutOfMemory);
+
+    std::sort(taken.begin(), taken.end());
+    for (const auto& [address, pages] : taken) {
+        R_TRY(out->AddBlock(address, pages));
+        ++num_added;
+    }
 
     // We succeeded!
     R_SUCCEED();

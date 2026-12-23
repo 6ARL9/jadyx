@@ -9,6 +9,7 @@
 #include <atomic>
 
 #include "common/common_types.h"
+#include "common/page_offsets.h"
 #include "common/sparse_large_vector.h"
 #include "common/typed_address.h"
 
@@ -151,6 +152,18 @@ struct PageTable {
     static void SetJitReadTable(JitReadTable mode) noexcept;
     [[nodiscard]] static JitReadTable GetJitReadTable() noexcept;
 
+    /// "jit_expect_offset=1", set before the first process page table is sized. The JIT's loads and
+    /// stores go ahead with the offset most mapped pages have (jit_expected_entry) while the host
+    /// still reads the page's own entry, and only check that they are the same: a walk through the
+    /// game's data waits for one read per step instead of two. The physical blocks of an allocation
+    /// are taken from the lowest one up and mapped in that order, so that they join and most of the
+    /// game's memory has one offset; nothing the guest can see depends on which ones it gets.
+    static void SetJitExpectsOffset(bool enabled) noexcept;
+    [[nodiscard]] static bool JitExpectsOffset() noexcept;
+
+    /// What jit_expected_entry holds with no page mapped: no entry has it, unmapped ones included.
+    static constexpr u64 NO_EXPECTED_ENTRY = 1;
+
     PageTable();
     ~PageTable() noexcept;
 
@@ -192,6 +205,13 @@ struct PageTable {
     JitPageEntry& JitReadEntry(std::size_t page) noexcept {
         return jit_entries.GetUnchecked(jit_read_base + page);
     }
+
+    /// jit_expect_offset: whether the mapped pages' offsets are followed, the most common one, and
+    /// which pages have which. Changed only with the process's page table locked, as mappings are.
+    bool follows_offsets{};
+    std::atomic<u64> jit_expected_entry{NO_EXPECTED_ENTRY};
+    PageOffsets offsets;
+    u64 offsets_logged_pages{};
 
     u8* fastmem_arena{};
     std::size_t current_address_space_width_in_bits{};

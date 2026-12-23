@@ -8,10 +8,14 @@
 // of the loader so it can be tested on its own (tools/xbox/tests/code-references.cpp).
 
 #include <algorithm>
+#include <charconv>
 #include <cstddef>
 #include <cstring>
+#include <optional>
 #include <span>
 #include <string_view>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 #include "common/common_types.h"
@@ -22,6 +26,31 @@ struct Reference {
     std::size_t at; ///< offset in the image of the instruction that ends the address or the call
     bool call;      ///< a call to the function around a use, not a use
 };
+
+/// The part of the image that `text` names as "0x<offset>+0x<bytes>" (hexadecimal, without
+/// letter case), to read what Find leads to; nothing for any other text.
+[[nodiscard]] inline std::optional<std::pair<std::size_t, std::size_t>> ParsePart(
+    std::string_view text) {
+    const auto number = [&](std::size_t& out) {
+        if (!text.starts_with("0x")) {
+            return false;
+        }
+        text.remove_prefix(2);
+        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), out, 16);
+        text.remove_prefix(static_cast<std::size_t>(end - text.data()));
+        return error == std::errc{};
+    };
+    std::size_t at = 0;
+    std::size_t bytes = 0;
+    if (!number(at) || !text.starts_with('+')) {
+        return std::nullopt;
+    }
+    text.remove_prefix(1);
+    if (!number(bytes) || !text.empty()) {
+        return std::nullopt;
+    }
+    return std::pair{at, bytes};
+}
 
 /// Offsets in the image of each whole, zero-terminated `text`.
 [[nodiscard]] inline std::vector<std::size_t> FindText(std::span<const u8> image,

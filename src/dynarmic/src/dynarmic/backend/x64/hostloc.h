@@ -115,7 +115,7 @@ constexpr std::bitset<32> BuildRegSet(std::initializer_list<HostLoc> regs) {
 }
 
 // RSP is preserved for function calls
-// R13 contains fastmem pointer if any
+// R13 contains fastmem pointer if any, or the page table entry expected (page_table_expected_entry)
 // R14 contains the pagetable pointer
 // R15 contains the JitState pointer
 const std::bitset<32> any_gpr = BuildRegSet({

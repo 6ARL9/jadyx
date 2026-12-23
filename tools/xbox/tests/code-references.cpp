@@ -43,5 +43,9 @@ int main() {
     CHECK(found[0].at == 0x2044 && !found[0].call && found[1].at == 0x308C && !found[1].call);
     CHECK(found[2].at == 0x1000 && found[2].call && found[3].at == 0x5000 && found[3].call);
     CHECK(Find(image, 0x1000, 0x6000, {}).empty());
+    CHECK((ParsePart("0x1572fa0+0x460") == std::pair<std::size_t, std::size_t>{0x1572FA0, 0x460}));
+    for (const char* text : {"", "0x", "0x10", "0x10+", "0x10+0x", "0x10+0x4 ", "traverseDist", "10+4"}) {
+        CHECK(!ParsePart(text));
+    }
     std::puts("PASS");
 }

@@ -188,6 +188,15 @@ struct UserConfig {
     /// return per access). False: each block holds the lookup inline (bigger code, no call).
     bool page_table_thunks = true;
 
+    /// Points to the entry most pages of the guest's data have (they hold a constant offset with
+    /// absolute_offset_page_table), read each time guest code is entered. An access inline in its
+    /// block then takes its address from this value and only checks the page's entry against it, so
+    /// the host does not have to wait for the entry to start the access; a page with another entry
+    /// is looked up as ever. Never zero there, which is what an unmapped page has: a value no entry
+    /// can have (an odd one) while there is none to expect. Null: off. The same pointer for every
+    /// core that shares code.
+    const std::uint64_t* page_table_expected_entry = nullptr;
+
     /// Setting this value has Dynarmic check the specified bit of the page pointer provided by page table.
     /// If the bit is set to 1, Dynarmic will treat it as unmapped.
     /// This bit should be included as part of `page_table_pointer_mask`.

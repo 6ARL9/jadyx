@@ -96,6 +96,14 @@ void LogCodeReferences(const Kernel::CodeSet& codeset) {
         const std::size_t comma = (std::min)(texts.find(','), texts.size());
         const std::string text = texts.substr(0, comma);
         texts.erase(0, comma + 1);
+        if (const auto part = CodeReferences::ParsePart(text)) {
+            constexpr std::size_t MOST_BYTES = 4096;
+            const std::size_t from = (std::min)(part->first, image.size());
+            const std::size_t bytes = (std::min)({part->second, MOST_BYTES, image.size() - from});
+            LOG_INFO(Loader, "Code references: {:#x} bytes from {:#x}: {}", bytes, from,
+                     Common::HexToString(image.subspan(from, bytes)));
+            continue;
+        }
         const auto found =
             CodeReferences::Find(image, begin, end, CodeReferences::FindText(image, text));
         LOG_INFO(Loader, "Code references: \"{}\": {} uses and calls", text, found.size());

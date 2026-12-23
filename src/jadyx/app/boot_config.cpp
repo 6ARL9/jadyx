@@ -54,6 +54,9 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
             } else if (line == "jit_shared_cache=1" || line == "jit_shared_cache=0") {
                 config.jit_shared_cache = line == "jit_shared_cache=1";
                 WriteDiag("boot.cfg: " + line);
+            } else if (line == "jit_expect_offset=1" || line == "jit_expect_offset=0") {
+                config.jit_expect_offset = line == "jit_expect_offset=1";
+                WriteDiag("boot.cfg: " + line);
             } else if (line == "icache_broadcast=1" || line == "icache_broadcast=0") {
                 config.icache_broadcast = line == "icache_broadcast=1";
                 WriteDiag("boot.cfg: " + line);
@@ -1311,6 +1314,7 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 line.starts_with("volume_upload_mib=") ||
                 line.starts_with("jit_thunks=") ||
                 line.starts_with("jit_shared_cache=") ||
+                line.starts_with("jit_expect_offset=") ||
                 line.starts_with("icache_broadcast=") ||
                 line.starts_with("gpu_unswizzle=") ||
                 line.starts_with("cached_staging=") ||

@@ -555,6 +555,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
                       u8(VideoCore::FramePipeline::Mode::Check));
     Common::PageTable::SetJitReadTable(
         static_cast<Common::PageTable::JitReadTable>(config.jit_read_table));
+    Common::PageTable::SetJitExpectsOffset(config.jit_expect_offset);
     D3D12::SetDrawSamplerReuse(config.draw_sampler_reuse);
     using ScratchMode = D3D12::LocalMemoryScratchMode;
     D3D12::SetPixelShaderScratchMode(static_cast<ScratchMode>(config.ps_scratch));

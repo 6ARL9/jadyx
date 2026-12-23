@@ -40,6 +40,9 @@ std::function<void(BlockOfCode&)> GenRCP(const A64::UserConfig& conf) {
         }
         if (conf.fastmem_pointer) {
             code.mov(code.r13, *conf.fastmem_pointer);
+        } else if (conf.page_table && conf.page_table_expected_entry) {
+            code.mov(code.r13, std::bit_cast<u64>(conf.page_table_expected_entry));
+            code.mov(code.r13, code.qword[code.r13]);
         }
     };
 }
@@ -84,6 +87,7 @@ bool A64ConfigsShareCode(const A64::UserConfig& a, const A64::UserConfig& b) {
            a.page_table_log2_stride == b.page_table_log2_stride &&
            a.page_table_read_offset == b.page_table_read_offset &&
            a.page_table_thunks == b.page_table_thunks &&
+           a.page_table_expected_entry == b.page_table_expected_entry &&
            a.page_table_marked_bit == b.page_table_marked_bit &&
            a.page_table_sign_extension == b.page_table_sign_extension &&
            a.cntfrq_el0 == b.cntfrq_el0 &&

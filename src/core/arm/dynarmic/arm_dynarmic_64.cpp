@@ -332,6 +332,12 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
             ASSERT(page_table->JitReadOffsetBytes() <= std::size_t(INT32_MAX));
             config.page_table_read_offset = std::int32_t(page_table->JitReadOffsetBytes());
         }
+        // jit_expect_offset=1 (Common::PageTable::SetJitExpectsOffset).
+        if (page_table->follows_offsets) {
+            static_assert(sizeof(page_table->jit_expected_entry) == sizeof(u64));
+            config.page_table_expected_entry =
+                reinterpret_cast<const u64*>(&page_table->jit_expected_entry);
+        }
         config.page_table_thunks = g_page_table_thunks.load(std::memory_order_relaxed);
         config.silently_mirror_page_table = false;
         config.absolute_offset_page_table = true;

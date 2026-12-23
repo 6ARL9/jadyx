@@ -302,80 +302,95 @@ void A64EmitX64::GenPageTableThunks() {
     }
     const auto unusable = [](int idx) { return idx == 4 || idx == 14 || idx == 15; };
     const auto* const thunks_begin = code.getCurr();
-    for (const bool write : {false, true}) {
-        for (size_t size_log2 = 0; size_log2 < 5; ++size_log2) {
-            const size_t bitsize = 8u << size_log2;
-            const size_t bytes = bitsize / 8;
-            for (int vaddr_idx = 0; vaddr_idx < 16; ++vaddr_idx) {
-                if (unusable(vaddr_idx)) continue;
-                for (int value_idx = 0; value_idx < 16; ++value_idx) {
-                    if (bitsize != 128 && (unusable(value_idx) || value_idx == vaddr_idx)) continue;
-                    const auto fallback = (write ? write_fallbacks : read_fallbacks)
-                        .at(std::make_tuple(false, bitsize, vaddr_idx, value_idx));
-                    const Xbyak::Reg64 vaddr{vaddr_idx};
-                    const bool saves_scratch = write || bitsize == 128;
-                    int scratch_idx = value_idx;
-                    if (saves_scratch) {
-                        scratch_idx = 0;
-                        while (scratch_idx == vaddr_idx || (bitsize != 128 && scratch_idx == value_idx)) {
-                            ++scratch_idx;
-                        }
-                    }
-                    const Xbyak::Reg64 scratch{scratch_idx};
-                    Xbyak::Label slow;
+    const auto generate = [&](bool expects, bool write, size_t size_log2, int vaddr_idx, int value_idx) {
+        const size_t bitsize = 8u << size_log2;
+        const size_t bytes = bitsize / 8;
+        const auto fallback = (write ? write_fallbacks : read_fallbacks)
+            .at(std::make_tuple(false, bitsize, vaddr_idx, value_idx));
+        const Xbyak::Reg64 vaddr{vaddr_idx};
+        const bool saves_scratch = write || bitsize == 128;
+        int scratch_idx = value_idx;
+        if (saves_scratch) {
+            scratch_idx = 0;
+            while (scratch_idx == vaddr_idx || (bitsize != 128 && scratch_idx == value_idx)) {
+                ++scratch_idx;
+            }
+        }
+        const Xbyak::Reg64 scratch{scratch_idx};
+        Xbyak::Label slow;
+        Xbyak::Label other;
+        const auto access_and_return = [&](const Xbyak::RegExp& addr) {
+            switch (bitsize) {
+            case 8:
+                write ? (void)EmitWriteMemoryMov<8>(code, addr, value_idx, false)
+                      : (void)EmitReadMemoryMov<8>(code, value_idx, addr, false);
+                break;
+            case 16:
+                write ? (void)EmitWriteMemoryMov<16>(code, addr, value_idx, false)
+                      : (void)EmitReadMemoryMov<16>(code, value_idx, addr, false);
+                break;
+            case 32:
+                write ? (void)EmitWriteMemoryMov<32>(code, addr, value_idx, false)
+                      : (void)EmitReadMemoryMov<32>(code, value_idx, addr, false);
+                break;
+            case 64:
+                write ? (void)EmitWriteMemoryMov<64>(code, addr, value_idx, false)
+                      : (void)EmitReadMemoryMov<64>(code, value_idx, addr, false);
+                break;
+            default:
+                write ? (void)EmitWriteMemoryMov<128>(code, addr, value_idx, false)
+                      : (void)EmitReadMemoryMov<128>(code, value_idx, addr, false);
+                break;
+            }
+            if (saves_scratch) code.pop(scratch);
+            code.ret();
+        };
 
-                    code.align();
-                    page_table_thunks[((write * 5 + size_log2) * 16 + vaddr_idx) * 16 + value_idx] = code.getCurr();
-                    if (saves_scratch) code.push(scratch);
-                    if (bitsize != 8 && (conf.detect_misaligned_access_via_page_table & bitsize) != 0) {
-                        if (conf.only_detect_misalignment_via_page_table_on_page_boundary) {
-                            // Only an access crossing into the next page is misaligned for the table.
-                            code.mov(scratch.cvt32(), vaddr.cvt32());
-                            code.and_(scratch.cvt32(), u32(page_table_const_mask));
-                            code.cmp(scratch.cvt32(), u32(page_table_const_size - bytes));
-                            code.ja(slow, code.T_NEAR);
-                        } else {
-                            code.test(vaddr, u32(bytes - 1));
-                            code.jnz(slow, code.T_NEAR);
-                        }
+        code.align();
+        page_table_thunks[(((size_t(expects) * 2 + write) * 5 + size_log2) * 16 + vaddr_idx) * 16 + value_idx] = code.getCurr();
+        if (saves_scratch) code.push(scratch);
+        if (bitsize != 8 && (conf.detect_misaligned_access_via_page_table & bitsize) != 0) {
+            if (conf.only_detect_misalignment_via_page_table_on_page_boundary) {
+                // Only an access crossing into the next page is misaligned for the table.
+                code.mov(scratch.cvt32(), vaddr.cvt32());
+                code.and_(scratch.cvt32(), u32(page_table_const_mask));
+                code.cmp(scratch.cvt32(), u32(page_table_const_size - bytes));
+                code.ja(slow, code.T_NEAR);
+            } else {
+                code.test(vaddr, u32(bytes - 1));
+                code.jnz(slow, code.T_NEAR);
+            }
+        }
+        code.mov(scratch, vaddr);
+        code.shr(scratch, int(page_table_const_bits));
+        if (address_bits < 64) {
+            code.test(scratch, u32(~((u64{1} << (address_bits - page_table_const_bits)) - 1)));
+            code.jnz(slow, code.T_NEAR);
+        }
+        code.mov(scratch, qword[r14 + scratch * 8 + (write ? 0 : int(conf.page_table_read_offset))]);
+        if (expects) {
+            code.cmp(scratch, r13);
+            code.jne(other, code.T_NEAR);
+            access_and_return(r13 + vaddr);
+            code.L(other);
+        }
+        code.test(scratch, scratch);
+        code.jz(slow, code.T_NEAR);
+        access_and_return(scratch + vaddr);
+        code.L(slow);
+        if (saves_scratch) code.pop(scratch);
+        code.jmp(reinterpret_cast<const void*>(fallback));
+    };
+    for (const bool expects : {false, true}) {
+        if (expects && !CanExpectEntry()) continue;
+        for (const bool write : {false, true}) {
+            for (size_t size_log2 = 0; size_log2 < 5; ++size_log2) {
+                for (int vaddr_idx = 0; vaddr_idx < 16; ++vaddr_idx) {
+                    if (unusable(vaddr_idx) || (expects && vaddr_idx == 13)) continue;
+                    for (int value_idx = 0; value_idx < 16; ++value_idx) {
+                        if (size_log2 != 4 && (unusable(value_idx) || value_idx == vaddr_idx || (expects && value_idx == 13))) continue;
+                        generate(expects, write, size_log2, vaddr_idx, value_idx);
                     }
-                    code.mov(scratch, vaddr);
-                    code.shr(scratch, int(page_table_const_bits));
-                    if (address_bits < 64) {
-                        code.test(scratch, u32(~((u64{1} << (address_bits - page_table_const_bits)) - 1)));
-                        code.jnz(slow, code.T_NEAR);
-                    }
-                    code.mov(scratch, qword[r14 + scratch * 8 + (write ? 0 : int(conf.page_table_read_offset))]);
-                    code.test(scratch, scratch);
-                    code.jz(slow, code.T_NEAR);
-                    const auto addr = scratch + vaddr;
-                    switch (bitsize) {
-                    case 8:
-                        write ? (void)EmitWriteMemoryMov<8>(code, addr, value_idx, false)
-                              : (void)EmitReadMemoryMov<8>(code, value_idx, addr, false);
-                        break;
-                    case 16:
-                        write ? (void)EmitWriteMemoryMov<16>(code, addr, value_idx, false)
-                              : (void)EmitReadMemoryMov<16>(code, value_idx, addr, false);
-                        break;
-                    case 32:
-                        write ? (void)EmitWriteMemoryMov<32>(code, addr, value_idx, false)
-                              : (void)EmitReadMemoryMov<32>(code, value_idx, addr, false);
-                        break;
-                    case 64:
-                        write ? (void)EmitWriteMemoryMov<64>(code, addr, value_idx, false)
-                              : (void)EmitReadMemoryMov<64>(code, value_idx, addr, false);
-                        break;
-                    default:
-                        write ? (void)EmitWriteMemoryMov<128>(code, addr, value_idx, false)
-                              : (void)EmitReadMemoryMov<128>(code, value_idx, addr, false);
-                        break;
-                    }
-                    if (saves_scratch) code.pop(scratch);
-                    code.ret();
-                    code.L(slow);
-                    if (saves_scratch) code.pop(scratch);
-                    code.jmp(reinterpret_cast<const void*>(fallback));
                 }
             }
         }
@@ -385,12 +400,50 @@ void A64EmitX64::GenPageTableThunks() {
     }
 }
 
-const void* A64EmitX64::PageTableThunk(bool ordered, bool write, size_t bitsize, int vaddr_idx, int value_idx) const {
+bool A64EmitX64::CanExpectEntry() const {
+    return conf.page_table && conf.page_table_expected_entry && !conf.fastmem_pointer &&
+           conf.absolute_offset_page_table && conf.page_table_pointer_mask == 0 &&
+           !conf.page_table_marked_bit && !conf.page_table_sign_extension;
+}
+
+bool A64EmitX64::ExpectsEntry(bool ordered, const IR::Inst* inst) const {
+    if (ordered || !CanExpectEntry()) {
+        return false;
+    }
+    // Where the address comes from, through what is added to it.
+    IR::Value address = inst->GetArg(1);
+    for (int step = 0; step < 16; ++step) {
+        if (address.IsImmediate()) {
+            return false;
+        }
+        const IR::Inst* const from = address.GetInstRecursive();
+        switch (from->GetOpcode()) {
+        case IR::Opcode::A64GetSP:
+        case IR::Opcode::A64GetTPIDR:
+        case IR::Opcode::A64GetTPIDRRO:
+            return false;
+        case IR::Opcode::A64GetX:
+            return from->GetArg(0).GetA64RegRef() != A64::Reg::R29;
+        case IR::Opcode::Add64:
+        case IR::Opcode::Sub64:
+            if (!from->GetArg(1).IsImmediate()) {
+                return true;
+            }
+            address = from->GetArg(0);
+            break;
+        default:
+            return true;
+        }
+    }
+    return true;
+}
+
+const void* A64EmitX64::PageTableThunk(bool ordered, bool expects, bool write, size_t bitsize, int vaddr_idx, int value_idx) const {
     if (ordered) return nullptr;
     // Inline while the code caches are small (SetInlineAccessBudget): no call per access.
     if (InlineAccessesNow()) return nullptr;
     const size_t size_log2 = std::countr_zero(bitsize / 8);
-    return page_table_thunks[((size_t(write) * 5 + size_log2) * 16 + size_t(vaddr_idx)) * 16 + size_t(value_idx)];
+    return page_table_thunks[(((size_t(expects) * 2 + size_t(write)) * 5 + size_log2) * 16 + size_t(vaddr_idx)) * 16 + size_t(value_idx)];
 }
 
 void A64EmitX64::EmitLoadUserConfig(Xbyak::Reg64 reg) {

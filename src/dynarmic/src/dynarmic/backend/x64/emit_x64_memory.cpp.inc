@@ -91,6 +91,7 @@ void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
     const auto wrapped_fn = read_fallbacks[std::make_tuple(ordered, bitsize, vaddr.getIdx(), value_idx)];
 
     SharedLabel abort = ctx.GenSharedLabel(), end = ctx.GenSharedLabel();
+    const bool expects = !fastmem_marker && ExpectsEntry(ordered, inst);
 
     if (fastmem_marker) {
         // Use fastmem
@@ -115,16 +116,25 @@ void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
             EmitCheckMemoryAbort(ctx, inst, end);
             code.jmp(*end, code.T_NEAR);
         });
-    } else if (const void* thunk = PageTableThunk(ordered, false, bitsize, vaddr.getIdx(), value_idx)) {
+    } else if (const void* thunk = PageTableThunk(ordered, expects, false, bitsize, vaddr.getIdx(), value_idx)) {
         // Shared lookup: a 5 byte call instead of ~85 bytes of lookup and fallback in each block.
         code.call(thunk);
     } else {
         // Use page table
         ASSERT(conf.page_table);
-        const auto src_ptr = EmitVAddrLookup(code, ctx, bitsize, *abort, vaddr, false);
+        SharedLabel other = expects ? ctx.GenSharedLabel() : nullptr;
+        Xbyak::Reg64 page;
+        const auto src_ptr = EmitVAddrLookup(code, ctx, bitsize, *abort, vaddr, false, other, &page);
         EmitReadMemoryMov<bitsize>(code, value_idx, src_ptr, ordered);
 
         ctx.deferred_emits.emplace_back([=, this, &ctx] {
+            if (expects) {
+                code.L(*other);
+                code.test(page, page);
+                code.jz(*abort, code.T_NEAR);
+                EmitReadMemoryMov<bitsize>(code, value_idx, page + vaddr, false);
+                code.jmp(*end, code.T_NEAR);
+            }
             code.L(*abort);
             code.call(wrapped_fn);
             EmitCheckMemoryAbort(ctx, inst, end);
@@ -181,6 +191,7 @@ void AxxEmitX64::EmitMemoryWrite(AxxEmitContext& ctx, IR::Inst* inst) {
     const auto wrapped_fn = write_fallbacks[std::make_tuple(ordered, bitsize, vaddr.getIdx(), value_idx)];
 
     SharedLabel abort = ctx.GenSharedLabel(), end = ctx.GenSharedLabel();
+    const bool expects = !fastmem_marker && ExpectsEntry(ordered, inst);
 
     if (fastmem_marker) {
         // Use fastmem
@@ -205,15 +216,24 @@ void AxxEmitX64::EmitMemoryWrite(AxxEmitContext& ctx, IR::Inst* inst) {
             EmitCheckMemoryAbort(ctx, inst, end);
             code.jmp(*end, code.T_NEAR);
         });
-    } else if (const void* thunk = PageTableThunk(ordered, true, bitsize, vaddr.getIdx(), value_idx)) {
+    } else if (const void* thunk = PageTableThunk(ordered, expects, true, bitsize, vaddr.getIdx(), value_idx)) {
         code.call(thunk);
     } else {
         // Use page table
         ASSERT(conf.page_table);
-        const auto dest_ptr = EmitVAddrLookup(code, ctx, bitsize, *abort, vaddr, true);
+        SharedLabel other = expects ? ctx.GenSharedLabel() : nullptr;
+        Xbyak::Reg64 page;
+        const auto dest_ptr = EmitVAddrLookup(code, ctx, bitsize, *abort, vaddr, true, other, &page);
         EmitWriteMemoryMov<bitsize>(code, dest_ptr, value_idx, ordered);
 
         ctx.deferred_emits.emplace_back([=, this, &ctx] {
+            if (expects) {
+                code.L(*other);
+                code.test(page, page);
+                code.jz(*abort, code.T_NEAR);
+                EmitWriteMemoryMov<bitsize>(code, page + vaddr, value_idx, false);
+                code.jmp(*end, code.T_NEAR);
+            }
             code.L(*abort);
             code.call(wrapped_fn);
             EmitCheckMemoryAbort(ctx, inst, end);

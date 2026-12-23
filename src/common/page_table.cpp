@@ -13,6 +13,7 @@ namespace Common {
 
 namespace {
 std::atomic<PageTable::JitReadTable> jit_read_table{PageTable::JitReadTable::Off};
+std::atomic<bool> jit_expects_offset{false};
 } // Anonymous namespace
 
 void PageTable::SetJitReadTable(JitReadTable mode) noexcept {
@@ -21,6 +22,14 @@ void PageTable::SetJitReadTable(JitReadTable mode) noexcept {
 
 PageTable::JitReadTable PageTable::GetJitReadTable() noexcept {
     return jit_read_table.load(std::memory_order_relaxed);
+}
+
+void PageTable::SetJitExpectsOffset(bool enabled) noexcept {
+    jit_expects_offset.store(enabled, std::memory_order_relaxed);
+}
+
+bool PageTable::JitExpectsOffset() noexcept {
+    return jit_expects_offset.load(std::memory_order_relaxed);
 }
 
 PageTable::PageTable() = default;
@@ -35,6 +44,10 @@ void PageTable::Resize(std::size_t address_space_width_in_bits, std::size_t page
     const bool read_table = GetJitReadTable() != JitReadTable::Off;
     jit_entries.ResizeAndClear(read_table ? 2 * num_page_table_entries : num_page_table_entries);
     jit_read_base = read_table ? num_page_table_entries : 0;
+    follows_offsets = JitExpectsOffset();
+    jit_expected_entry.store(NO_EXPECTED_ENTRY, std::memory_order_relaxed);
+    offsets = {};
+    offsets_logged_pages = 0;
     current_address_space_width_in_bits = address_space_width_in_bits;
     current_page_bits = page_bits;
 }

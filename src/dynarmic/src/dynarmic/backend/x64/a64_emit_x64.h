@@ -73,8 +73,14 @@ public:
     void GenFastmemFallbacks();
     void GenPageTableThunks();
     void GenTerminalHandlers();
+    /// The configuration lets accesses expect an entry: r13 holds it.
+    bool CanExpectEntry() const;
+    /// Whether the access takes its address from the page table entry most pages have
+    /// (A64::UserConfig::page_table_expected_entry) before it knows the page's own. Not for the
+    /// stack nor for the program's own code and data, which have others.
+    bool ExpectsEntry(bool ordered, const IR::Inst* inst) const;
     /// Shared page table access for an unordered load or store, nullptr to emit it inline.
-    const void* PageTableThunk(bool ordered, bool write, size_t bitsize, int vaddr_idx, int value_idx) const;
+    const void* PageTableThunk(bool ordered, bool expects, bool write, size_t bitsize, int vaddr_idx, int value_idx) const;
 
     // Microinstruction emitters
     void EmitPushRSB(EmitContext& ctx, IR::Inst* inst);
@@ -157,7 +163,8 @@ public:
     ::Common::unordered_map<std::tuple<bool, size_t, int, int>, void (*)()> write_fallbacks;
     ::Common::unordered_map<std::tuple<bool, size_t, int, int>, void (*)()> exclusive_write_fallbacks;
     // [write][log2(bitsize / 8)][vaddr register][value register]
-    std::array<const void*, 2 * 5 * 16 * 16> page_table_thunks{};
+    /// The second half is for the accesses that expect an entry (ExpectsEntry).
+    std::array<const void*, 2 * 2 * 5 * 16 * 16> page_table_thunks{};
     ::Common::unordered_set<DoNotFastmemMarker> do_not_fastmem;
     boost::container::stable_vector<Xbyak::Label> shared_labels;
     const void* terminal_handler_pop_rsb_hint = nullptr;

@@ -90,7 +90,7 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) noexcept {
     JitProfile::Timer setup{JitProfile::Phase::EmitSetup};
     new (&this->reg_alloc) RegAlloc{[this] {
         std::bitset<32> gprs = any_gpr;
-        if (conf.fastmem_pointer)
+        if (conf.fastmem_pointer || conf.page_table_expected_entry)
             gprs.reset(size_t(HostLoc::R13));
         if (conf.page_table)
             gprs.reset(size_t(HostLoc::R14));

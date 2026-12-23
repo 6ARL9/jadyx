@@ -609,6 +609,32 @@ struct Memory::Impl {
      * @param target     The target address to begin mapping from.
      * @param type       The page type to map the memory as.
      */
+    // jit_expect_offset: which offset the JIT expects (Common::PageTable::jit_expected_entry).
+    static void FollowOffsets(Common::PageTable& page_table) {
+        constexpr u64 PagesPerMib = 0x100000 / YUZU_PAGESIZE;
+        constexpr u64 LoggedStep = 256 * PagesPerMib;
+        const auto& offsets = page_table.offsets;
+        const u64 most = offsets.Most();
+        page_table.jit_expected_entry.store(most != 0 ? most : Common::PageTable::NO_EXPECTED_ENTRY,
+                                            std::memory_order_relaxed);
+        const u64 mapped = offsets.MappedPages();
+        const u64 logged = page_table.offsets_logged_pages;
+        if (mapped < logged + LoggedStep && mapped + LoggedStep > logged) {
+            return;
+        }
+        page_table.offsets_logged_pages = mapped;
+        std::string largest;
+        for (const auto& share : offsets.Largest(4)) {
+            largest += fmt::format("{}{} MiB (longest piece {} MiB at {:#x})",
+                                   largest.empty() ? "" : ", ", share.pages / PagesPerMib,
+                                   share.run_pages / PagesPerMib, share.begin * YUZU_PAGESIZE);
+        }
+        LOG_INFO(HW_Memory,
+                 "JIT expected offset: {} of {} MiB mapped have it, {} offsets in all: {}",
+                 offsets.MostPages() / PagesPerMib, mapped / PagesPerMib, offsets.Distances(),
+                 largest);
+    }
+
     void MapPages(Common::PageTable& page_table, Common::ProcessAddress base_address, u64 size,
                   Common::PhysicalAddress target, Common::PageType type) {
         auto base = GetInteger(base_address);
@@ -631,6 +657,10 @@ struct Memory::Impl {
                                                   page_table.jit_read_base + end);
             }
             page_table.entries.ZeroRegion(base, end);
+            if (page_table.follows_offsets) {
+                page_table.offsets.Unmap(base, end);
+                FollowOffsets(page_table);
+            }
         } else {
             auto current_block = block_count.fetch_add(1, std::memory_order_relaxed);
             ASSERT(current_block != 65535);
@@ -638,6 +668,14 @@ struct Memory::Impl {
             page_table.entries.CommitRegion(base, end);
             page_table.jit_entries.CommitRegion(base, end);
             CommitJitRead(page_table, base, end);
+            if (page_table.follows_offsets && type == Common::PageType::Memory && base != end) {
+                // One block of host memory: every page is as far from its own.
+                page_table.offsets.Map(
+                    base, end,
+                    reinterpret_cast<u64>(system.DeviceMemory().GetPointer<u8>(target)) -
+                        (base << YUZU_PAGEBITS));
+                FollowOffsets(page_table);
+            }
             while (base != end) {
                 auto host_ptr = reinterpret_cast<u64>(system.DeviceMemory().GetPointer<u8>(target)) - (base << YUZU_PAGEBITS);;
                 auto& entry = page_table.entries.GetUnchecked(base);
