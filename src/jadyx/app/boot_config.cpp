@@ -955,6 +955,12 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                           (config.audio_follow_display ? "on" : "off"));
                 continue;
             }
+            if (line == "audio_wait_frames=0" || line == "audio_wait_frames=1") {
+                config.audio_wait_frames = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: sound waits for the picture "} +
+                          (config.audio_wait_frames ? "on" : "off"));
+                continue;
+            }
             if (line == "vsync_follow_display=0" || line == "vsync_follow_display=1") {
                 config.vsync_follow_display = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: emulated vsync follows the display's measured "

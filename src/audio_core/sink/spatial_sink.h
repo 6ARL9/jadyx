@@ -73,7 +73,10 @@ private:
     u64 guest_frames_played{}; ///< Guest and device frames since the last log line.
     u64 device_frames_played{};
     std::chrono::steady_clock::time_point rate_logged{};
+    std::chrono::steady_clock::time_point waits_logged{};
     void Resample(u32 guest_frames, u32 device_frames);
+    /// audio_wait_frames: how much the sound waited, every half minute.
+    void LogFrameWaits();
     bool render_attempted{};
     u32 recovery_attempts{}; ///< Since the stream was last lost (render thread).
     u32 recoveries{};        ///< Times the stream came back this run (render thread).

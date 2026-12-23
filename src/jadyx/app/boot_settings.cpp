@@ -17,6 +17,7 @@
 #include "common/settings.h"
 #include "common/thread.h"
 #include "common/display_clock.h"
+#include "common/frame_lag.h"
 #include "audio_core/sink/sink.h"
 #include "video_core/present_diag.h"
 #include "video_core/textures/workers.h"
@@ -541,6 +542,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     Common::DisplayClock::follow.store(config.vsync_follow_display, std::memory_order_relaxed);
     Common::DisplayClock::audio_follow.store(config.audio_follow_display,
                                              std::memory_order_relaxed);
+    Common::audio_waits_for_frames.store(config.audio_wait_frames, std::memory_order_relaxed);
     AudioCore::Sink::recover_output.store(config.audio_recover, std::memory_order_relaxed);
     Tegra::Texture::SetSharedImageTasks(config.image_tasks_shared);
     VideoCommon::PresentDiag::present_pick.store(config.present_pick, std::memory_order_relaxed);

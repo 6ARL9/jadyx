@@ -4,6 +4,7 @@
 #include "audio_core/sink/spatial_sink.h"
 
 #include <cmath>
+#include <cstring>
 #include <algorithm>
 #include <span>
 
@@ -17,6 +18,7 @@
 #include "audio_core/sink/null_sink.h"
 #include "audio_core/sink/realtime_pacer.h"
 #include "common/display_clock.h"
+#include "common/frame_lag.h"
 #include "audio_core/sink/sink_stream.h"
 #include "audio_core/sink/surround_mix.h"
 #include "common/logging.h"
@@ -377,7 +379,30 @@ bool SpatialSink::RenderPeriod() {
     frames = std::min(frames, max_frames);
     // audio_follow_display: as many guest frames as the display's pace asks for this period.
     u32 guest_frames = frames;
-    const double rate = Common::DisplayClock::AudioRate();
+    double rate = Common::DisplayClock::AudioRate();
+    // audio_wait_frames: none of them while the picture stands still, fewer to make up for less.
+    using Play = Common::FrameLag::Play;
+    Play play = Play::On;
+    if (Common::audio_waits_for_frames.load(std::memory_order_relaxed)) {
+        rate = Common::frame_lag.Rate();
+        play = Common::frame_lag.Period(Common::DisplayClock::NowNs(),
+                                        static_cast<s64>(frames) * 1'000'000'000 /
+                                            static_cast<s64>(TargetSampleRate));
+        LogFrameWaits();
+        if (play == Play::Silence) {
+            for (const auto& object : bed) {
+                BYTE* buffer{};
+                UINT32 bytes{};
+                if (SUCCEEDED(object->GetBuffer(&buffer, &bytes))) {
+                    std::memset(buffer, 0, bytes);
+                }
+            }
+            history.fill(0.0F);
+            history_before.fill(0.0F);
+            static_cast<void>(render_stream->EndUpdatingAudioObjects());
+            return true;
+        }
+    }
     if (rate != 1.0 && frames != 0) {
         const double wanted = rate_carry + static_cast<double>(frames) * rate;
         guest_frames = std::clamp<u32>(static_cast<u32>(wanted), 1, max_frames);
@@ -389,7 +414,7 @@ bool SpatialSink::RenderPeriod() {
         std::scoped_lock lock{mutex};
         MixStreams(guest_frames);
     }
-    const float* source = planes.data();
+    float* source = planes.data();
     if (guest_frames != frames) {
         Resample(guest_frames, frames);
         source = resampled.data();
@@ -400,10 +425,20 @@ bool SpatialSink::RenderPeriod() {
             history[channel] = plane[guest_frames - 1];
         }
     }
+    if (play == Play::FadeOut || play == Play::FadeIn) {
+        for (std::size_t channel = 0; channel < bed.size(); ++channel) {
+            float* const plane = source + channel * max_frames;
+            for (u32 k = 0; k < frames; ++k) {
+                const float in = static_cast<float>(k + 1) / static_cast<float>(frames);
+                plane[k] *= play == Play::FadeIn ? in : 1.0F - in;
+            }
+        }
+    }
     guest_frames_played += guest_frames;
     device_frames_played += frames;
     if (const auto now = std::chrono::steady_clock::now();
-        rate != 1.0 && now - rate_logged >= std::chrono::minutes{1}) {
+        play == Play::On && Common::DisplayClock::AudioRate() != 1.0 &&
+        now - rate_logged >= std::chrono::minutes{1}) {
         rate_logged = now;
         LOG_INFO(Audio_Sink,
                  "Spatial sound: guest audio played at {:.5f} of the device rate to follow the "
@@ -423,6 +458,20 @@ bool SpatialSink::RenderPeriod() {
     }
     static_cast<void>(render_stream->EndUpdatingAudioObjects());
     return true;
+}
+
+void SpatialSink::LogFrameWaits() {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - waits_logged < std::chrono::seconds{30}) {
+        return;
+    }
+    waits_logged = now;
+    if (const auto totals = Common::frame_lag.TakeTotals();
+        totals.holds != 0 || totals.slowed_ns != 0) {
+        LOG_INFO(Audio_Sink,
+                 "Sound waited for the picture {} times, {} ms, and made up {} ms by its speed",
+                 totals.holds, totals.held_ns / 1'000'000, totals.slowed_ns / 1'000'000);
+    }
 }
 
 void SpatialSink::Resample(const u32 guest_frames, const u32 device_frames) {
