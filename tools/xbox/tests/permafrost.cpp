@@ -53,6 +53,27 @@ LONG NTAPI Handler(EXCEPTION_POINTERS* ep) {
                                           : EXCEPTION_CONTINUE_SEARCH;
 }
 
+// A crash ends the process with a negative code and no word of why.
+LONG WINAPI Crashed(EXCEPTION_POINTERS* ep) {
+    const auto& record = *ep->ExceptionRecord;
+    const auto address = record.NumberParameters > 1 ? record.ExceptionInformation[1] : 0;
+    const auto base = reinterpret_cast<uintptr_t>(g_base);
+    std::printf("CRASH: exception %08lx at %p on thread %lu, %s %p (page %lld of the backing)\n",
+                record.ExceptionCode, record.ExceptionAddress, GetCurrentThreadId(),
+                record.NumberParameters > 1 && record.ExceptionInformation[0] == 1 ? "writing" : "reading",
+                reinterpret_cast<void*>(address),
+                address >= base && address < base + BACKING
+                    ? static_cast<long long>((address - base) / PAGE_SIZE) : -1LL);
+    if (address >= base && address < base + BACKING) {
+        MEMORY_BASIC_INFORMATION info{};
+        VirtualQuery(reinterpret_cast<void*>(address), &info, sizeof(info));
+        std::printf("CRASH: state %lx protect %lx, last error %lu; %s\n", info.State, info.Protect,
+                    GetLastError(), DescribePage(reinterpret_cast<const u8*>(address)).c_str());
+    }
+    std::printf("CRASH: module base %p\n", static_cast<void*>(GetModuleHandleW(nullptr)));
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 std::atomic<u32> g_named{};
 
 const Platform PLATFORM{
@@ -740,12 +761,46 @@ void TestBatches(const Config& base_config) {
     Shutdown();
 }
 
+// How sessions were read until CopyPages: a page whose run is reserved and not on disk is zero
+// (Common::QueryDramRegion), the rest is an ordinary read. The two questions are not asked at once.
+struct PlainReader {
+    const u8* begin{};
+    const u8* end{};
+    bool untouched{};
+
+    void Read(u8* out, const u8* page) {
+        if (page < begin || page >= end) {
+            MEMORY_BASIC_INFORMATION info{};
+            assert(VirtualQuery(page, &info, sizeof(info)) != 0);
+            begin = (std::max)(static_cast<const u8*>(info.BaseAddress), static_cast<const u8*>(g_base));
+            end = (std::min)(static_cast<const u8*>(info.BaseAddress) + info.RegionSize,
+                             static_cast<const u8*>(g_base) + BACKING);
+            untouched = info.State == MEM_RESERVE;
+            if (untouched) {
+                const u8* const granule =
+                    g_base + static_cast<size_t>(page - g_base) / GRANULE_SIZE * GRANULE_SIZE;
+                begin = (std::max)(begin, granule);
+                end = ClipUntouched(begin, end);
+                if (end == begin) {
+                    end = granule + GRANULE_SIZE;
+                    untouched = false;
+                }
+            }
+        }
+        if (untouched) {
+            std::memset(out, 0, PAGE_SIZE);
+        } else {
+            std::memcpy(out, page, PAGE_SIZE);
+        }
+    }
+};
+
 // Writes the used part of the backing out as a session is saved: a few threads that no read back
 // pauses, a 1 MiB block each, the two halves of a granule at once, with the game paused and memory
 // short. Returns the pages that came out wrong.
 u64 SaveSession(const std::vector<u32>& version, size_t pages, bool copy_pages, CopiedPages& copied) {
     constexpr size_t BLOCK = 256; // pages
-    constexpr int LANES = 4;
+    constexpr int LANES = 8;
     std::atomic<size_t> cursor{0};
     std::atomic<u64> wrong{0};
     std::atomic<bool> stop{false};
@@ -766,8 +821,9 @@ u64 SaveSession(const std::vector<u32>& version, size_t pages, bool copy_pages, 
                 if (copy_pages) {
                     assert(CopyPages(begin, BLOCK, block.data(), g_decommit, mine) == CopyResult::Copied);
                 } else {
+                    PlainReader reader;
                     for (size_t page = 0; page < BLOCK; ++page) {
-                        std::memcpy(block.data() + page * PAGE_SIZE, begin + page * PAGE_SIZE, PAGE_SIZE);
+                        reader.Read(block.data() + page * PAGE_SIZE, begin + page * PAGE_SIZE);
                     }
                 }
                 for (size_t page = 0; page < BLOCK; ++page) {
@@ -844,6 +900,7 @@ int main() {
     assert(g_base != nullptr);
     void* const handler = AddVectoredExceptionHandler(1, Handler);
     assert(handler != nullptr);
+    SetUnhandledExceptionFilter(Crashed);
     wchar_t temp[MAX_PATH];
     assert(GetTempPathW(MAX_PATH, temp) != 0);
     Config config;

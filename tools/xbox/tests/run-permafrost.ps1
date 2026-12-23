@@ -23,7 +23,7 @@ $swapCommands = @('@echo off', ('call "' + $swapVs + '\VC\Auxiliary\Build\vcvars
     'cl /nologo /O2 /MD /std:c++20 /EHsc /utf-8 /W4 /WX /Isrc tools\xbox\tests\permafrost.cpp test-results\permafrost\dynamic_library.cpp /Fotest-results\permafrost\ /Fetest-results\permafrost\permafrost.exe',
     'if errorlevel 1 exit /b 1',
     'test-results\permafrost\permafrost.exe',
-    'if errorlevel 1 exit /b 1')
+    'if not %errorlevel% == 0 echo exit code %errorlevel% & exit /b 1')
 Set-Content "$($swapDir.FullName)/run.cmd" $swapCommands -Encoding ascii
 & "$env:SystemRoot/System32/cmd.exe" /d /c "$($swapDir.FullName)/run.cmd" 2>&1 |
     Tee-Object -FilePath "$($swapDir.FullName)/gates.txt"
