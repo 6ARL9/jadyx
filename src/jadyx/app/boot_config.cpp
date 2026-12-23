@@ -592,6 +592,18 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                           std::to_string(config.texture_large_keep_s) + " s after their last use");
                 continue;
             }
+            if (line.starts_with("core_hot_spots=")) {
+                config.core_hot_spots = (std::min)(
+                    static_cast<u32>(std::strtoul(line.c_str() + 15, nullptr, 10)), 60u);
+                if (const size_t comma = line.find(','); comma != std::string::npos) {
+                    config.core_hot_spots_draws = static_cast<u32>(
+                        std::strtoul(line.c_str() + comma + 1, nullptr, 10));
+                }
+                WriteDiag("boot.cfg: emulated cores and GPU thread sampled in " +
+                          std::to_string(config.core_hot_spots) + " bursts of a second, past " +
+                          std::to_string(config.core_hot_spots_draws) + " draws a frame");
+                continue;
+            }
             if (line.starts_with("gpu_hot_spots=")) {
                 config.gpu_hot_spots = (std::min)(
                     static_cast<u32>(std::strtoul(line.c_str() + 14, nullptr, 10)), 60u);

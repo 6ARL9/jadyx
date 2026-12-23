@@ -318,6 +318,10 @@ public:
 public:
     [[nodiscard]] Core::Memory::Memory& GetMemory() noexcept { return *m_memory; }
     [[nodiscard]] Core::Memory::Memory const& GetMemory() const noexcept { return *m_memory; }
+    /// jit_expect_offset: the physical address that lies as far from `address` as most of the
+    /// process's pages do from theirs, 0 with none or outside the memory there is.
+    KPhysicalAddress GetExpectedPlace(KProcessAddress address) const;
+
     [[nodiscard]] Common::PageTable& GetImpl() noexcept { return m_impl; }
     [[nodiscard]] Common::PageTable const& GetImpl() const noexcept { return m_impl; }
     [[nodiscard]] size_t GetNumGuardPages() const noexcept { return this->IsKernel() ? 1 : 4; }

@@ -274,7 +274,8 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     Common::SamplingProfiler::ClearJitBlocks();
     // Also for a profile of late frames only, whose guest code report is its point.
     const bool name_guest_code =
-        config.hunt_menu || config.hunt_at > 0 || (config.profile && config.profile_stall_only);
+        config.hunt_menu || config.hunt_at > 0 || config.core_hot_spots != 0 ||
+        (config.profile && config.profile_stall_only);
     Dynarmic::JitProfile::block_observer.store(
         name_guest_code ? &Common::SamplingProfiler::NoteJitBlock : nullptr,
         std::memory_order_relaxed);

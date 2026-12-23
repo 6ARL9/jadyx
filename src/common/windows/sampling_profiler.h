@@ -62,6 +62,8 @@ struct Options {
     /// the executable as RVAs and other modules by name; no file is written.
     u32 bursts{};
     u32 burst_load{};
+    /// Each burst also says what the guest code it saw is (NoteJitBlock).
+    bool burst_guest{};
     /// File the windows are appended to; truncated by Start.
     std::filesystem::path output;
 };

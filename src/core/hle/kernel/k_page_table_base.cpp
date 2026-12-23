@@ -2159,6 +2159,23 @@ Result KPageTableBase::SetMemoryAttribute(KProcessAddress addr, size_t size, KMe
     R_SUCCEED();
 }
 
+KPhysicalAddress KPageTableBase::GetExpectedPlace(KProcessAddress address) const {
+    if (!m_impl.follows_offsets) {
+        return 0;
+    }
+    const u64 offset = m_impl.jit_expected_entry.load(std::memory_order_relaxed);
+    if (offset == Common::PageTable::NO_EXPECTED_ENTRY) {
+        return 0;
+    }
+    const auto& memory = m_system.DeviceMemory();
+    const u64 host = offset + GetInteger(address);
+    const u64 base = reinterpret_cast<u64>(memory.buffer.BackingBasePointer());
+    if (host < base || host - base >= memory.buffer.BackingSize()) {
+        return 0;
+    }
+    return memory.GetPhysicalAddr(static_cast<uintptr_t>(host));
+}
+
 Result KPageTableBase::SetHeapSize(KProcessAddress* out, size_t size) {
     // Lock the physical memory mutex.
     KScopedLightLock map_phys_mem_lk(m_map_physical_memory_lock);
@@ -2244,7 +2261,7 @@ Result KPageTableBase::SetHeapSize(KProcessAddress* out, size_t size) {
     Common::ScopedClearTag clear_tag{"SetHeapSize"};
     KPageGroup pg(m_system.Kernel(), m_block_info_manager);
     R_TRY(m_system.Kernel().MemoryManager().AllocateAndOpen(std::addressof(pg), allocation_size / PageSize,
-                                                   m_allocate_option));
+                                                   m_allocate_option, this->GetExpectedPlace(cur_address)));
 
     // Close the opened pages when we're done with them.
     // If the mapping succeeds, each page will gain an extra reference, otherwise they will be freed
@@ -5264,7 +5281,8 @@ Result KPageTableBase::MapPhysicalMemory(KProcessAddress address, size_t size, u
             KPageGroup pg(m_system.Kernel(), m_block_info_manager);
             R_TRY(m_system.Kernel().MemoryManager().AllocateForProcess(
                 std::addressof(pg), (size - mapped_size) / PageSize, m_allocate_option,
-                process_id, m_heap_fill_value));
+                process_id, m_heap_fill_value,
+                mapped_size == 0 ? this->GetExpectedPlace(address) : KPhysicalAddress{0}));
 
             // If we fail in the next bit (or retry), we need to cleanup the pages.
             auto pg_guard = SCOPE_GUARD {
@@ -5447,13 +5465,21 @@ Result KPageTableBase::MapPhysicalMemory(KProcessAddress address, size_t size, u
 
                                     // Add whatever we can to the current block.
                                     const size_t cur_pages = (std::min)(pg_pages, remain_pages);
-                                    R_TRY(cur_pg.AddBlock(pg_phys_addr +
-                                                              ((pg_pages - cur_pages) * PageSize),
-                                                          cur_pages));
+                                    // jit_expect_offset: from its start, so that the parts of
+                                    // one piece on both sides of mapped memory go up with it.
+                                    const bool from_start = m_impl.follows_offsets;
+                                    R_TRY(cur_pg.AddBlock(
+                                        from_start ? pg_phys_addr
+                                                   : pg_phys_addr +
+                                                         ((pg_pages - cur_pages) * PageSize),
+                                        cur_pages));
 
                                     // Advance.
                                     remain_pages -= cur_pages;
                                     pg_pages -= cur_pages;
+                                    if (from_start) {
+                                        pg_phys_addr += cur_pages * PageSize;
+                                    }
                                 }
                             }
 

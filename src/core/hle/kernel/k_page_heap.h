@@ -70,6 +70,13 @@ public:
         return this->AllocateByRandom(index, num_pages, align_pages);
     }
 
+    // Takes the pages [addr, addr + num_pages), whatever the blocks they lie in, if all of them are
+    // free. Nothing changes otherwise.
+    bool AllocateAt(KPhysicalAddress addr, size_t num_pages);
+
+    // The lowest free pages with num_pages in a row, 0 with none. Looks at every free block.
+    KPhysicalAddress FindFreeRun(size_t num_pages) const;
+
     void Free(KPhysicalAddress addr, size_t num_pages);
 
     // Calls `f(address, size)` for each free block, of every size; a free page is in exactly one.
@@ -179,6 +186,15 @@ private:
             m_bitmap.ForEachSetBit([&](size_t offset) {
                 f(m_heap_address + (offset << this->GetShift()), this->GetSize());
             });
+        }
+
+        // Takes the block that starts at an address of this size's alignment, if it is free.
+        bool TakeBlock(KPhysicalAddress address) {
+            if (address < m_heap_address) {
+                return false;
+            }
+            const size_t offset = (address - m_heap_address) >> this->GetShift();
+            return offset < m_end_offset && m_bitmap.ClearRange(offset, 1);
         }
 
         KPhysicalAddress PopBlock(bool random) {

@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -39,6 +40,7 @@ std::atomic<u64> g_last_frame_ns{};
 /// The game's swap interval (vblanks per frame it asks for), for Options::follow_frame_rate.
 std::atomic<u32> g_swap_interval{1};
 std::atomic<u32> g_frame_load{0};
+std::atomic<u64> g_frames{0};
 constexpr u64 PERIOD_60_FPS_NS = 16'666'667;
 /// Options::bursts.
 constexpr u64 BURST_NS = 1'000'000'000;
@@ -46,6 +48,15 @@ constexpr u64 BURST_REST_NS = 45'000'000'000;
 constexpr auto BURST_POLL = std::chrono::milliseconds(50);
 constexpr size_t BURST_FRAMES = 16;
 constexpr size_t BURST_LINE = 1800;
+/// Options::burst_guest: the blocks a burst names, those whose guest code it writes and those whose
+/// host code it writes, and how many bytes of each.
+constexpr size_t BURST_BLOCKS = 80;
+constexpr size_t BURST_GUEST_BLOCKS = 40;
+constexpr size_t BURST_GUEST_BYTES = 320;
+constexpr size_t BURST_HOST_BLOCKS = 10;
+constexpr size_t BURST_HOST_BYTES = 1024;
+/// Blocks looked through each time the list is locked: compiling waits for it.
+constexpr size_t BURST_BLOCKS_AT_ONCE = 8192;
 constexpr u32 MAX_SWAP_INTERVAL = 4;
 
 u64 NowNs() {
@@ -454,6 +465,7 @@ private:
             }
         }
         burst_end = now + BURST_NS;
+        burst_frames = g_frames.load(std::memory_order_relaxed);
         return true;
     }
 
@@ -468,9 +480,12 @@ private:
             }
         }
         LOG_INFO(Common,
-                 "hot spots: burst {} of {} at {} draws a frame, {} ticks, {} suspensions "
-                 "({:.1f} us on average, {:.1f} us at most), executable size {:#x}",
-                 bursts_done, options.bursts, burst_load, window_ticks, suspensions,
+                 "hot spots: burst {} of {} at {} draws a frame, {} frames, swap interval {}, {} "
+                 "ticks, {} suspensions ({:.1f} us on average, {:.1f} us at most), executable size "
+                 "{:#x}",
+                 bursts_done, options.bursts, burst_load,
+                 g_frames.load(std::memory_order_relaxed) - burst_frames,
+                 g_swap_interval.load(std::memory_order_relaxed), window_ticks, suspensions,
                  suspensions ? static_cast<double>(suspended_ns) / 1e3 /
                                    static_cast<double>(suspensions)
                              : 0.0,
@@ -500,6 +515,190 @@ private:
         }
         if (!line.empty()) {
             LOG_INFO(Common, "hot: {}", line);
+        }
+        if (options.burst_guest) {
+            WriteBurstGuest(names);
+        }
+    }
+
+    static std::string Hex(std::span<const u8> bytes) {
+        std::string hex;
+        hex.reserve(bytes.size() * 2);
+        for (const u8 byte : bytes) {
+            hex.push_back("0123456789abcdef"[byte >> 4]);
+            hex.push_back("0123456789abcdef"[byte & 15]);
+        }
+        return hex;
+    }
+
+    /// What the threads of the burst that run guest code spent it on: translated code, its shared
+    /// memory routines, other code of the JIT, Jadyx or Windows; and the blocks behind most of it,
+    /// with their guest code, their host code and where in it the samples fell.
+    void WriteBurstGuest(const std::vector<std::string>& names) {
+        struct Kinds {
+            u64 all, blocks, thunks, jit, program, system;
+        };
+        std::map<u32, Kinds> kinds;
+        /// Host addresses in JIT code: samples there, in a routine it called, in Jadyx or Windows
+        /// under it.
+        struct Seen {
+            u64 self, thunk, below;
+            JitBlock block;
+        };
+        std::map<u64, Seen> seen;
+        std::vector<std::pair<u32, u64>> leaves; // thread, address, one per record with one in JIT
+        std::vector<u64> leaf_counts;
+        const auto executable = reinterpret_cast<DWORD64>(GetModuleHandleW(nullptr));
+        for (const StackRecord& record : stacks) {
+            if (record.waiting || record.depth == 0) {
+                continue;
+            }
+            Kinds& kind = kinds[record.thread];
+            kind.all += record.count;
+            const DWORD64 pc = frame_pool[record.first_frame];
+            DWORD64 base{};
+            ModuleName(pc, base);
+            if (base == 0) {
+                if (InJitThunks(pc)) {
+                    kind.thunks += record.count;
+                } else {
+                    seen[pc].self += record.count;
+                    leaves.emplace_back(record.thread, pc);
+                    leaf_counts.push_back(record.count);
+                }
+                continue;
+            }
+            (base == executable ? kind.program : kind.system) += record.count;
+            for (size_t i = 1; i < record.depth; ++i) {
+                const DWORD64 caller = frame_pool[record.first_frame + i];
+                ModuleName(caller, base);
+                if (base == 0) {
+                    seen[caller].below += record.count;
+                    break;
+                }
+            }
+        }
+        for (const auto& [key, samples] : thunk_samples) {
+            // The return address is one of the two: the other one is no address in a block.
+            seen[std::get<1>(key)].thunk += samples;
+            seen[std::get<2>(key)].thunk += samples;
+        }
+        // The last block compiled at each of those addresses.
+        for (size_t first = 0;; first += BURST_BLOCKS_AT_ONCE) {
+            std::scoped_lock lock{jit_blocks_mutex};
+            if (first >= jit_blocks.size()) {
+                break;
+            }
+            const size_t last = std::min(first + BURST_BLOCKS_AT_ONCE, jit_blocks.size());
+            for (size_t i = first; i < last; ++i) {
+                const JitBlock& block = jit_blocks[i];
+                for (auto it = seen.lower_bound(block.host);
+                     it != seen.end() && it->first < block.host + block.host_size; ++it) {
+                    it->second.block = block;
+                }
+            }
+        }
+        for (size_t i = 0; i < leaves.size(); ++i) {
+            Kinds& kind = kinds[leaves[i].first];
+            (seen[leaves[i].second].block.host_size != 0 ? kind.blocks : kind.jit) += leaf_counts[i];
+        }
+        for (const auto& [thread_index, kind] : kinds) {
+            const auto percent = [&kind](u64 part) {
+                return 100.0 * static_cast<double>(part) / static_cast<double>(kind.all);
+            };
+            LOG_INFO(Common,
+                     "hot guest: {}: {} samples running, {:.1f} % translated code, {:.1f} % its "
+                     "memory routines, {:.1f} % other JIT code, {:.1f} % Jadyx, {:.1f} % Windows",
+                     names[thread_index], kind.all, percent(kind.blocks), percent(kind.thunks),
+                     percent(kind.jit), percent(kind.program), percent(kind.system));
+        }
+
+        struct Total {
+            u64 self, thunk, below;
+            JitBlock block;
+            std::map<u64, u64> places; // offset in the host code: samples
+        };
+        std::map<u64, Total> totals; // by guest address
+        for (const auto& [address, entry] : seen) {
+            if (entry.block.host_size == 0) {
+                continue;
+            }
+            Total& total = totals[entry.block.guest_pc];
+            total.self += entry.self;
+            total.thunk += entry.thunk;
+            total.below += entry.below;
+            total.block = entry.block;
+            if (entry.self != 0) {
+                total.places[address - entry.block.host] += entry.self;
+            }
+        }
+        std::vector<std::pair<u64, u64>> hottest; // samples, guest address
+        for (const auto& [guest_pc, total] : totals) {
+            hottest.emplace_back(total.self + total.thunk + total.below, guest_pc);
+        }
+        std::ranges::sort(hottest, std::greater{});
+        hottest.resize(std::min(hottest.size(), BURST_BLOCKS));
+
+        std::scoped_lock lock{guest_reader_mutex};
+        std::string line = fmt::format("base {:x}, {} blocks seen", guest_code_base, totals.size());
+        for (const auto& [samples, guest_pc] : hottest) {
+            const Total& total = totals[guest_pc];
+            line += fmt::format(" | {:x}+{:x} {} {} {}", guest_pc - guest_code_base,
+                                total.block.guest_end - guest_pc, total.self, total.thunk,
+                                total.below);
+            if (line.size() >= BURST_LINE) {
+                LOG_INFO(Common, "hot blocks: {}", line);
+                line.clear();
+            }
+        }
+        if (!line.empty()) {
+            LOG_INFO(Common, "hot blocks: {}", line);
+        }
+        std::vector<u8> bytes;
+        for (size_t i = 0; i < hottest.size() && i < BURST_GUEST_BLOCKS && guest_reader; ++i) {
+            const u64 guest_pc = hottest[i].second;
+            const u64 end = totals[guest_pc].block.guest_end;
+            bytes.resize(end > guest_pc ? std::min<u64>(end - guest_pc, BURST_GUEST_BYTES) : 0);
+            if (!bytes.empty() && guest_reader(guest_pc, bytes.data(), bytes.size())) {
+                LOG_INFO(Common, "hot guest code: {:x} {}", guest_pc - guest_code_base, Hex(bytes));
+            }
+        }
+        for (size_t i = 0; i < hottest.size() && i < BURST_HOST_BLOCKS; ++i) {
+            const Total& total = totals[hottest[i].second];
+            bytes.resize(std::min<u64>(total.block.host_size, BURST_HOST_BYTES));
+            if (!CopyGuarded(bytes.data(), reinterpret_cast<const void*>(total.block.host),
+                             bytes.size())) {
+                continue;
+            }
+            std::string places;
+            for (const auto& [offset, samples] : total.places) {
+                places += fmt::format("{}{:x}:{}", places.empty() ? "" : ",", offset, samples);
+            }
+            LOG_INFO(Common, "hot host code: {:x} {} bytes, samples {} {}",
+                     hottest[i].second - guest_code_base, total.block.host_size,
+                     places.empty() ? "none" : places, Hex(bytes));
+        }
+        // Where in the shared routines, and the code there: they are the same in every session.
+        std::vector<std::pair<u64, u64>> routines; // samples, offset
+        for (const auto& [offset, samples] : thunk_rips) {
+            routines.emplace_back(samples, offset);
+        }
+        std::ranges::sort(routines, std::greater{});
+        routines.resize(std::min<size_t>(routines.size(), 24));
+        line.clear();
+        {
+            std::scoped_lock blocks_lock{jit_blocks_mutex};
+            for (const auto& [samples, offset] : routines) {
+                const size_t begin = offset < 64 ? 0 : static_cast<size_t>(offset) - 64;
+                const size_t end = std::min<size_t>(offset + 32, jit_thunk_code.size());
+                line += fmt::format("{}{} at {:x}: {}", line.empty() ? "" : " | ", samples, offset,
+                                    begin < end ? Hex(std::span{jit_thunk_code}.subspan(
+                                                      begin, end - begin))
+                                                : "");
+            }
+        }
+        if (!line.empty()) {
+            LOG_INFO(Common, "hot routines (code from 64 bytes before): {}", line);
         }
     }
 
@@ -1248,6 +1447,7 @@ private:
     u64 next_burst{};
     u32 bursts_done{};
     u32 burst_load{};
+    u64 burst_frames{}; ///< g_frames when it began
     NtQuerySystemInformationFn query_system_information{};
     std::vector<u8> state_buffer;
     bool states_failed{};
@@ -1353,6 +1553,7 @@ void SetGuestCodeReader(GuestCodeReader reader, u64 code_base) {
 
 void NoteFrame() {
     g_last_frame_ns.store(NowNs(), std::memory_order_relaxed);
+    g_frames.fetch_add(1, std::memory_order_relaxed);
 }
 
 void NoteFrameLoad(u32 load) {

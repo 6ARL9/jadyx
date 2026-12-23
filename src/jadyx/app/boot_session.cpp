@@ -609,6 +609,16 @@ void GameSession::StartGuest() {
                   "once in " + std::to_string(config.profile_stall_stride) +
                   " ticks while a frame is " + std::to_string(config.profile_stall_ms) +
                   " ms late");
+    } else if (config.core_hot_spots != 0) {
+        // Where the emulated cores spend a frame, and the GPU thread beside them.
+        Common::SamplingProfiler::Start({.hz = 1000,
+                                         .threads = "CPUCore,GPU",
+                                         .bursts = config.core_hot_spots,
+                                         .burst_load = config.core_hot_spots_draws,
+                                         .burst_guest = true});
+        WriteDiag("step: emulated cores and GPU thread sampled for a second at a time, " +
+                  std::to_string(config.core_hot_spots) + " times, past " +
+                  std::to_string(config.core_hot_spots_draws) + " draws a frame");
     } else if (config.gpu_hot_spots != 0 && !config.core_nudge) {
         // What a draw costs, function by function, in the frames where the GPU thread is the limit.
         constexpr u32 HEAVY_DRAWS = 3000;

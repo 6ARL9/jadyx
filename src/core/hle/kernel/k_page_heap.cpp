@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <utility>
+
 #include "core/core.h"
 #include "core/hle/kernel/k_page_heap.h"
 
@@ -136,6 +139,65 @@ KPhysicalAddress KPageHeap::AllocateByRandom(s32 index, size_t num_pages, size_t
 
         // Return the block we allocated.
         return addr;
+    }
+
+    return 0;
+}
+
+bool KPageHeap::AllocateAt(KPhysicalAddress addr, size_t num_pages) {
+    const KPhysicalAddress end = addr + num_pages * PageSize;
+    if (num_pages == 0 || addr < this->GetAddress() || end > this->GetEndAddress() || end < addr) {
+        return false;
+    }
+
+    KPhysicalAddress cur = addr;
+    while (cur < end) {
+        // Find the free block this page is in.
+        s32 index = static_cast<s32>(m_num_blocks) - 1;
+        KPhysicalAddress block = 0;
+        for (; index >= 0; index--) {
+            block = Common::AlignDown(GetInteger(cur), m_blocks[index].GetSize());
+            if (m_blocks[index].TakeBlock(block)) {
+                break;
+            }
+        }
+        if (index < 0) {
+            // It is in use: give back what we took.
+            this->Free(addr, (cur - addr) / PageSize);
+            return false;
+        }
+
+        // Keep only the part of the block that was asked for.
+        const KPhysicalAddress block_end = block + m_blocks[index].GetSize();
+        if (block < cur) {
+            this->Free(block, (cur - block) / PageSize);
+        }
+        if (end < block_end) {
+            this->Free(end, (block_end - end) / PageSize);
+        }
+        cur = (std::min)(block_end, end);
+    }
+
+    return true;
+}
+
+KPhysicalAddress KPageHeap::FindFreeRun(size_t num_pages) const {
+    std::vector<std::pair<u64, size_t>> blocks;
+    this->ForEachFreeBlock([&](KPhysicalAddress address, size_t size) {
+        blocks.emplace_back(GetInteger(address), size);
+    });
+    std::sort(blocks.begin(), blocks.end());
+
+    u64 start = 0;
+    u64 run_end = 0;
+    for (const auto& [address, size] : blocks) {
+        if (address != run_end) {
+            start = address;
+        }
+        run_end = address + size;
+        if ((run_end - start) / PageSize >= num_pages) {
+            return start;
+        }
     }
 
     return 0;

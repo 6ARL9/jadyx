@@ -228,7 +228,10 @@ KPhysicalAddress KMemoryManager::AllocateAndOpenContinuous(size_t num_pages, siz
     KPhysicalAddress allocated_block = 0;
     for (chosen_manager = this->GetFirstManager(pool, dir); chosen_manager != nullptr;
          chosen_manager = this->GetNextManager(chosen_manager, dir)) {
-        allocated_block = chosen_manager->AllocateAligned(heap_index, num_pages, align_pages);
+        // jit_expect_offset: not at random, which would split the space for the large pieces.
+        allocated_block = Common::PageTable::JitExpectsOffset() && num_pages == 1 && align_pages == 1
+                              ? chosen_manager->AllocateBlock(heap_index, false)
+                              : chosen_manager->AllocateAligned(heap_index, num_pages, align_pages);
         if (allocated_block != 0) {
             break;
         }
@@ -251,7 +254,8 @@ KPhysicalAddress KMemoryManager::AllocateAndOpenContinuous(size_t num_pages, siz
 }
 
 Result KMemoryManager::AllocatePageGroupImpl(KPageGroup* out, size_t num_pages, Pool pool,
-                                             Direction dir, bool unoptimized, bool random) {
+                                             Direction dir, bool unoptimized, bool random,
+                                             KPhysicalAddress place) {
     // Choose a heap based on our page size request.
     const s32 heap_index = KPageHeap::GetBlockIndex(num_pages);
     R_UNLESS(0 <= heap_index, ResultOutOfMemory);
@@ -267,8 +271,33 @@ Result KMemoryManager::AllocatePageGroupImpl(KPageGroup* out, size_t num_pages, 
         out->Finalize();
     };
 
-    // jit_expect_offset: the lowest blocks first, handed out in order, so that they join.
+    // jit_expect_offset: one piece where it is asked for, or else the lowest one that is large
+    // enough; small allocations stay out of its way in the smallest blocks.
     const bool ordered = Common::PageTable::JitExpectsOffset();
+    constexpr size_t MinPiecePages = 0x200000 / PageSize;
+    if (ordered && (place != 0 || num_pages >= MinPiecePages)) {
+        for (Impl* cur_manager = this->GetFirstManager(pool, dir); cur_manager != nullptr;
+             cur_manager = this->GetNextManager(cur_manager, dir)) {
+            KPhysicalAddress piece = place;
+            if (piece == 0 || !cur_manager->AllocateAt(piece, num_pages)) {
+                piece = num_pages >= MinPiecePages ? cur_manager->FindFreeRun(num_pages)
+                                                   : KPhysicalAddress{0};
+                if (piece == 0 || !cur_manager->AllocateAt(piece, num_pages)) {
+                    continue;
+                }
+            }
+            ON_RESULT_FAILURE_2 {
+                cur_manager->Free(piece, num_pages);
+            };
+            R_TRY(out->AddBlock(piece, num_pages));
+            if (unoptimized) {
+                cur_manager->TrackUnoptimizedAllocation(m_system.Kernel(), piece, num_pages);
+            }
+            R_SUCCEED();
+        }
+    }
+
+    // Otherwise the lowest blocks first, handed out in order, so that they join.
     std::vector<std::pair<KPhysicalAddress, size_t>> taken;
     size_t num_added = 0;
     ON_RESULT_FAILURE_2 {
@@ -325,7 +354,8 @@ Result KMemoryManager::AllocatePageGroupImpl(KPageGroup* out, size_t num_pages, 
     R_SUCCEED();
 }
 
-Result KMemoryManager::AllocateAndOpen(KPageGroup* out, size_t num_pages, u32 option) {
+Result KMemoryManager::AllocateAndOpen(KPageGroup* out, size_t num_pages, u32 option,
+                                       KPhysicalAddress place) {
     ASSERT(out != nullptr);
     ASSERT(out->GetNumPages() == 0);
 
@@ -338,7 +368,8 @@ Result KMemoryManager::AllocateAndOpen(KPageGroup* out, size_t num_pages, u32 op
 
     // Allocate the page group.
     R_TRY(this->AllocatePageGroupImpl(out, num_pages, pool, dir,
-                                      m_has_optimized_process[static_cast<size_t>(pool)], true));
+                                      m_has_optimized_process[static_cast<size_t>(pool)], true,
+                                      place));
 
     // Open the first reference to the pages.
     for (const auto& block : *out) {
@@ -363,7 +394,8 @@ Result KMemoryManager::AllocateAndOpen(KPageGroup* out, size_t num_pages, u32 op
 }
 
 Result KMemoryManager::AllocateForProcess(KPageGroup* out, size_t num_pages, u32 option,
-                                          u64 process_id, u8 fill_pattern) {
+                                          u64 process_id, u8 fill_pattern,
+                                          KPhysicalAddress place) {
     ASSERT(out != nullptr);
     ASSERT(out->GetNumPages() == 0);
 
@@ -382,7 +414,7 @@ Result KMemoryManager::AllocateForProcess(KPageGroup* out, size_t num_pages, u32
 
         // Allocate the page group.
         R_TRY(this->AllocatePageGroupImpl(out, num_pages, pool, dir, has_optimized && !is_optimized,
-                                          false));
+                                          false, place));
 
         // Set whether we should optimize.
         optimized = has_optimized && is_optimized;

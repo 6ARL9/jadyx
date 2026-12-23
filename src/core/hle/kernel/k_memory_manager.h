@@ -59,9 +59,11 @@ public:
     void FinalizeOptimizedMemory(u64 process_id, Pool pool);
 
     KPhysicalAddress AllocateAndOpenContinuous(size_t num_pages, size_t align_pages, u32 option);
-    Result AllocateAndOpen(KPageGroup* out, size_t num_pages, u32 option);
+    // place: where the pages should be if they are free (jit_expect_offset), 0 for anywhere.
+    Result AllocateAndOpen(KPageGroup* out, size_t num_pages, u32 option,
+                           KPhysicalAddress place = 0);
     Result AllocateForProcess(KPageGroup* out, size_t num_pages, u32 option, u64 process_id,
-                              u8 fill_pattern);
+                              u8 fill_pattern, KPhysicalAddress place = 0);
 
     Pool GetPool(KPhysicalAddress address) const {
         return this->GetManager(address).GetPool();
@@ -213,6 +215,12 @@ private:
         KPhysicalAddress AllocateAligned(s32 index, size_t num_pages, size_t align_pages) {
             return m_heap.AllocateAligned(index, num_pages, align_pages);
         }
+        bool AllocateAt(KPhysicalAddress addr, size_t num_pages) {
+            return m_heap.AllocateAt(addr, num_pages);
+        }
+        KPhysicalAddress FindFreeRun(size_t num_pages) const {
+            return m_heap.FindFreeRun(num_pages);
+        }
         void Free(KPhysicalAddress addr, size_t num_pages) {
             m_heap.Free(addr, num_pages);
         }
@@ -359,7 +367,7 @@ private:
     }
 
     Result AllocatePageGroupImpl(KPageGroup* out, size_t num_pages, Pool pool, Direction dir,
-                                 bool unoptimized, bool random);
+                                 bool unoptimized, bool random, KPhysicalAddress place);
 
 private:
     template <typename T>
