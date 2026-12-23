@@ -104,6 +104,7 @@ void SetPresentQueue(bool enabled);          // d3d12_device.h
 enum class BorderColorMode : u8; // d3d12_render_corrections.h: Exact, Steps8, BlackWhite
 void SetBorderColorMode(BorderColorMode mode);
 void SetDepthBiasRounding(bool enabled);     // d3d12_render_corrections.h
+void SetTextureLodBias(f32 bias);            // d3d12_render_corrections.h
 void SetUnormHalfDownRounding(bool enabled); // d3d12_render_corrections.h
 void SetCubeDirectionSanitize(bool enabled); // d3d12_render_corrections.h
 void SetHalfFloatFlush(bool enabled);        // d3d12_render_corrections.h
