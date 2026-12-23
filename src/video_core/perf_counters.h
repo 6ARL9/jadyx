@@ -392,6 +392,18 @@ inline void SetDetailedGpuProfile(bool enabled) {
     return detailed_gpu_profile.load(std::memory_order_relaxed);
 }
 
+/// "fault_parts=1": page faults counted for each kind of work without the rest of gpu_profile=1:
+/// a few microseconds for each resource created and each texture uploaded.
+inline std::atomic<bool> fault_parts{};
+
+inline void SetFaultParts(bool enabled) {
+    fault_parts.store(enabled, std::memory_order_relaxed);
+}
+
+[[nodiscard]] inline bool FaultPartsEnabled() {
+    return fault_parts.load(std::memory_order_relaxed) || DetailedGpuProfileEnabled();
+}
+
 inline void SetPhaseTimersEvery(u32 frames) {
     phase_timers_every.store(frames, std::memory_order_relaxed);
 }
@@ -576,7 +588,7 @@ private:
 /// Like LapTimer, for the process page faults between laps (detailed profile only).
 class FaultLap {
 public:
-    FaultLap() : enabled{DetailedGpuProfileEnabled()} {
+    FaultLap() : enabled{FaultPartsEnabled()} {
         if (enabled) {
             last = ProcessPageFaults();
         }
@@ -601,7 +613,7 @@ private:
 class ScopedFaults {
 public:
     explicit ScopedFaults(Counter counter_)
-        : counter{counter_}, enabled{DetailedGpuProfileEnabled()} {
+        : counter{counter_}, enabled{FaultPartsEnabled()} {
         if (enabled) {
             start = ProcessPageFaults();
         }

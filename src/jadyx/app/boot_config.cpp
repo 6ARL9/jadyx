@@ -629,6 +629,12 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                           std::to_string(config.gpu_profile_every));
                 continue;
             }
+            if (line == "fault_parts=0" || line == "fault_parts=1") {
+                config.fault_parts = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: page faults counted by kind of work "} +
+                          (config.fault_parts ? "on" : "off"));
+                continue;
+            }
             if (line == "tiny_reads_exact=0" || line == "tiny_reads_exact=1") {
                 config.tiny_reads_exact = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: exact reads of render targets of a few texels "} +

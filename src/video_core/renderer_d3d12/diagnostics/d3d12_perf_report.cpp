@@ -839,6 +839,8 @@ void RendererD3D12::ReportPerf(double interval_ms) {
              get(Counter::AstcGpuSections), Ms(delta, Counter::AstcGpuSectionUs));
     if (VideoCore::Perf::DetailedGpuProfileEnabled()) {
         LOG_INFO(Render, "Hitch detail: {}", DescribeDrawCosts(delta, interval_ms));
+    }
+    if (VideoCore::Perf::FaultPartsEnabled()) {
         const auto stage_ms = [&](Counter counter) { return static_cast<double>(get(counter)) / 1e6; };
         LOG_INFO(Render,
                  "Hitch texture uploads: {} ({:.1f} MiB) | read {:.1f} ms / {} faults, unswizzle "
