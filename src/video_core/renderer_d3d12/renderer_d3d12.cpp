@@ -132,7 +132,7 @@ RendererD3D12::RendererD3D12(Core::Frontend::EmuWindow& emu_window,
       present_fsr{device, shader_compiler, scheduler, view_descriptors, rtv_descriptors},
       rasterizer{gpu_, device_memory_, device, scheduler, shader_compiler, buffer_cache_runtime,
                  texture_cache_runtime, descriptor_ring, sampler_heap, blit_helper,
-                 staging_pool},
+                 staging_pool, view_descriptors, sampler_descriptors, rtv_descriptors},
       present_manager{device, scheduler, swapchain, rtv_descriptors, shader_compiler,
                       descriptor_ring, sampler_heap,
                       Settings::values.async_presentation.GetValue()} {

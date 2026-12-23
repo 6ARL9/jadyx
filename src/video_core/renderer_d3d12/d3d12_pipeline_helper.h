@@ -302,9 +302,25 @@ void PushStorageImages(const Info& info, TextureCache& texture_cache,
 /// The samplers of one draw or dispatch, uploaded (or reused) as one sampler table.
 class SamplerTableBuilder {
 public:
-    void Add(const Sampler& sampler) {
-        handles.push_back(sampler.Handle());
-        keys.push_back(sampler.Key());
+    void Add(const Sampler& sampler, const ImageView& view) {
+        const bool as_asked = sampler.AsAskedFor(view);
+        handles.push_back(sampler.Handle(as_asked));
+        keys.push_back(sampler.Key(as_asked));
+    }
+
+    /// The samplers of a stage's textures, each with the view it reads: both lists hold them one
+    /// after another, in the order of the descriptors. Returns the first sampler of what follows.
+    template <typename TextureDescriptors>
+    const VideoCommon::SamplerId* AddStage(const TextureDescriptors& textures,
+                                           TextureCache& texture_cache,
+                                           const VideoCommon::ImageViewInOut* view,
+                                           const VideoCommon::SamplerId* sampler) {
+        for (const auto& desc : textures) {
+            for (u32 index = 0; index < desc.count; ++index) {
+                Add(texture_cache.GetSampler(*sampler++), texture_cache.GetImageView((view++)->id));
+            }
+        }
+        return sampler;
     }
 
     [[nodiscard]] D3D12_GPU_DESCRIPTOR_HANDLE Table(SamplerHeap& heap) const {

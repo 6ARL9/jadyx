@@ -867,6 +867,10 @@ public:
     [[nodiscard]] u32 BufferSize() const noexcept { return buffer_size; }
     [[nodiscard]] bool IsRescaled() const noexcept;
 
+    /// A 2D texture with levels that the game brought along, as those of its world are: the views
+    /// that anisotropic filtering or a level bias the game did not ask for may be added to.
+    [[nodiscard]] bool IsWorldTexture() const noexcept;
+
     /// The texture cache image of this view; null for null and buffer views.
     [[nodiscard]] Image* SourceImage() const noexcept;
     struct DiagnosticView {
@@ -1092,17 +1096,21 @@ public:
     Sampler& operator=(Sampler&& other) noexcept;
 
     [[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE Handle() const noexcept { return handle; }
-    [[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE HandleWithDefaultAnisotropy() const noexcept {
-        return handle;
-    }
-    [[nodiscard]] bool HasAddedAnisotropy() const noexcept { return false; }
-
     /// Never reused by another sampler: SamplerHeap deduplicates tables by these keys.
     [[nodiscard]] u64 Key() const noexcept { return key; }
+    /// Whether samples through this view get the filtering the game asked for instead of the
+    /// one the user added to it: every view but those of the world's textures.
+    [[nodiscard]] bool AsAskedFor(const ImageView& view) const noexcept {
+        return asked_handle.ptr != 0 && !view.IsWorldTexture();
+    }
+    [[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE Handle(bool as_asked) const noexcept {
+        return as_asked ? asked_handle : handle;
+    }
+    [[nodiscard]] u64 Key(bool as_asked) const noexcept { return as_asked ? asked_key : key; }
     /// The D3D12 filter it was created with (draw trace).
     [[nodiscard]] D3D12_FILTER Filter() const noexcept { return filter; }
     /// Everything it was created with, for the draw trace.
-    [[nodiscard]] std::string Describe() const;
+    [[nodiscard]] std::string Describe(bool as_asked = false) const;
     /// What spirv_to_dxil's integer texture lowering emulates of this sampler, for a view whose
     /// last mip level (relative to the view) is last_level.
     [[nodiscard]] eden_integer_sampler_state IntegerState(u32 last_level) const;
@@ -1114,9 +1122,15 @@ public:
     [[nodiscard]] u32 MirrorBorderAxes() const noexcept { return mirror_border_axes; }
 
 private:
+    void Release();
+
     TextureCacheRuntime* runtime{};
     D3D12_CPU_DESCRIPTOR_HANDLE handle{};
     u64 key{};
+    /// The sampler without the anisotropy and level bias the user added; null when none was.
+    D3D12_CPU_DESCRIPTOR_HANDLE asked_handle{};
+    u64 asked_key{};
+    f32 asked_lod_bias{};
     D3D12_FILTER filter{};
     D3D12_SAMPLER_DESC desc{};
     std::array<u64, 4> guest_raw{}; ///< Original TSC words: integer border bits, diagnostics.

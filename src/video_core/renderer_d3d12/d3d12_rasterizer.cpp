@@ -151,10 +151,15 @@ RasterizerD3D12::RasterizerD3D12(Tegra::GPU& gpu_,
                                  BufferCacheRuntime& buffer_runtime_,
                                  TextureCacheRuntime& texture_runtime,
                                  DescriptorRing& descriptor_ring_, SamplerHeap& sampler_heap_,
-                                 BlitImageHelper& blit_helper_, StagingBufferPool& staging)
+                                 BlitImageHelper& blit_helper_, StagingBufferPool& staging,
+                                 CpuDescriptorAllocator& view_descriptors,
+                                 CpuDescriptorAllocator& sampler_descriptors,
+                                 CpuDescriptorAllocator& rtv_descriptors)
     : gpu{gpu_}, device_memory{device_memory_}, device{device_}, scheduler{scheduler_}, staging{staging},
       buffer_runtime{buffer_runtime_}, texture_runtime{texture_runtime}, descriptor_ring{descriptor_ring_},
       sampler_heap{sampler_heap_}, blit_helper{blit_helper_},
+      scene_enlarger{device_, compiler, scheduler_, descriptor_ring_, sampler_heap_,
+                     view_descriptors, sampler_descriptors, rtv_descriptors},
       indirect_args{device, scheduler_, staging},
       stream_output{device, scheduler_, compiler},
       vertex_realigner{device, scheduler_, compiler, staging},
@@ -172,6 +177,7 @@ RasterizerD3D12::RasterizerD3D12(Tegra::GPU& gpu_,
     buffer_runtime.SetDescriptorQueue(&descriptor_queue);
     buffer_runtime.SetVertexRealigner(&vertex_realigner);
     scheduler.RegisterOnReset([this] { InvalidateCommandListState(); });
+    scene_enlarger.SetBeforePasses([this] { query_runtime.PauseCounters(); });
     LOG_INFO(Render, "D3D12: rasterizer active (draws, clears, caches, DMA and pipelines)");
 }
 
@@ -556,6 +562,13 @@ void RasterizerD3D12::DrawRun(bool is_indexed, u32 instance_count,
             for (u32 index = 0; index < Tegra::Engines::Maxwell3D::Regs::NumVertexArrays; ++index) {
                 maxwell3d->dirty.flags[VideoCommon::Dirty::VertexBuffer0 + index] = true;
             }
+        }
+    }
+    if (const auto& draw = maxwell3d->draw_manager.draw_state; scene_enlarger.Wanted()) {
+        const u32 count = is_indexed ? draw.index_buffer.count : draw.vertex_buffer.count;
+        if (SceneEnlarge::CoversWithFewVertices(count, instance_count)) {
+            bindings.enlarger = &scene_enlarger;
+            bindings.enlarger_vertices = count;
         }
     }
     const auto& restart = maxwell3d->regs.primitive_restart;
@@ -1241,6 +1254,10 @@ std::optional<RasterizerD3D12::DisplayTexture> RasterizerD3D12::AccelerateDispla
         return std::nullopt;
     }
     image_view->TransitionImage(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    if (const Image* const source = image_view->SourceImage()) {
+        scene_enlarger.SetDisplayIsSrgb(
+            VideoCore::Surface::IsPixelFormatSRGB(source->info.format));
+    }
     return DisplayTexture{
         .srv = image_view->Handle(Shader::TextureType::Color2D),
         .width = image_view->size.width,
@@ -1380,6 +1397,9 @@ void RasterizerD3D12::DisableGraphicsUniformBuffer(size_t stage, u32 index) {
 void RasterizerD3D12::FlushAll() { scheduler.Finish(); }
 
 bool RasterizerD3D12::MaterializeCheckpointMemory() {
+    // Writes the guest's cores made that still wait in the queue: without them the caches take
+    // what the GPU wrote before for the newest contents, and reading it back undoes the write.
+    DrainCpuWrites();
     // Do not hold a guest scheduler lock across these waits. This follows the renderer's existing
     // cache-lock order; callbacks retired by Scheduler must not take either cache mutex.
     scheduler.Finish();

@@ -86,7 +86,8 @@ void RasterizerD3D12::DrawTexture() {
                             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     blit_helper.BlitColor(
         {framebuffer->ColorTargets()[0], framebuffer->ColorFormat(0), framebuffer->Samples()},
-        texture.Handle(Shader::TextureType::Color2D), {sampler.Handle(), sampler.Key()},
+        texture.Handle(Shader::TextureType::Color2D),
+        {sampler.Handle(sampler.AsAskedFor(texture)), sampler.Key(sampler.AsAskedFor(texture))},
         dst_region, src_region, {texture.size.width, texture.size.height});
     hunt.Recorded();
     InvalidateGraphicsState();

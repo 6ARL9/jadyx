@@ -26,6 +26,8 @@ Sampler::Sampler(TextureCacheRuntime& runtime_, const Tegra::Texture::TSCEntry& 
     const bool linear_mag = config.mag_filter == Tegra::Texture::TextureFilter::Linear;
     const bool linear_mip = config.mipmap_filter == Tegra::Texture::TextureMipmapFilter::Linear;
     const f32 anisotropy = std::clamp(config.MaxAnisotropy(), 1.0f, 16.0f);
+    const f32 asked_anisotropy =
+        std::clamp(static_cast<f32>(1U << config.max_anisotropy), 1.0f, 16.0f);
     D3D12_FILTER_REDUCTION_TYPE reduction = D3D12_FILTER_REDUCTION_TYPE_STANDARD;
     if (config.depth_compare_enabled) {
         reduction = D3D12_FILTER_REDUCTION_TYPE_COMPARISON;
@@ -73,11 +75,14 @@ Sampler::Sampler(TextureCacheRuntime& runtime_, const Tegra::Texture::TSCEntry& 
             reduction = D3D12_FILTER_REDUCTION_TYPE_STANDARD;
         }
     }
-    filter = anisotropy > 1.0f ? D3D12_ENCODE_ANISOTROPIC_FILTER(reduction) :
-        D3D12_ENCODE_BASIC_FILTER(linear_min ? D3D12_FILTER_TYPE_LINEAR : D3D12_FILTER_TYPE_POINT,
-        linear_mag ? D3D12_FILTER_TYPE_LINEAR : D3D12_FILTER_TYPE_POINT,
-        linear_mip ? D3D12_FILTER_TYPE_LINEAR : D3D12_FILTER_TYPE_POINT,
-        reduction);
+    const auto filter_with = [&](f32 max_anisotropy) {
+        return max_anisotropy > 1.0f ? D3D12_ENCODE_ANISOTROPIC_FILTER(reduction) :
+            D3D12_ENCODE_BASIC_FILTER(linear_min ? D3D12_FILTER_TYPE_LINEAR : D3D12_FILTER_TYPE_POINT,
+            linear_mag ? D3D12_FILTER_TYPE_LINEAR : D3D12_FILTER_TYPE_POINT,
+            linear_mip ? D3D12_FILTER_TYPE_LINEAR : D3D12_FILTER_TYPE_POINT,
+            reduction);
+    };
+    filter = filter_with(anisotropy);
     const auto mirrors_to_border = [](Tegra::Texture::WrapMode mode) {
         return mode == Tegra::Texture::WrapMode::MirrorOnceBorder;
     };
@@ -94,6 +99,28 @@ Sampler::Sampler(TextureCacheRuntime& runtime_, const Tegra::Texture::TSCEntry& 
         .MaxAnisotropy = static_cast<u32>(anisotropy),
         .ComparisonFunc = Compare(config.depth_compare_func), .BorderColor = {border[0], border[1], border[2], border[3]},
         .MinLOD = min_lod, .MaxLOD = max_lod};
+    asked_lod_bias = desc.MipLODBias;
+    // The filtering the user added is for the textures of the game's world. The same sampler also
+    // reads the frame's own images, and a pass that moves its coordinates from pixel to pixel gives
+    // them derivatives that jump: anisotropic filtering then averages a line across the image. With
+    // 8x added, the last pass of Breath of the Wild at the drawn size, tone mapping and smoothing,
+    // put dots of colors from far away along every edge (0.4.4.58). A second descriptor holds what
+    // the game asked for, for those views, as the Vulkan and OpenGL backends have.
+    const bool world_filter = !no_mips && config.min_lod_clamp == 0 &&
+                              config.max_lod_clamp >= 256 && linear_min &&
+                              !config.depth_compare_enabled &&
+                              config.reduction_filter == Tegra::Texture::SamplerReduction::WeightedAverage;
+    const f32 added_lod_bias = world_filter ? GetTextureLodBias() : 0.0f;
+    if (anisotropy > asked_anisotropy || added_lod_bias != 0.0f) {
+        D3D12_SAMPLER_DESC asked = desc;
+        asked.Filter = filter_with(asked_anisotropy);
+        asked.MaxAnisotropy = static_cast<u32>(asked_anisotropy);
+        asked_handle = runtime->sampler_descriptors.Allocate();
+        asked_key = next_sampler_key.fetch_add(1, std::memory_order_relaxed);
+        runtime->device.Get()->CreateSampler(&asked, asked_handle);
+        desc.MipLODBias = std::clamp(desc.MipLODBias + added_lod_bias, D3D12_MIP_LOD_BIAS_MIN,
+                                     D3D12_MIP_LOD_BIAS_MAX);
+    }
     runtime->device.Get()->CreateSampler(&desc, handle);
     CheckRemovedAfter(runtime->device.Get(), [&] {
         return fmt::format("sampler (filter 0x{:x} address {}/{}/{} aniso {} compare {} lod {}..{} "
@@ -110,7 +137,7 @@ eden_integer_sampler_state Sampler::IntegerState(u32 last_level) const {
     eden_integer_sampler_state state{};
     static_assert(sizeof(state.border_color) == 16);
     std::memcpy(state.border_color, reinterpret_cast<const char*>(guest_raw.data()) + 16, 16);
-    state.lod_bias = desc.MipLODBias;
+    state.lod_bias = asked_lod_bias;
     state.min_lod = desc.MinLOD;
     state.max_lod = desc.MaxLOD;
     state.last_level = last_level;
@@ -122,23 +149,56 @@ eden_integer_sampler_state Sampler::IntegerState(u32 last_level) const {
     return state;
 }
 
-std::string Sampler::Describe() const {
+std::string Sampler::Describe(bool as_asked) const {
     return fmt::format("filter 0x{:x} address {}/{}/{} aniso {} lod {}..{} bias {} "
-                       "compare {} border [{:.6g},{:.6g},{:.6g},{:.6g}] "
+                       "compare {} border [{:.6g},{:.6g},{:.6g},{:.6g}]{} "
                        "TSC={:016x}/{:016x}/{:016x}/{:016x}",
                        static_cast<u32>(desc.Filter), static_cast<u32>(desc.AddressU),
                        static_cast<u32>(desc.AddressV), static_cast<u32>(desc.AddressW),
                        desc.MaxAnisotropy, desc.MinLOD, desc.MaxLOD, desc.MipLODBias,
                        static_cast<u32>(desc.ComparisonFunc), desc.BorderColor[0],
                        desc.BorderColor[1], desc.BorderColor[2], desc.BorderColor[3],
+                       as_asked ? " (the game's own filtering, nothing added)" : "",
                        guest_raw[0], guest_raw[1], guest_raw[2], guest_raw[3]);
 }
-Sampler::~Sampler() { if (runtime && handle.ptr) runtime->sampler_descriptors.Free(handle); }
-Sampler::Sampler(Sampler&& other) noexcept : runtime{std::exchange(other.runtime, nullptr)}, handle{other.handle}, key{other.key}, filter{other.filter}, desc{other.desc}, guest_raw{other.guest_raw}, emulated_reduction{other.emulated_reduction}, emulated_filter{other.emulated_filter} {}
+
+void Sampler::Release() {
+    if (!runtime) {
+        return;
+    }
+    for (const D3D12_CPU_DESCRIPTOR_HANDLE owned : {handle, asked_handle}) {
+        if (owned.ptr != 0) {
+            runtime->sampler_descriptors.Free(owned);
+        }
+    }
+    runtime = nullptr;
+}
+
+Sampler::~Sampler() {
+    Release();
+}
+
+Sampler::Sampler(Sampler&& other) noexcept {
+    *this = std::move(other);
+}
+
 Sampler& Sampler::operator=(Sampler&& other) noexcept {
-    if (this != &other) { if (runtime && handle.ptr) runtime->sampler_descriptors.Free(handle);
-        runtime = std::exchange(other.runtime, nullptr); handle = other.handle; key = other.key; filter = other.filter; desc = other.desc; guest_raw = other.guest_raw;
-        emulated_reduction = other.emulated_reduction; emulated_filter = other.emulated_filter; } return *this;
+    if (this != &other) {
+        Release();
+        runtime = std::exchange(other.runtime, nullptr);
+        handle = other.handle;
+        key = other.key;
+        asked_handle = other.asked_handle;
+        asked_key = other.asked_key;
+        asked_lod_bias = other.asked_lod_bias;
+        filter = other.filter;
+        desc = other.desc;
+        guest_raw = other.guest_raw;
+        emulated_reduction = other.emulated_reduction;
+        emulated_filter = other.emulated_filter;
+        mirror_border_axes = other.mirror_border_axes;
+    }
+    return *this;
 }
 
 } // namespace D3D12

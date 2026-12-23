@@ -137,3 +137,21 @@ link completo y el gate en consola.
 - AMD, `ffx_fsr1.h` (comentarios de integración): `externals/FidelityFX-FSR/ffx-fsr/ffx_fsr1.h`
 - Chuck Walbourn, DirectX and UWP on Xbox Series X|S: <https://walbourn.github.io/directx-and-uwp-on-xbox-series-x-s/>
 - Microsoft, Xbox Developer Mode: <https://learn.microsoft.com/windows/uwp/xbox-apps/devkit-activation>
+
+## Cuando el juego agranda su propia imagen (`scene_enlarge`)
+
+Zelda: Breath of the Wild dibuja el mundo a 1600x900, lo copia a 1920x1080 con un filtro bilineal y
+dibuja encima su interfaz. En una pantalla de 1080p el present ya no tiene nada que agrandar, así
+que FSR no veía la imagen pequeña. `SceneEnlarger` (`d3d12_scene_enlarge.{h,cpp}`) hace EASU + RCAS
+en ese punto: el draw del juego se conserva entero y solo cambia la textura que lee, que pasa a ser
+el resultado de FSR a un texel por píxel. La interfaz, dibujada después, no se filtra.
+
+- **Qué draw es:** `d3d12_scene_enlarge_plan.h` (3, 4 o 6 vértices, una textura y un destino, el
+  viewport entero, la misma escala en los dos ejes, entre 1,02x y 2x, desde 720 líneas).
+- **Color:** si la imagen de pantalla del juego es sRGB, sus destinos UNORM anteriores guardan luz
+  lineal: EASU trabaja con raíces cuadradas y RCAS vuelve a luz lineal
+  (`d3d12_fsr_{easu,rcas}_linear.frag`), en un destino `R16G16B16A16_FLOAT` para no crear bandas.
+- **Present:** desde el primer uso no vuelve a afilar la imagen del tamaño de la pantalla.
+- Solo con FSR elegido. `boot.cfg`: `scene_enlarge=0` deja el filtro del juego.
+- `texture_lod_bias=-0.26` compensa el nivel de detalle de las texturas del mundo para una imagen
+  que se agranda de 900 a 1080 líneas (`log2(900/1080)`).

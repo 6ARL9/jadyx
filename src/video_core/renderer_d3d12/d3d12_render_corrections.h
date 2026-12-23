@@ -25,6 +25,12 @@ enum class BorderColorMode : u8 {
 void SetBorderColorMode(BorderColorMode mode);
 [[nodiscard]] BorderColorMode GetBorderColorMode();
 
+/// boot.cfg "texture_lod_bias=-1..0": added to the level of detail of the world's textures
+/// (ImageView::IsWorldTexture), for a picture that is enlarged after it is drawn: ffx_fsr1.h asks
+/// for log2(drawn size / shown size), -0.26 from 900 to 1080 lines. Read when samplers are made.
+void SetTextureLodBias(f32 bias);
+[[nodiscard]] f32 GetTextureLodBias();
+
 /// boot.cfg "depth_bias_round=1": pipeline keys keep only the constant depth bias D3D12 applies
 /// and the slope and clamp rounded to 1/16, so near-identical biases share one pipeline.
 void SetDepthBiasRounding(bool enabled);

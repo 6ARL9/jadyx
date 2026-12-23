@@ -278,7 +278,9 @@ void RendererD3D12::RecordComposite(PresentFrame& frame, std::span<const Composi
     if (fsr && !present_fsr.PrepareTarget(*fsr)) {
         fsr.reset();
     }
-    last_composite_fsr = fsr.has_value();
+    // For the frame generation, which leaves an image FSR enlarged alone, here or before the
+    // game drew its interface.
+    last_composite_fsr = fsr.has_value() || rasterizer.EnlargesScene();
     constexpr u64 LINEAR_SAMPLER_KEY = 0;
     const D3D12_GPU_DESCRIPTOR_HANDLE sampler_table =
         sampler_heap.GetTable({&LINEAR_SAMPLER_KEY, 1}, {&linear_sampler, 1});
@@ -335,9 +337,12 @@ std::optional<Fsr::Plan> RendererD3D12::PlanFsr(const CompositeLayer& layer, boo
     if (enabled) {
         // The brightness is raised by the bilinear blit alone: with one set, an image of the
         // screen's size goes on through it.
+        // Nor is one whose picture FSR enlarged before the interface was drawn on it
+        // (SceneEnlarger): sharpening it again would only roughen the interface's edges.
         plan = Fsr::MakePlan(layer.width, layer.height, layer.crop, screen.GetWidth(),
                              screen.GetHeight(), Settings::values.fsr_sharpening_slider.GetValue(),
-                             Fsr::SameSize() && OutputBrightness() == 0);
+                             Fsr::SameSize() && OutputBrightness() == 0 &&
+                                 !rasterizer.EnlargesScene());
     }
 
     // One line whenever what the screen shows changes, not every frame.
@@ -365,7 +370,7 @@ std::optional<Fsr::Plan> RendererD3D12::PlanFsr(const CompositeLayer& layer, boo
         LOG_INFO(Render, "D3D12: FSR 1 off, bilinear blit");
         fsr_logged.reset();
     }
-    if (!enabled) {
+    if (!enabled || (!plan && rasterizer.EnlargesScene())) {
         present_fsr.ReleaseTarget();
     }
     return plan;

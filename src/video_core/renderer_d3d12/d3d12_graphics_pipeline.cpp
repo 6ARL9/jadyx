@@ -49,6 +49,7 @@
 #include "video_core/renderer_d3d12/d3d12_pipeline_stats.h"
 #include "video_core/renderer_d3d12/d3d12_pso_blob_cache.h"
 #include "video_core/renderer_d3d12/d3d12_root_signature.h"
+#include "video_core/renderer_d3d12/d3d12_scene_enlarge.h"
 #include "video_core/renderer_d3d12/d3d12_scheduler.h"
 #include "video_core/renderer_d3d12/d3d12_shader_compiler.h"
 #include "video_core/renderer_d3d12/d3d12_stream_output.h"
@@ -1111,6 +1112,90 @@ bool GraphicsPipeline::WaitBuiltFor(u64 microseconds) {
     });
 }
 
+bool GraphicsPipeline::ReadsOneTexture() const noexcept {
+    if (!HasStage(FRAGMENT_STAGE)) {
+        return false;
+    }
+    const StageBindings& info = *stage_infos[FRAGMENT_STAGE];
+    if (info.texture_descriptors.size() != 1 || info.num_texture_views != 1 ||
+        info.num_buffer_views != 0) {
+        return false;
+    }
+    const Shader::TextureDescriptor& texture = info.texture_descriptors.front();
+    return texture.count == 1 && texture.type == Shader::TextureType::Color2D &&
+           !texture.is_depth && !texture.is_integer && !texture.is_multisample;
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE GraphicsPipeline::EnlargedSource(
+    const PipelineBindContext& context, SceneEnlarger& enlarger, u32 vertices,
+    const Framebuffer& framebuffer, VideoCommon::ImageViewId view_id) const {
+    using VideoCore::Surface::PixelFormat;
+    const auto& maxwell3d = context.maxwell3d;
+    const Image* const target = framebuffer.ColorImage(0);
+    const ImageView& view = context.texture_cache.GetImageView(view_id);
+    const Image* const source = view.SourceImage();
+    if (!target || !source || source == target || framebuffer.ColorBase(0).level != 0 ||
+        maxwell3d.regs.viewport_scale_offset_enabled == 0) {
+        return {};
+    }
+    const auto color_of = [](PixelFormat format) {
+        switch (format) {
+        case PixelFormat::A8B8G8R8_UNORM:
+        case PixelFormat::A8B8G8R8_SRGB:
+        case PixelFormat::B8G8R8A8_UNORM:
+        case PixelFormat::B8G8R8A8_SRGB:
+            return SceneEnlarge::SourceColor::Unorm8;
+        case PixelFormat::A2B10G10R10_UNORM:
+        case PixelFormat::A2R10G10B10_UNORM:
+            return SceneEnlarge::SourceColor::Unorm10;
+        default:
+            return SceneEnlarge::SourceColor::Unsupported;
+        }
+    };
+    const auto& viewport = maxwell3d.regs.viewport_transform[0];
+    const auto& dynamic = key.state.dynamic_state;
+    const SceneEnlarge::Draw draw{
+        .vertices = vertices,
+        .instances = 1,
+        .source_width = view.size.width,
+        .source_height = view.size.height,
+        .target_width = target->info.size.width,
+        .target_height = target->info.size.height,
+        .viewport_width = std::abs(viewport.scale_x) * 2.0f,
+        .viewport_height = std::abs(viewport.scale_y) * 2.0f,
+        .color = color_of(view.format),
+        .blends = key.state.attachments[0].enable != 0,
+        .tests = dynamic.depth_test_enable != 0 || dynamic.stencil_enable != 0,
+        .plain_source = source->info.type == VideoCommon::ImageType::e2D &&
+                        source->info.num_samples == 1 && source->info.resources.levels == 1 &&
+                        view.range.extent.layers == 1 && !view.ReadsReinterpretedCopy() &&
+                        True(source->flags & VideoCommon::ImageFlagBits::GpuModified),
+    };
+    switch (SceneEnlarge::Decide(draw)) {
+    case SceneEnlarge::Verdict::OtherDraw:
+        return {};
+    case SceneEnlarge::Verdict::NotSupported:
+        enlarger.NoteUnsupported(draw, key.unique_hashes[5]);
+        return {};
+    case SceneEnlarge::Verdict::Enlarge:
+        break;
+    }
+    view.PrepareRead(Shader::TextureType::Color2D);
+    view.TransitionImage(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
+                         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    return enlarger.Enlarge(
+        {
+            .srv = view.Handle(Shader::TextureType::Color2D),
+            .width = draw.source_width,
+            .height = draw.source_height,
+            .linear = VideoCore::Surface::IsPixelFormatSRGB(view.format) ||
+                      enlarger.DisplayIsSrgb(),
+            .wide_alpha = draw.color == SceneEnlarge::SourceColor::Unorm8 &&
+                          key.state.attachments[0].Mask()[3],
+        },
+        draw.target_width, draw.target_height, key.unique_hashes[5]);
+}
+
 void GraphicsPipeline::Configure(bool is_indexed, const PipelineBindContext& context,
                                  PipelineBindings& out) {
     using VideoCommon::ImageViewInOut;
@@ -1351,12 +1436,31 @@ void GraphicsPipeline::Configure(bool is_indexed, const PipelineBindContext& con
     bool depth_feedback_attempted = false;
     bool depth_feedback_ready = false;
 
+    // The pass in which the game enlarges its picture reads one FSR enlarged. Recorded here, ahead
+    // of everything the draw reserves: it uses the ring and may flush the list.
+    D3D12_CPU_DESCRIPTOR_HANDLE enlarged_source{};
+    if (out.enlarger && ReadsOneTexture() && views.size() == 1 && BoundColorTargets() == 1)
+        [[unlikely]] {
+        enlarged_source = EnlargedSource(context, *out.enlarger, out.enlarger_vertices,
+                                         *framebuffer, views.front().id);
+    }
+
     // The table is written in root-signature order while the caches bind, stage by stage:
     // uniform, storage and texel buffers from the buffer cache, then textures and images.
     // Sampler exhaustion may Finish/reset the list. Reserve it before the resource range and
     // streamed UBOs, whose lifetime must cover the submission that actually executes this draw.
     SamplerTableBuilder sampler_table;
-    for (const SamplerId id : samplers) sampler_table.Add(texture_cache.GetSampler(id));
+    {
+        const SamplerId* sampler = samplers.data();
+        for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
+            if (HasStage(stage)) {
+                const StageBindings& info = *stage_infos[stage];
+                sampler = sampler_table.AddStage(
+                    info.texture_descriptors, texture_cache,
+                    views.data() + view_ranges[stage].first + info.num_buffer_views, sampler);
+            }
+        }
+    }
     out.sampler_table = sampler_table.Table(context.sampler_heap);
     lap.Lap(VideoCore::Perf::Counter::DrawSamplersNs);
     GuestDescriptorQueue& queue = context.descriptor_queue;
@@ -1410,7 +1514,8 @@ void GraphicsPipeline::Configure(bool is_indexed, const PipelineBindContext& con
     TextureReplayState* replay = nullptr;
     bool replay_matches = false;
     VideoCommon::GraphicsBindingStamp replay_stamp{};
-    if (replay_mode != TextureReplayMode::Off && !out.trace_all_views && !out.trace_views &&
+    if (replay_mode != TextureReplayMode::Off && enlarged_source.ptr == 0 &&
+        !out.trace_all_views && !out.trace_views &&
         !out.trace_filters && !out.trace_types && !GpuDiagnosticsEnabled() &&
         !VideoCommon::FullCapture::Active()) {
         if (!texture_replay) {
@@ -1492,6 +1597,9 @@ void GraphicsPipeline::Configure(bool is_indexed, const PipelineBindContext& con
                     image_view.PrepareRead(desc.type);
                     handle = image_view.Handle(desc.type);
                 }
+                if (enlarged_source.ptr != 0) [[unlikely]] {
+                    handle = enlarged_source; // the draw's one texture
+                }
                 queue.AddCopy(handle);
                 if (recording) {
                     recorded_handles.push_back(handle);
@@ -1534,7 +1642,7 @@ void GraphicsPipeline::Configure(bool is_indexed, const PipelineBindContext& con
                         desc.is_depth, desc.is_integer,
                         image_view.DescribeSrv(
                             desc.type, color_snapshot || (aliases_depth && depth_feedback_ready)),
-                        sampler.Describe()));
+                        sampler.Describe(sampler.AsAskedFor(image_view))));
                 }
                 if (out.trace_types) {
                     out.trace_types->push_back(static_cast<u32>(desc.type));

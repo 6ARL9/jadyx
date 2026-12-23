@@ -210,7 +210,10 @@ void ComputePipeline::Configure(const ComputeBindContext& context, PipelineBindi
     // buffer cache binds them, then textures and images.
     // A full sampler heap can Finish/reset: do this before reserving descriptors and UBOs.
     SamplerTableBuilder sampler_table;
-    for (const SamplerId id : samplers) sampler_table.Add(texture_cache.GetSampler(id));
+    const size_t num_buffer_views = Shader::NumDescriptors(info.texture_buffer_descriptors) +
+                                    Shader::NumDescriptors(info.image_buffer_descriptors);
+    sampler_table.AddStage(info.texture_descriptors, texture_cache, views.data() + num_buffer_views,
+                           samplers.data());
     out.sampler_table = sampler_table.Table(context.sampler_heap);
     GuestDescriptorQueue& queue = context.descriptor_queue;
     queue.Acquire(layout.NumResourceDescriptors());
@@ -234,7 +237,8 @@ void ComputePipeline::Configure(const ComputeBindContext& context, PipelineBindi
             if (out.trace_filters) out.trace_filters->push_back(fmt::format(
                 "binding={} type={} srv=[{}] sampler=[{}]", texture_binding,
                 static_cast<u32>(desc.type), image_view.DescribeSrv(desc.type, false),
-                texture_cache.GetSampler(sampler_id).Describe()));
+                texture_cache.GetSampler(sampler_id).Describe(
+                    texture_cache.GetSampler(sampler_id).AsAskedFor(image_view))));
             const Sampler& sampler = texture_cache.GetSampler(sampler_id);
             if (has_sampler_table && (desc.is_integer || emulate_reduction)) {
                 integer_samplers.Add(texture_binding, sampler, image_view);

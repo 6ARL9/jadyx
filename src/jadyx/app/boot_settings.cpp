@@ -60,6 +60,7 @@
 #include "video_core/renderer_d3d12/d3d12_cache_policy.h"
 #include "video_core/renderer_d3d12/d3d12_frame_gen_pacer.h"
 #include "video_core/renderer_d3d12/d3d12_fsr_plan.h"
+#include "video_core/renderer_d3d12/d3d12_scene_enlarge_plan.h"
 #include "video_core/renderer_d3d12/d3d12_output_brightness.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_key_mode.h"
 
@@ -494,6 +495,8 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     D3D12::SetShaderDepthBias(config.depth_bias_shader);
     D3D12::SetDepthBiasConstants(config.depth_bias_constants);
     D3D12::Fsr::SetSameSize(config.fsr_same_size);
+    D3D12::SceneEnlarge::SetEnabled(config.scene_enlarge);
+    D3D12::SetTextureLodBias(config.texture_lod_bias);
     D3D12::SetFrameGenMode(config.frame_gen.value_or(global_graphics.frame_gen ? D3D12::FrameGenMode::Auto
                                                                                 : D3D12::FrameGenMode::Off));
     D3D12::SetMemoryImportProbe(config.memory_import_probe);

@@ -301,6 +301,8 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                            "depth bias from root constants") ||
                 set_switch("fsr_same_size", config.fsr_same_size,
                            "FSR on images of the screen's size") ||
+                set_switch("scene_enlarge", config.scene_enlarge,
+                           "FSR where the game enlarges its own picture") ||
                 set_switch("memory_import_probe", config.memory_import_probe,
                            "memory import probe")) {
                 return;
@@ -509,6 +511,17 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 WriteDiag(std::string{"boot.cfg: pipeline wait budget "} +
                           (config.pso_budget_slack ? "within the GPU thread's idle time"
                                                    : "the same in every frame"));
+                continue;
+            }
+            if (line.starts_with("texture_lod_bias=")) {
+                const f32 bias = std::strtof(line.c_str() + 17, nullptr);
+                if (bias >= -1.0f && bias <= 0.0f) {
+                    config.texture_lod_bias = bias;
+                    WriteDiag("boot.cfg: level of detail of the world's textures " +
+                              std::to_string(bias));
+                } else {
+                    WriteDiag("boot.cfg: invalid texture_lod_bias (-1 to 0), ignored");
+                }
                 continue;
             }
             if (line.starts_with("gpu_profile_every=")) {
@@ -1179,6 +1192,7 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 line.starts_with("depth_bias_shader=") ||
                 line.starts_with("depth_bias_constants=") ||
                 line.starts_with("fsr_same_size=") ||
+                line.starts_with("scene_enlarge=") ||
                 line.starts_with("frame_gen=") ||
                 line.starts_with("memory_import_probe=") ||
                 line.starts_with("present_mailbox=") ||

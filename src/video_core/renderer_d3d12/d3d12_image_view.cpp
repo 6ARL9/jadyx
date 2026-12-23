@@ -719,6 +719,24 @@ D3D12_CPU_DESCRIPTOR_HANDLE ImageView::CreateSrv(Shader::TextureType texture_typ
     return handle;
 }
 
+bool ImageView::IsWorldTexture() const noexcept {
+    using namespace VideoCore::Surface;
+    if (range.extent.levels <= 1 || (type != VideoCommon::ImageViewType::e2D &&
+                                     type != VideoCommon::ImageViewType::e2DArray)) {
+        return false;
+    }
+    // Compressed: nothing the GPU draws. BC4 and BC5 are its masks and normal maps, which
+    // SupportsAnisotropy leaves out.
+    if (IsPixelFormatBCn(format) || IsPixelFormatASTC(format)) {
+        return true;
+    }
+    if (!SupportsAnisotropy() || IsPixelFormatInteger(format)) {
+        return false;
+    }
+    const Image* const source = SourceImage();
+    return source && False(source->flags & VideoCommon::ImageFlagBits::GpuModified);
+}
+
 Image* ImageView::SourceImage() const noexcept {
     return slot_images && image ? &(*slot_images)[image_id] : nullptr;
 }

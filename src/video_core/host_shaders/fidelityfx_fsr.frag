@@ -35,6 +35,17 @@ layout( push_constant ) uniform constants {
 
 layout(set=0,binding=0) uniform sampler2D InputTexture;
 
+// FSR_LINEAR_COLOR: the image holds linear light, and both passes want values spaced closer to how
+// they look (ffx_fsr1.h asks for gamma 2.0 at least). EASU works on square roots and leaves them in
+// its target; RCAS reads those and writes linear light again.
+#ifdef FSR_LINEAR_COLOR
+    #define FSR_FROM_IMAGE(color) sqrt(color)
+    #define FSR_TO_IMAGE(color) vec4((color).rgb * (color).rgb, (color).a)
+#else
+    #define FSR_FROM_IMAGE(color) (color)
+    #define FSR_TO_IMAGE(color) (color)
+#endif
+
 #define A_GPU 1
 #define A_GLSL 1
 #define FSR_RCAS_PASSTHROUGH_ALPHA 1
@@ -44,9 +55,9 @@ layout(set=0,binding=0) uniform sampler2D InputTexture;
 
     #if USE_EASU
         #define FSR_EASU_F 1
-        AF4 FsrEasuRF(AF2 p) { AF4 res = textureGather(InputTexture, p, 0); return res; }
-        AF4 FsrEasuGF(AF2 p) { AF4 res = textureGather(InputTexture, p, 1); return res; }
-        AF4 FsrEasuBF(AF2 p) { AF4 res = textureGather(InputTexture, p, 2); return res; }
+        AF4 FsrEasuRF(AF2 p) { AF4 res = textureGather(InputTexture, p, 0); return FSR_FROM_IMAGE(res); }
+        AF4 FsrEasuGF(AF2 p) { AF4 res = textureGather(InputTexture, p, 1); return FSR_FROM_IMAGE(res); }
+        AF4 FsrEasuBF(AF2 p) { AF4 res = textureGather(InputTexture, p, 2); return FSR_FROM_IMAGE(res); }
     #endif
     #if USE_RCAS
         #define FSR_RCAS_F 1
@@ -91,7 +102,7 @@ void CurrFilter(AU2 pos) {
     #ifndef YUZU_USE_FP16
         AF4 c;
         FsrRcasF(c.r, c.g, c.b, c.a, pos, Const0);
-        frag_color = c;
+        frag_color = FSR_TO_IMAGE(c);
     #else
         AH4 c;
         FsrRcasH(c.r, c.g, c.b, c.a, pos, Const0);

@@ -418,6 +418,11 @@ struct BootConfig {
     bool depth_bias_constants{true};
     /// FSR on an image that already has the screen's size ("fsr_same_size=0" turns it off).
     bool fsr_same_size{true};
+    /// With FSR chosen, FSR does the enlargement a game does itself before it draws its interface
+    /// ("scene_enlarge=0" leaves the game's filter; D3D12::SceneEnlarger).
+    bool scene_enlarge{true};
+    /// "texture_lod_bias=-1..0": D3D12::SetTextureLodBias.
+    f32 texture_lod_bias{};
     /// Whether the GPU reads process memory in place, probed and logged at device creation
     /// ("memory_import_probe=1").
     bool memory_import_probe{};

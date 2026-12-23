@@ -24,6 +24,7 @@
 #include "video_core/renderer_d3d12/d3d12_pipeline_cache.h"
 #include "video_core/renderer_d3d12/d3d12_conditional_rendering.h"
 #include "video_core/renderer_d3d12/d3d12_query_cache.h"
+#include "video_core/renderer_d3d12/d3d12_scene_enlarge.h"
 #include "video_core/renderer_d3d12/d3d12_stream_output.h"
 #include "video_core/renderer_d3d12/d3d12_vertex_realign.h"
 #include "video_core/renderer_d3d12/d3d12_tess_emulation.h"
@@ -71,7 +72,10 @@ public:
                     const Device& device, Scheduler& scheduler, const ShaderCompiler& compiler,
                     BufferCacheRuntime& buffer_runtime, TextureCacheRuntime& texture_runtime,
                     DescriptorRing& descriptor_ring, SamplerHeap& sampler_heap,
-                    BlitImageHelper& blit_helper, StagingBufferPool& staging);
+                    BlitImageHelper& blit_helper, StagingBufferPool& staging,
+                    CpuDescriptorAllocator& view_descriptors,
+                    CpuDescriptorAllocator& sampler_descriptors,
+                    CpuDescriptorAllocator& rtv_descriptors);
     ~RasterizerD3D12() override;
 
     void Draw(bool, u32) override;
@@ -147,6 +151,11 @@ public:
         /// What the texture cache found at the address (the black watch, the present hold).
         VideoCommon::FramebufferLookup lookup{};
     };
+
+    /// FSR already enlarged the game's picture where the game does it itself (SceneEnlarger).
+    [[nodiscard]] bool EnlargesScene() const noexcept {
+        return scene_enlarger.Used();
+    }
 
     /// What the last AccelerateDisplay found at its address, also when it returned nullopt.
     [[nodiscard]] const VideoCommon::FramebufferLookup& LastDisplayLookup() const noexcept {
@@ -404,6 +413,7 @@ private:
     DescriptorRing& descriptor_ring;
     SamplerHeap& sampler_heap;
     BlitImageHelper& blit_helper;
+    SceneEnlarger scene_enlarger;
     IndirectArgumentRing indirect_args;
     StreamOutput stream_output;
     VertexRealigner vertex_realigner;

@@ -45,6 +45,7 @@
  "unit-overlay-memory": "pass",
  "unit-pipeline-residency": "pass",
  "unit-prewarm-budget": "pass",
+ "unit-scene-enlarge": "pass",
  "unit-spsc-wake-queue": "pass",
  "unit-view-cast": "pass",
  "upload-copy": "pass",

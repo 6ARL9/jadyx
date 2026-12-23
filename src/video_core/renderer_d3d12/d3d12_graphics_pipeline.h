@@ -146,6 +146,8 @@ struct hash<D3D12::GraphicsPipelineCacheKey> {
 
 namespace D3D12 {
 
+class SceneEnlarger;
+
 /// What a pipeline binds its guest resources with (the rasterizer's caches and heaps).
 struct PipelineBindContext {
     Tegra::Engines::Maxwell3D& maxwell3d;
@@ -193,6 +195,10 @@ struct PipelineBindings {
     std::array<u32, 2> mirror_border_masks{};
     /// Some are, while the pipeline was built without the pass.
     bool unemulated_mirror_border{};
+    /// In: set for a draw that may be the game enlarging its picture (SceneEnlarge::Draw), with
+    /// the vertices it has. Its texture is then an image FSR enlarged already.
+    SceneEnlarger* enlarger{};
+    u32 enlarger_vertices{};
 };
 
 /// Textures whose samples EDEN_SPIRV_TO_DXIL_EMULATE_REDUCTION reduces: float, not cube.
@@ -596,6 +602,14 @@ public:
     void Configure(bool is_indexed, const PipelineBindContext& context, PipelineBindings& out);
 
 private:
+    /// The only resource its shaders sample is one 2D color texture, in the fragment shader.
+    [[nodiscard]] bool ReadsOneTexture() const noexcept;
+    /// The offline SRV of the FSR enlargement of view_id for a draw that enlarges the game's
+    /// picture (SceneEnlarge::Decide), recorded now; null for any other draw.
+    [[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE EnlargedSource(
+        const PipelineBindContext& context, SceneEnlarger& enlarger, u32 vertices,
+        const Framebuffer& framebuffer, VideoCommon::ImageViewId view_id) const;
+
     /// flatten_on_fault: on a driver fault, leave the failure to the caller (flatten_retry) instead
     /// of reporting it, since it can retranslate the shaders.
     void Build(bool flatten_on_fault = false);

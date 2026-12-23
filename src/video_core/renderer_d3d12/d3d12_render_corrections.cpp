@@ -20,7 +20,16 @@ std::atomic<bool> shader_alpha_to_coverage{false};
 std::atomic<bool> small_bc_guest_palette{false};
 std::atomic<bool> shader_depth_bias{false};
 std::atomic<bool> depth_bias_constants{true};
+std::atomic<f32> texture_lod_bias{0.0f};
 } // Anonymous namespace
+
+void SetTextureLodBias(f32 bias) {
+    texture_lod_bias.store(bias, std::memory_order_relaxed);
+}
+
+f32 GetTextureLodBias() {
+    return texture_lod_bias.load(std::memory_order_relaxed);
+}
 
 void SetBorderColorMode(BorderColorMode mode) {
     border_color_mode.store(mode, std::memory_order_relaxed);
