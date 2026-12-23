@@ -74,6 +74,7 @@ if (config.coordinator_stall_on_ms) {
 if (config.coordinator_stall_off_ms) {
     coordinator_config.stall_off_us_per_s = u64{*config.coordinator_stall_off_ms} * 1000;
 }
+coordinator_config.free_first = config.coordinator_free_first;
 if (config.coordinator_grace_ms) {
     coordinator_config.grace_ms = *config.coordinator_grace_ms;
 }
@@ -176,6 +177,7 @@ void SessionMemory::RunPermafrost(std::stop_token stop) {
             u64 texture_heap{}, texture_cap{};
             D3D12::GetTextureMemoryUse(texture_heap, texture_cap);
             const bool was_yielding = plan.yield;
+            const bool textures_yielded = plan.texture_yield;
             plan = coordinator.Update(
                 {static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                       std::chrono::steady_clock::now() - start)
@@ -184,7 +186,7 @@ void SessionMemory::RunPermafrost(std::stop_token stop) {
                  texture_heap, g_memory_coordinator_state.texture_floor.load(std::memory_order_relaxed),
                  texture_cap});
             D3D12::SetTextureMemoryLine(plan.texture_line);
-            D3D12::SetTextureYield(plan.yield);
+            D3D12::SetTextureYield(plan.texture_yield);
             {
                 std::scoped_lock lock{memory_plan.mutex};
                 memory_plan.plan = plan;
@@ -196,13 +198,17 @@ void SessionMemory::RunPermafrost(std::stop_token stop) {
             state.texture_line.store(plan.texture_line, std::memory_order_relaxed);
             state.texture_loan.store(plan.texture_loan, std::memory_order_relaxed);
             constexpr u64 LOG_RELIEF_STEP = 128ULL << 20;
-            if (plan.yield != was_yielding ||
+            if (plan.yield != was_yielding || plan.texture_yield != textures_yielded ||
                 plan.relief + LOG_RELIEF_STEP <= logged_relief ||
                 plan.relief >= logged_relief + LOG_RELIEF_STEP ||
                 (plan.relief == 0 && logged_relief != 0)) {
                 logged_relief = plan.relief;
                 WriteDiag(std::string{"memory coordinator: "} +
-                          (plan.yield ? "yield" : "calm") + ", guest stall " +
+                          (plan.yield ? "yield" : "calm") +
+                          (coordinator_config.free_first
+                               ? plan.texture_yield ? " (textures too)" : " (free memory first)"
+                               : "") +
+                          ", guest stall " +
                           std::to_string(plan.stall_us_per_s / 1000) +
                           " ms/s, relief " + std::to_string(plan.relief >> 20) +
                           " MiB (permafrost low " + std::to_string(plan.low >> 20) +

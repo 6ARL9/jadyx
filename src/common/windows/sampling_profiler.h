@@ -56,6 +56,12 @@ struct Options {
     /// still late past stall_ms (0.4.4.42 measured it, and Bayonetta 2's slow parts lost the
     /// nudges and some 10 fps).
     bool follow_frame_rate{};
+    /// Not a whole session: this many bursts of a second, one every 45 s at most, each begun only
+    /// while a frame costs at least burst_load (NoteFrameLoad). Between them the threads are left
+    /// alone and the sampler sleeps. The stacks go to the log, leaf first, with the addresses of
+    /// the executable as RVAs and other modules by name; no file is written.
+    u32 bursts{};
+    u32 burst_load{};
     /// File the windows are appended to; truncated by Start.
     std::filesystem::path output;
 };
@@ -73,6 +79,9 @@ void Stop();
 /// without a processor: the "threadstate" lines tell which), and the system's view of each
 /// thread's state is counted. Cheap; safe before Start.
 void NoteFrame();
+
+/// What the last frame cost, in any unit the owner of Options::burst_load uses (draws).
+void NoteFrameLoad(u32 load);
 
 /// The game's swap interval (vblanks per frame it asks for: 1 for 60 fps, 2 for 30 fps), for
 /// Options::follow_frame_rate.

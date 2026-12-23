@@ -24,6 +24,15 @@ namespace Jadyx {
 /// plus a margin), memory Permafrost freed from cold granules included. What they hold above
 /// their floor is a loan: Permafrost counts it as headroom while the textures give it back.
 ///
+/// free_first turns the first two around, for a game that stalls with memory to spare. Breath of
+/// the Wild stalled 34-60 ms/s at each load with 450-790 MiB free, and the yield answered by
+/// dropping the texture cap to its floor for its whole hold: hundreds of textures went, the heaps
+/// gave back 50 MiB, and every one had to come back out of guest memory, part of it on disk by
+/// then (0.4.4.60: over the cap for a fifth of a session, 134 ms for one ground texture alone). So
+/// the relief starts with the stall, the textures keep the line they have, and they only yield
+/// once the headroom is under that line or the whole relief did not end the stall. Permafrost
+/// counts no loan: cold granules go before textures do.
+///
 /// With no relief every mark is what it was before the coordinator: the JIT and the urgency marks
 /// derive from the low mark as they always did.
 class MemoryCoordinator {
@@ -60,6 +69,10 @@ public:
         /// where it came back plus this, for relief_floor_ms. So the loop settles, not cycles.
         u64 relief_step{128 * MiB};
         u64 relief_floor_ms{120000};
+        /// Free memory goes to a stalled guest before the textures yield.
+        bool free_first{};
+        /// free_first: how long the stall must outlast the full relief before the textures yield.
+        u64 texture_grace_ms{6000};
     };
 
     struct Sample {
@@ -84,6 +97,8 @@ public:
         u64 relief{};
         u64 stall_us_per_s{};
         bool yield{};
+        /// The textures give way now: the yield itself, or with free_first its last resort.
+        bool texture_yield{};
     };
 
     explicit MemoryCoordinator(const Config& config_) : config{config_} {}
@@ -131,7 +146,8 @@ public:
             hold_until = s.now_ms + config.hold_ms;
             // Only while it still stalls: the yield outlasts the stall by its hysteresis, and a
             // load burst that is over must not bring the marks down.
-            if (stalling_since && s.now_ms - *stalling_since >= config.grace_ms) {
+            const u64 grace = config.free_first ? 0 : config.grace_ms;
+            if (stalling_since && s.now_ms - *stalling_since >= grace) {
                 relief = std::min(MaxRelief(), relief + config.relief_up * dt / 1000);
             }
         } else if (s.now_ms >= hold_until) {
@@ -164,6 +180,15 @@ private:
         p.jit_uncap = std::max(p.low, std::min(1024 * MiB, p.high));
         p.yield = yield;
         p.stall_us_per_s = static_cast<u64>(stall);
+        if (config.free_first) {
+            p.texture_line =
+                config.texture_line.value_or(config.watch + config.texture_margin);
+            const bool outlasted = stalling_since && p.relief == MaxRelief() &&
+                                   s.now_ms - *stalling_since >= config.texture_grace_ms;
+            p.texture_yield = yield && (s.headroom < p.texture_line || outlasted);
+            return p;
+        }
+        p.texture_yield = yield;
         const bool grow = initial || (!yield && p.relief == 0 && s.now_ms >= hold_until);
         p.texture_line = grow ? config.texture_line.value_or(p.watch + config.texture_margin) : 0;
         if (p.texture_line != 0 && s.texture_cap > s.texture_floor &&

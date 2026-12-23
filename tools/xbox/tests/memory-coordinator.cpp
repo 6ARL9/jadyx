@@ -133,6 +133,48 @@ int main() {
         MemoryCoordinator::Config defaults;
         assert(MemoryCoordinator{defaults}.Initial().jit_uncap == 1024 * MiB);
     }
+    {
+        // free_first, with the marks and the numbers of Breath of the Wild: a load stalls the
+        // guest with memory to spare.
+        MemoryCoordinator::Config zelda;
+        zelda.low = 640 * MiB;
+        zelda.high = 800 * MiB;
+        zelda.watch = 1536 * MiB;
+        zelda.texture_line = 448 * MiB;
+        zelda.free_first = true;
+        MemoryCoordinator c{zelda};
+        u64 now{}, stall_us{};
+        MemoryCoordinator::Plan plan = c.Initial();
+        assert(plan.texture_line == 448 * MiB && !plan.texture_yield);
+        const auto run = [&](u64 ms, u64 stall_ms_per_s, u64 headroom) {
+            for (u64 t = 0; t < ms; t += 100) {
+                now += 100;
+                stall_us += stall_ms_per_s * 100;
+                plan = c.Update({now, headroom, stall_us, 980 * MiB, 768 * MiB, 1100 * MiB});
+                // The textures never lose their line, and Permafrost counts no loan of theirs.
+                assert(plan.texture_line == 448 * MiB && plan.texture_loan == 0);
+            }
+        };
+        run(5000, 0, 700 * MiB);
+        assert(!plan.yield && plan.relief == 0 && plan.low == 640 * MiB);
+        run(1000, 60, 700 * MiB);
+        assert(plan.yield && !plan.texture_yield && plan.relief > 0); // at once, no grace
+        run(3000, 60, 600 * MiB);
+        assert(plan.low == 512 * MiB && plan.high == 672 * MiB && !plan.texture_yield);
+        // The load is over: the marks go back, no texture went.
+        run(120000, 0, 560 * MiB);
+        assert(!plan.yield && plan.relief == 0 && !plan.texture_yield);
+        // Short of memory while it stalls: the textures give way too.
+        run(2000, 60, 400 * MiB);
+        assert(plan.yield && plan.texture_yield);
+        run(60000, 0, 700 * MiB);
+        assert(!plan.texture_yield);
+        // The whole relief did not end the stall: the last resort, after its grace.
+        run(5000, 60, 600 * MiB);
+        assert(plan.yield && !plan.texture_yield);
+        run(8000, 60, 600 * MiB);
+        assert(plan.texture_yield && plan.low == 512 * MiB);
+    }
     std::cout << "PASS: marks unchanged when calm, yield before relief, relief floor, hold, slow "
                  "easing, settling after a returning stall, texture growth and loan\n";
 }

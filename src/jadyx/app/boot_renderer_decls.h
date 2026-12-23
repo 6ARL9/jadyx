@@ -105,6 +105,7 @@ enum class BorderColorMode : u8; // d3d12_render_corrections.h: Exact, Steps8, B
 void SetBorderColorMode(BorderColorMode mode);
 void SetDepthBiasRounding(bool enabled);     // d3d12_render_corrections.h
 void SetTextureLodBias(f32 bias);            // d3d12_render_corrections.h
+void SetLargeTextureKeep(u32 seconds);       // d3d12_texture_cache.h
 void SetUnormHalfDownRounding(bool enabled); // d3d12_render_corrections.h
 void SetCubeDirectionSanitize(bool enabled); // d3d12_render_corrections.h
 void SetHalfFloatFlush(bool enabled);        // d3d12_render_corrections.h

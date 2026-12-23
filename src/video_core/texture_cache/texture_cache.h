@@ -222,6 +222,13 @@ void TextureCache<P>::RunGarbageCollector() {
             ++diag_reload_kept;
             return false;
         }
+        if (!aggressive_mode && image.guest_size_bytes >= LARGE_IMAGE_BYTES &&
+            lru_cache.Tick(image.lru_index) +
+                    gc_large_keep_frames.load(std::memory_order_relaxed) >
+                frame_tick) {
+            ++diag_large_kept;
+            return false;
+        }
         const bool must_download = IsDownloadable(image) && False(image.flags & ImageFlagBits::BadOverlap);
         if ((!aggressive_mode && True(image.flags & ImageFlagBits::CostlyLoad)) ||
             (!high_priority_mode && !sparse_only && must_download)) {
@@ -422,11 +429,11 @@ void TextureCache<P>::TickFrame() {
         LOG_INFO(HW_GPU, "Texture cache diag: {} resized replaced, {} overlaps reclaimed; joins none {} resolved {} "
                  "left {} right {} bad {} ignored {}; gc evicted {} (downloaded {}), skipped "
                  "download {} costly {}, from sparse heaps {}; reloaded within {} frames {} ({} MiB), "
-                 "kept as reloads {}; used {} MiB expected {} critical {} images {}",
+                 "kept as reloads {}, as large {}; used {} MiB expected {} critical {} images {}",
                  replaced_resized_images, reclaimed_overlaps, diag_join[0], diag_join[1], diag_join[2],
                  diag_join[3], diag_join[4], diag_join[5], diag_gc[0], diag_gc[1], diag_gc[2],
                  diag_gc[3], diag_sparse_evicted, GC_RELOAD_WINDOW, diag_reload[0], diag_reload[1] >> 20,
-                 diag_reload_kept, total_used_memory >> 20, expected_memory >> 20, critical_memory >> 20,
+                 diag_reload_kept, diag_large_kept, total_used_memory >> 20, expected_memory >> 20, critical_memory >> 20,
                  slot_images.size());
     }
 

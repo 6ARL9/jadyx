@@ -38,7 +38,14 @@ constexpr u64 SLOW_CAPTURE_NS = CaptureBackoff::SLOW_NS;
 std::atomic<u64> g_last_frame_ns{};
 /// The game's swap interval (vblanks per frame it asks for), for Options::follow_frame_rate.
 std::atomic<u32> g_swap_interval{1};
+std::atomic<u32> g_frame_load{0};
 constexpr u64 PERIOD_60_FPS_NS = 16'666'667;
+/// Options::bursts.
+constexpr u64 BURST_NS = 1'000'000'000;
+constexpr u64 BURST_REST_NS = 45'000'000'000;
+constexpr auto BURST_POLL = std::chrono::milliseconds(50);
+constexpr size_t BURST_FRAMES = 16;
+constexpr size_t BURST_LINE = 1800;
 constexpr u32 MAX_SWAP_INTERVAL = 4;
 
 u64 NowNs() {
@@ -312,8 +319,9 @@ public:
         // Reserved once: the copy is written while the target is suspended.
         stack_copy = static_cast<u8*>(VirtualAlloc(nullptr, MAX_STACK_COPY + COPY_SLACK,
                                                    MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        std::FILE* file = options.nudge_only ? nullptr : OpenOutput(output_started ? L"a" : L"w");
-        if (!file && !options.nudge_only) {
+        const bool writes_file = !options.nudge_only && options.bursts == 0;
+        std::FILE* file = writes_file ? OpenOutput(output_started ? L"a" : L"w") : nullptr;
+        if (!file && writes_file) {
             // Something holds the file (0.4.4.16 lost a session's profile so): another name.
             const int error = last_open_error;
             const std::filesystem::path alternate =
@@ -395,6 +403,14 @@ private:
             if (!WaitUntil(next)) {
                 break;
             }
+            if (options.bursts != 0) {
+                if (InBurst()) {
+                    Tick();
+                } else {
+                    next = std::chrono::steady_clock::now() + BURST_POLL - interval;
+                }
+                continue;
+            }
             Tick();
             if (std::chrono::steady_clock::now() - window_start >=
                 std::chrono::seconds(options.window_seconds)) {
@@ -406,7 +422,92 @@ private:
                 StartWindow();
             }
         }
-        WriteWindow();
+        if (options.bursts == 0) {
+            WriteWindow();
+        }
+    }
+
+    /// Whether a burst is on. Ends the one whose second is over, writing what it saw, and begins
+    /// the next one once it is due and a frame costs enough.
+    bool InBurst() {
+        const u64 now = NowNs();
+        if (now < burst_end) {
+            return true;
+        }
+        if (burst_end != 0) {
+            burst_end = 0;
+            ++bursts_done;
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            WriteBurst();
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+            next_burst = NowNs() + BURST_REST_NS;
+            return false;
+        }
+        burst_load = g_frame_load.load(std::memory_order_relaxed);
+        if (bursts_done >= options.bursts || now < next_burst || burst_load < options.burst_load) {
+            return false;
+        }
+        StartWindow();
+        for (ThreadEntry* const entry : threads) {
+            if (!entry->dead) {
+                QueryThreadCycleTime(entry->handle, &entry->last_cycles);
+            }
+        }
+        burst_end = now + BURST_NS;
+        return true;
+    }
+
+    /// The burst's stacks to the log: "count leaf,caller,...", several to a line.
+    void WriteBurst() {
+        const auto executable = reinterpret_cast<DWORD64>(GetModuleHandleW(nullptr));
+        std::vector<std::string> names;
+        {
+            std::scoped_lock lock{registry_mutex};
+            for (const ThreadEntry* const entry : threads) {
+                names.push_back(entry->name);
+            }
+        }
+        LOG_INFO(Common,
+                 "hot spots: burst {} of {} at {} draws a frame, {} ticks, {} suspensions "
+                 "({:.1f} us on average, {:.1f} us at most), executable size {:#x}",
+                 bursts_done, options.bursts, burst_load, window_ticks, suspensions,
+                 suspensions ? static_cast<double>(suspended_ns) / 1e3 /
+                                   static_cast<double>(suspensions)
+                             : 0.0,
+                 static_cast<double>(max_suspended_ns) / 1e3, ImageSize());
+        std::map<std::string, u64> merged;
+        for (const StackRecord& record : stacks) {
+            std::string text = names[record.thread] + (record.waiting ? "/W " : "/R ");
+            const size_t depth = std::min<size_t>(record.depth, BURST_FRAMES);
+            for (size_t i = 0; i < depth; ++i) {
+                const DWORD64 pc = frame_pool[record.first_frame + i];
+                DWORD64 base{};
+                const std::string& module = ModuleName(pc, base);
+                if (i != 0) {
+                    text += ',';
+                }
+                text += base == executable ? fmt::format("{:x}", pc - base) : module;
+            }
+            merged[std::move(text)] += record.count;
+        }
+        std::string line;
+        for (const auto& [stack, count] : merged) {
+            line += fmt::format("{}{} {}", line.empty() ? "" : " | ", count, stack);
+            if (line.size() >= BURST_LINE) {
+                LOG_INFO(Common, "hot: {}", line);
+                line.clear();
+            }
+        }
+        if (!line.empty()) {
+            LOG_INFO(Common, "hot: {}", line);
+        }
+    }
+
+    static u32 ImageSize() {
+        const auto* base = reinterpret_cast<const u8*>(GetModuleHandleW(nullptr));
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        return reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew)
+            ->OptionalHeader.SizeOfImage;
     }
 
     /// False once Stop was called.
@@ -514,7 +615,8 @@ private:
             late_ns_sum += late_ns;
             ++late_ns_samples;
         }
-        if (frame != 0 && NowNs() - frame > late_ns) {
+        const bool burst = options.bursts != 0;
+        if (!burst && frame != 0 && NowNs() - frame > late_ns) {
             ++stall_ticks;
             const bool sample = ++stall_tick_counter % options.stall_stride == 0;
             if (sample && !options.nudge_only) {
@@ -557,7 +659,7 @@ private:
             }
             return;
         }
-        if (window_ticks % STATE_STRIDE == 0) {
+        if (!burst && window_ticks % STATE_STRIDE == 0) {
             CountThreadStates(false);
         }
         for (u32 index = 0; index < threads.size(); ++index) {
@@ -1141,6 +1243,11 @@ private:
     u64 late_ns_sum{};
     u64 late_ns_samples{};
     u32 stall_tick_counter{};
+    // Options::bursts.
+    u64 burst_end{}; ///< 0 while none is on
+    u64 next_burst{};
+    u32 bursts_done{};
+    u32 burst_load{};
     NtQuerySystemInformationFn query_system_information{};
     std::vector<u8> state_buffer;
     bool states_failed{};
@@ -1246,6 +1353,10 @@ void SetGuestCodeReader(GuestCodeReader reader, u64 code_base) {
 
 void NoteFrame() {
     g_last_frame_ns.store(NowNs(), std::memory_order_relaxed);
+}
+
+void NoteFrameLoad(u32 load) {
+    g_frame_load.store(load, std::memory_order_relaxed);
 }
 
 void NoteSwapInterval(u32 swap_interval) {

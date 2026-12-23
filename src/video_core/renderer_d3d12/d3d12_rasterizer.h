@@ -537,6 +537,7 @@ private:
     /// pso_loading: VideoCore::Perf Draws at the last composite.
     u64 composite_draws{};
     u64 composite_idle_us{};
+    u64 load_draws{}; ///< Counter::Draws at the last frame, for SamplingProfiler::NoteFrameLoad
     /// "gpu_profile_every=": times the phases of one frame's draws in this many, a heavy one.
     void SampleDrawTimers();
     static constexpr u64 SAMPLED_FRAME_DRAWS = 2000;

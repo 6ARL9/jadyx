@@ -18,6 +18,7 @@
 #include "common/logging.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
+#include "common/windows/sampling_profiler.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/dirty_flags.h"
 #include "video_core/engines/kepler_compute.h"
@@ -1849,6 +1850,11 @@ void RasterizerD3D12::TickFrame() {
     const u64 idle_us = VideoCore::Perf::ReadCounter(VideoCore::Perf::Counter::GpuThreadIdleUs);
     ResetPendingWaitBudget(idle_us - composite_idle_us);
     composite_idle_us = idle_us;
+    {
+        const u64 draws = VideoCore::Perf::ReadCounter(VideoCore::Perf::Counter::Draws);
+        Common::SamplingProfiler::NoteFrameLoad(static_cast<u32>(draws - load_draws));
+        load_draws = draws;
+    }
     SampleDrawTimers();
     recurrent_targets.TickFrame();
     if (GetPsoLoading() != VideoCore::FramePipeline::Mode::Off) {

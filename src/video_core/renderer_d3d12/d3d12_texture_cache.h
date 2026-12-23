@@ -1007,6 +1007,9 @@ void SetScratchRelease(u32 seconds);
 /// Seconds an image made again soon after the GC evicted it stays through GCs that are not
 /// aggressive (VideoCommon::gc_reload_keep_frames; 0 none, 600 at most).
 void SetGcReloadKeep(u32 seconds);
+/// Images of VideoCommon::LARGE_IMAGE_BYTES and more stay this long after their last use while the
+/// GC is not aggressive (VideoCommon::gc_large_keep_frames; 0 like any other, 600 at most).
+void SetLargeTextureKeep(u32 seconds);
 /// Placed textures of released images kept for an image of the very same description, for 300
 /// frames within 48 MiB (8 MiB of small ones only over the texture cap or short of memory):
 /// "image_recycle=1". Metroid Prime Remastered made and dropped about 240 small render targets a

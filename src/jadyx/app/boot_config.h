@@ -696,6 +696,15 @@ struct BootConfig {
     std::optional<u32> coordinator_stall_on_ms;
     std::optional<u32> coordinator_stall_off_ms;
     std::optional<u32> coordinator_grace_ms;
+    /// "coordinator_free_first=1": a stalled guest gets free memory before textures are dropped
+    /// (MemoryCoordinator::Config::free_first).
+    bool coordinator_free_first{};
+    /// "texture_large_keep_s=N": textures of 8 MiB and more stay N seconds after their last use
+    /// unless memory is critical (D3D12::SetLargeTextureKeep). 0: like any other.
+    u32 texture_large_keep_s{};
+    /// "gpu_hot_spots=N": N bursts of a second, spread over the heavy frames of the session, in
+    /// which the GPU thread is sampled 1000 times a second; the stacks go to the log.
+    u32 gpu_hot_spots{};
     /// Guest memory through the host-mapped arena. Xbox uses a bounded hybrid section; "full" is
     /// diagnostic and falls back to hybrid if the complete mapping cannot be created.
     enum class Fastmem { Off, Auto, Hybrid, Full } fastmem{Fastmem::Off};

@@ -163,6 +163,11 @@ void SetGcReloadKeep(u32 seconds) {
                                              std::memory_order_relaxed);
 }
 
+void SetLargeTextureKeep(u32 seconds) {
+    VideoCommon::gc_large_keep_frames.store((std::min)(seconds, 600U) * 60,
+                                            std::memory_order_relaxed);
+}
+
 namespace {
 std::atomic<bool> image_recycle{false};
 /// Colour feedback copies one frame may make (Image::PrepareColorFeedback): about 1.5 ms of the

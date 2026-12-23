@@ -609,6 +609,16 @@ void GameSession::StartGuest() {
                   "once in " + std::to_string(config.profile_stall_stride) +
                   " ticks while a frame is " + std::to_string(config.profile_stall_ms) +
                   " ms late");
+    } else if (config.gpu_hot_spots != 0 && !config.core_nudge) {
+        // What a draw costs, function by function, in the frames where the GPU thread is the limit.
+        constexpr u32 HEAVY_DRAWS = 3000;
+        Common::SamplingProfiler::Start({.hz = 1000,
+                                         .threads = "GPU",
+                                         .bursts = config.gpu_hot_spots,
+                                         .burst_load = HEAVY_DRAWS});
+        WriteDiag("step: GPU thread sampled for a second at a time, " +
+                  std::to_string(config.gpu_hot_spots) + " times, past " +
+                  std::to_string(HEAVY_DRAWS) + " draws a frame");
     } else if (config.core_nudge) {
         // The suspensions of a stall-only profile of the cores, without the profile.
         Common::SamplingProfiler::Start({.hz = 500,

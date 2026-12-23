@@ -78,6 +78,11 @@ inline std::atomic<u32> scratch_release_seconds{0};
 /// aggressive (0: none). Metroid Prime Remastered evicted 1466 images in a session and made 492
 /// of them (733 MiB) again within 600 frames (0.4.4.25): their uploads were paid twice.
 inline std::atomic<u32> gc_reload_keep_frames{0};
+/// Frames an image of LARGE_IMAGE_BYTES and more stays after its last use, through GCs that are
+/// not aggressive. Bringing one back is a visible pause: the 57 MiB ground texture of Breath of
+/// the Wild, dropped and made again four times in a session, took 134 ms in one of them.
+inline std::atomic<u32> gc_large_keep_frames{0};
+inline constexpr u32 LARGE_IMAGE_BYTES = 8U << 20;
 /// The alpha scan of an ASTC image reads its blocks where guest memory holds them, on the helper
 /// threads, instead of copying them into swizzle_data_buffer first ("astc_scan_direct=1"): the
 /// scan of a Metroid Prime Remastered room load took 13 ms of 125, mostly that copy (0.4.4.26).
@@ -807,6 +812,7 @@ private:
     static constexpr u64 GC_RELOAD_WINDOW = 600;
     std::unordered_map<GPUVAddr, u64> gc_evicted_at; ///< address -> frame it was evicted
     std::array<u64, 2> diag_reload{};
+    u64 diag_large_kept = 0; ///< GC visits that kept an image for gc_large_keep_frames
     u64 diag_reload_kept = 0; ///< GC visits that kept an image for gc_reload_keep_frames
 
     struct ChurnAddress {

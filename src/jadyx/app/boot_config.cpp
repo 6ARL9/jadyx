@@ -513,6 +513,27 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                                                    : "the same in every frame"));
                 continue;
             }
+            if (line == "coordinator_free_first=0" || line == "coordinator_free_first=1") {
+                config.coordinator_free_first = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: a stalled guest gets "} +
+                          (config.coordinator_free_first ? "free memory" : "the textures' memory") +
+                          " first");
+                continue;
+            }
+            if (line.starts_with("texture_large_keep_s=")) {
+                config.texture_large_keep_s = (std::min)(
+                    static_cast<u32>(std::strtoul(line.c_str() + 21, nullptr, 10)), 600u);
+                WriteDiag("boot.cfg: large textures kept " +
+                          std::to_string(config.texture_large_keep_s) + " s after their last use");
+                continue;
+            }
+            if (line.starts_with("gpu_hot_spots=")) {
+                config.gpu_hot_spots = (std::min)(
+                    static_cast<u32>(std::strtoul(line.c_str() + 14, nullptr, 10)), 60u);
+                WriteDiag("boot.cfg: GPU thread sampled in " +
+                          std::to_string(config.gpu_hot_spots) + " bursts of a second");
+                continue;
+            }
             if (line.starts_with("texture_lod_bias=")) {
                 const f32 bias = std::strtof(line.c_str() + 17, nullptr);
                 if (bias >= -1.0f && bias <= 0.0f) {
