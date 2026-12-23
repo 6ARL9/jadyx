@@ -297,9 +297,11 @@ void CoreTiming::SetGuestClockPercent(u32 percent) {
     guest_clock.SetPercent(RawClockTicks(), percent);
 }
 
-void CoreTiming::OnGuestFrame() {
+void CoreTiming::OnGuestFrame(s32 swap_interval) {
     if (guest_clock.HasFrameBudget()) {
-        guest_clock.OnFrame(RawClockTicks());
+        const bool follows = guest_clock_follows_interval.load(std::memory_order_relaxed);
+        guest_clock.OnFrame(RawClockTicks(),
+                            follows && swap_interval > 0 ? static_cast<u32>(swap_interval) : 0);
     }
 }
 

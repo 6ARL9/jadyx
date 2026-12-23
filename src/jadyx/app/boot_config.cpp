@@ -477,6 +477,13 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 }
                 continue;
             }
+            if (line == "guest_clock_follow_interval=0" || line == "guest_clock_follow_interval=1") {
+                config.guest_clock_follow_interval = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: guest clock lateness forgotten when the game "
+                                      "raises its frame rate "} +
+                          (config.guest_clock_follow_interval ? "on" : "off"));
+                continue;
+            }
             if (line.starts_with("guest_clock_frame_ms=")) {
                 const std::string_view value = std::string_view{line}.substr(21);
                 u32 parsed{};

@@ -177,8 +177,14 @@ public:
         guest_clock.SetFrameBudget(milliseconds);
     }
 
-    /// The guest queued a frame. Any thread.
-    void OnGuestFrame();
+    /// Whether the budget goes by the frame rate the game asks for: a game back at 30 fps from 20
+    /// of its own choice starts with its lateness forgotten (GuestClock::OnFrame).
+    void SetGuestClockFollowsInterval(bool enabled) {
+        guest_clock_follows_interval.store(enabled, std::memory_order_relaxed);
+    }
+
+    /// The guest queued a frame, to stay up for swap_interval vsyncs. Any thread.
+    void OnGuestFrame(s32 swap_interval);
 
     /// Returns the current GPU tick value.
     u64 GetGPUTicks() const;
@@ -232,6 +238,7 @@ private:
     u64 checkpoint_restore_gpu{};
     /// The guest's counter: it stays continuous when the percent changes and across a Pulse resume.
     GuestClock guest_clock;
+    std::atomic<bool> guest_clock_follows_interval{};
 
     [[nodiscard]] u64 RawClockTicks() const;
 };

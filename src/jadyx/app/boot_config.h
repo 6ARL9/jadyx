@@ -474,6 +474,9 @@ struct BootConfig {
     /// "guest_clock_frame_ms=0|20-60": host milliseconds of a frame before the guest's clock all but
     /// stops until the next one (CoreTiming::SetGuestClockFrameBudget). 0 turns it off.
     u32 guest_clock_frame_ms{};
+    /// "guest_clock_follow_interval=1": that budget goes by the frame rate the game asks for, so a
+    /// game that chose 20 fps for a while can go back to 30 (CoreTiming::SetGuestClockFollowsInterval).
+    bool guest_clock_follow_interval{};
     /// "tiny_reads_exact=1" (VideoCore::SetTinyReadsExact).
     bool tiny_reads_exact{};
     /// "exact_gpu_reads=0|1", over the game's own setting (VideoCore::SetExactGpuReads).

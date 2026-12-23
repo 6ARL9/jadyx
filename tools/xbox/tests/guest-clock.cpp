@@ -64,6 +64,44 @@ int main() try {
         }
     }
     {
+        // A game that chose 20 fps, then asks for 30 again. 30 fps are two vsyncs, 20 are three.
+        const auto back_at_30 = [](bool follows) {
+            GuestClock clock;
+            clock.SetPercent(0, 90);
+            clock.SetFrameBudget(34);
+            u64 now = 5000 * MS;
+            const auto frame = [&](u64 ms, u32 interval) {
+                now += ms * MS;
+                return clock.OnFrame(now, follows ? interval : 0);
+            };
+            for (int i = 0; i < 60; ++i) frame(33, 2);
+            for (int i = 0; i < 100; ++i) frame(50, 3);
+            Expect(!frame(50, 3), "the game sees what its frames take at 20 fps");
+            // The first frame it queues at the new rate still took the old one's 50 ms.
+            const bool hides = frame(50, 2);
+            const u64 start = clock.Scale(now);
+            const double late = Ms(clock.Scale(now + 45 * MS) - start);
+            Expect(hides ? late < 31.5 : late > 40.0, "45 ms at 90 %, or a frame in time");
+            // One it cannot hold is told soon after.
+            int frames = 0;
+            bool hidden = hides;
+            while (hidden && frames < 200) { hidden = frame(50, 2); ++frames; }
+            Expect(!hides || (frames > 5 && frames < 25), "too slow for 30 is not hidden for long");
+            return hides;
+        };
+        Expect(!back_at_30(false), "without the interval, 20 fps counted as lateness");
+        Expect(back_at_30(true), "with it, the game gets a fair try at 30");
+        // Down to 20, or steady: the average goes on as it was.
+        GuestClock clock;
+        clock.SetFrameBudget(34);
+        u64 now = 1000 * MS;
+        for (int i = 0; i < 100; ++i) { now += 45 * MS; clock.OnFrame(now, 2); }
+        now += 45 * MS;
+        Expect(!clock.OnFrame(now, 2), "steady lateness at one rate");
+        now += 45 * MS;
+        Expect(!clock.OnFrame(now, 3), "a lower rate forgets nothing");
+    }
+    {
         GuestClock clock;
         clock.Reset(700 * MS, 300 * MS);
         Expect(clock.Scale(710 * MS) == 310 * MS, "rebased");
@@ -92,7 +130,7 @@ int main() try {
         for (auto& reader : readers) reader.join();
         Expect(!bad, "a reader saw a torn clock");
     }
-    std::cout << "PASS guest clock: percent, one late frame, sustained lateness, loading, rebase, "
-                 "concurrent readers\n";
+    std::cout << "PASS guest clock: percent, one late frame, sustained lateness, back to 30 fps, "
+                 "loading, rebase, concurrent readers\n";
     return 0;
 } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

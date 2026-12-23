@@ -24,6 +24,11 @@ namespace Core::Timing {
 ///
 /// Sustained lateness is not hidden: with frames over SUSTAINED_MS on average the counter runs
 /// at its percent throughout, and the game picks the frame rate it can hold.
+///
+/// A game that has dropped to 20 fps takes 50 ms a frame because it asked to. Counted as lateness,
+/// that kept the budget off when the game went back to 30: Tears of the Kingdom tried it seven
+/// times in ten seconds, and fell back each time at the first frame a little late. OnFrame takes
+/// the vsyncs the game asks for, and the average starts again at the rate it goes up to.
 class GuestClock {
 public:
     static constexpr u64 TICKS_PER_MS = 19200; ///< CNTFRQ, 19.2 MHz.
@@ -37,6 +42,7 @@ public:
     /// Longest frame the average takes in: a single pause must not pass for sustained lateness.
     static constexpr u64 AVERAGE_CLAMP_MS = 60;
     static constexpr u64 AVERAGE_FRAMES = 32;
+    static constexpr u64 VSYNC_TICKS = TICKS_PER_MS * 1000 / 60;
 
     /// No other thread may use the clock meanwhile.
     void Reset(u64 raw = 0, u64 guest = 0) {
@@ -44,6 +50,7 @@ public:
         const u64 next = sequence.load(std::memory_order_relaxed);
         Store(ring[next % RING], {raw, guest, percent, 0});
         last_frame = 0;
+        last_interval = 0;
         average = 0;
     }
 
@@ -67,13 +74,20 @@ public:
     }
 
     /// The guest queued a frame: the next one starts here. True when its lateness is hidden.
-    bool OnFrame(u64 raw) {
+    /// interval: the vsyncs it asked for the frame to stay up, 0 to leave its frame rate out.
+    bool OnFrame(u64 raw, u32 interval = 0) {
         const u64 frame_budget = budget.load(std::memory_order_relaxed);
         std::scoped_lock lock{mutex};
         if (last_frame != 0 && raw > last_frame) {
             const u64 taken = (std::min)(raw - last_frame, AVERAGE_CLAMP_MS * TICKS_PER_MS);
             average = average == 0 ? taken
                                    : average - average / AVERAGE_FRAMES + taken / AVERAGE_FRAMES;
+        }
+        if (interval != 0) {
+            if (interval < last_interval) {
+                average = interval * VSYNC_TICKS;
+            }
+            last_interval = interval;
         }
         last_frame = raw;
         const bool hides = frame_budget != 0 && average <= SUSTAINED_MS * TICKS_PER_MS;
@@ -151,6 +165,7 @@ private:
     std::mutex mutex;
     u64 percent{100};
     u64 last_frame{};
+    u32 last_interval{};
     u64 average{};
 };
 
