@@ -163,6 +163,7 @@ add_library(
     uuid.cpp
     uuid.h
     vector_math.h
+    yaz0.h
     zbic_compression.cpp
     zbic_compression.h
     zstd_compression.cpp

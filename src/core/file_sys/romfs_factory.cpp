@@ -8,6 +8,7 @@
 #include "common/assert.h"
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "core/file_sys/actor_distance_romfs.h"
 #include "core/file_sys/common_funcs.h"
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/nca_metadata.h"
@@ -40,14 +41,16 @@ void RomFSFactory::SetPackedUpdate(VirtualFile update_raw_file) {
 
 VirtualFile RomFSFactory::OpenCurrentProcess(u64 current_process_title_id) const {
     if (!updatable) {
-        return file;
+        return ActorDistance::Wrap(file, current_process_title_id);
     }
 
     const auto type = ContentRecordType::Program;
     const auto nca = content_provider.GetEntry(current_process_title_id, type);
     const PatchManager patch_manager{current_process_title_id, filesystem_controller,
                                      content_provider};
-    return patch_manager.PatchRomFS(loaded_base ? loaded_base.get() : nca.get(), file, ContentRecordType::Program, content_provider.HasApplicationContentOverride(current_process_title_id) ? nullptr : packed_update_raw);
+    return ActorDistance::Wrap(
+        patch_manager.PatchRomFS(loaded_base ? loaded_base.get() : nca.get(), file, ContentRecordType::Program, content_provider.HasApplicationContentOverride(current_process_title_id) ? nullptr : packed_update_raw),
+        current_process_title_id);
 }
 
 VirtualFile RomFSFactory::OpenPatchedRomFS(u64 title_id, ContentRecordType type) const {

@@ -11,6 +11,7 @@
 #include "common/settings.h"
 #include "common/wake_flag.h"
 #include "common/windows/cpu_pin.h"
+#include "core/file_sys/actor_distance.h"
 #include "jadyx/app/boot_renderer_decls.h"
 #include "jadyx/input/uwp_input.h"
 #include "jadyx/settings/graphics_settings.h"
@@ -477,6 +478,9 @@ struct BootConfig {
     /// "guest_clock_follow_interval=1": that budget goes by the frame rate the game asks for, so a
     /// game that chose 20 fps for a while can go back to 30 (CoreTiming::SetGuestClockFollowsInterval).
     bool guest_clock_follow_interval{};
+    /// "actor_distance=animals,enemies,objects": percents (100-300) of the distance at which Breath
+    /// of the Wild shows each kind of actor (FileSys::ActorDistance).
+    std::optional<FileSys::ActorDistance::Percents> actor_distance;
     /// "tiny_reads_exact=1" (VideoCore::SetTinyReadsExact).
     bool tiny_reads_exact{};
     /// "exact_gpu_reads=0|1", over the game's own setting (VideoCore::SetExactGpuReads).

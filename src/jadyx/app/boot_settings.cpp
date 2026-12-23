@@ -30,6 +30,7 @@
 #include "core/arm/jit_prewarm.h"
 #include "core/core.h"
 #include "core/core_timing.h"
+#include "core/file_sys/actor_distance_romfs.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/hle/kernel/physical_core.h"
 #include "core/hle/service/am/applet_manager.h"
@@ -372,6 +373,8 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     SetRomDiskCacheKeep(config.rom_cache_keep);
     SetRomDiskCacheMiB(config.rom_cache_mib);
     Service::FileSystem::storage_read_pacing.store(config.read_pacing, std::memory_order_relaxed);
+    FileSys::ActorDistance::SetPercents(
+        config.actor_distance.value_or(FileSys::ActorDistance::Percents{}));
     Tegra::Texture::SetParallelUnswizzle(config.parallel_unswizzle);
     D3D12::SetTextureMemoryCap(u64{config.texture_cap_mib} << 20);
     D3D12::SetTextureMemoryLine(

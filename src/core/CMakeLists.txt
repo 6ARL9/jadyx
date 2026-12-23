@@ -55,6 +55,9 @@ add_library(core STATIC
     pulse_process_state.h
     device_memory_manager.h
     device_memory_manager.inc
+    file_sys/actor_distance.h
+    file_sys/actor_distance_romfs.cpp
+    file_sys/actor_distance_romfs.h
     file_sys/bis_factory.cpp
     file_sys/bis_factory.h
     file_sys/content_provider_union.cpp

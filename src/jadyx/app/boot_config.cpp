@@ -484,6 +484,16 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                           (config.guest_clock_follow_interval ? "on" : "off"));
                 continue;
             }
+            if (line.starts_with("actor_distance=")) {
+                const std::string value = line.substr(15);
+                config.actor_distance = FileSys::ActorDistance::Parse(value);
+                WriteDiag(config.actor_distance
+                              ? "boot.cfg: distance of animals, enemies and objects at " + value +
+                                    " % of the game's"
+                              : std::string{"boot.cfg: invalid actor_distance (three percents of "
+                                            "100-300: animals,enemies,objects), ignored"});
+                continue;
+            }
             if (line.starts_with("guest_clock_frame_ms=")) {
                 const std::string_view value = std::string_view{line}.substr(21);
                 u32 parsed{};
