@@ -338,6 +338,9 @@ struct BootConfig {
     /// "cpu_write_try_first=1": OnCPUWrite at once when the cache locks are free, the queue only
     /// when they are taken (VideoCommon::CpuWriteQueue::SetTryFirst).
     bool cpu_write_try_first{};
+    /// "cpu_write_open=1": the first queued store into a page lets the next ones through as plain
+    /// stores (VideoCommon::CpuWriteOpen).
+    bool cpu_write_open{};
     /// "vsync_follow_display=1": the emulated vsync at the display's measured refresh, a few ms
     /// after each vblank (Common::DisplayClock).
     bool vsync_follow_display{};

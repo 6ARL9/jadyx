@@ -489,6 +489,12 @@ public:
     void RasterizerMarkRegionCached(Common::ProcessAddress vaddr, u64 size, bool cached);
 
     /**
+     * cpu_write_open: guest stores into this range take the memory callbacks again where a cache
+     * still watches it (VideoCommon::CpuWriteOpen).
+     */
+    void RasterizerCloseStores(Common::ProcessAddress vaddr, u64 size);
+
+    /**
      * jit_read_table: the GPU may have written the memory backing this range, so guest loads
      * from it take the memory callbacks again (Common::PageTable::SetJitReadTable).
      */

@@ -758,6 +758,29 @@ void DeviceMemoryManager<Traits>::MarkGpuWritten(DAddr addr, size_t size) {
 }
 
 template <typename Traits>
+bool DeviceMemoryManager<Traits>::IsPageCached(DAddr addr) const {
+    const size_t page = addr >> Memory::YUZU_PAGEBITS;
+    return cached_pages->at(page >> subentries_shift).Count(page).load(std::memory_order_acquire) !=
+           0;
+}
+
+template <typename Traits>
+void DeviceMemoryManager<Traits>::CloseStores(DAddr addr) {
+    const DAddr page_address = addr & ~static_cast<DAddr>(Memory::YUZU_PAGEMASK);
+    // As the marks UpdatePagesCachedCount changes, so that one cannot change in between.
+    Common::ScopedRangeLock lk(counter_guard, page_address, Memory::YUZU_PAGESIZE);
+    const auto [asid, vaddr] = ExtractCPUBacking(page_address >> Memory::YUZU_PAGEBITS);
+    if (vaddr == 0 || asid.id >= registered_processes.size()) {
+        return;
+    }
+    if (auto* const memory_device_inter = registered_processes[asid.id]) {
+        DeviceMethods::CloseRegionStores(memory_device_inter,
+                                         vaddr & ~static_cast<VAddr>(Memory::YUZU_PAGEMASK),
+                                         Memory::YUZU_PAGESIZE);
+    }
+}
+
+template <typename Traits>
 void DeviceMemoryManager<Traits>::UpdatePagesCachedCount(DAddr addr, size_t size, s32 delta) {
     Common::ScopedRangeLock lk(counter_guard, addr, size);
     UpdatePagesCachedCountNoLock(addr, size, delta);

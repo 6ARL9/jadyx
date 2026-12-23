@@ -61,6 +61,12 @@ ella hubo menos cambios de interval, pero el cuadro quieto subió a 35 ms.
 página sigue vigilada hasta que el hilo GPU vacía la cola y cada escritura va por la ruta lenta.
 `cpu_write_test=1` la enciende y compara `current`, `merged` y `off` por ventana.
 
+`cpu_write_open=1` quita esa ruta lenta: la primera escritura encolada abre la página en la tabla del
+JIT y las siguientes van directas. El hilo GPU aplica la escritura como `OnCPUWrite`; si algo sigue
+vigilando la página (una imagen al lado de los bytes escritos), la cierra, la da por escrita entera y
+no la vuelve a abrir por un minuto. Solo en páginas sin datos de la GPU (`GpuWrittenPages`). Cuenta
+páginas abiertas y vueltas a cerrar en `D3D12 frame chain`. Prueba: `tools/xbox/tests/cpu-write-open.cpp`.
+
 ### Mapa de `cpu_pin=topology`
 
 | Núcleo físico | Lógico 0 | Lógico 1 |

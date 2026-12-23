@@ -26,6 +26,7 @@
 #include "video_core/gpu.h"
 #include "video_core/gpu_fast_paths.h"
 #include "video_core/memory_manager.h"
+#include "video_core/cpu_write_open.h"
 #include "video_core/cpu_write_queue.h"
 #include "video_core/perf_counters.h"
 #include "video_core/renderer_d3d12/d3d12_async_pipelines.h"
@@ -1599,7 +1600,7 @@ void RasterizerD3D12::InnerInvalidation(
 }
 
 void RasterizerD3D12::DrainCpuWrites() {
-    if (VideoCommon::CpuWriteQueue::Empty()) {
+    if (VideoCommon::CpuWriteQueue::Empty() && VideoCommon::CpuWriteOpen::Empty()) {
         return;
     }
     const bool testing = VideoCommon::CpuWriteQueue::Testing();
@@ -1609,8 +1610,8 @@ void RasterizerD3D12::DrainCpuWrites() {
     u64 late = 0;
     {
         std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
-        const auto drained = VideoCommon::CpuWriteQueue::Drain([&](u64 address, u64 size) {
-            // OnCPUWrite, with the locks taken once for the batch.
+        // OnCPUWrite, with the locks taken once for the batch.
+        const auto apply = [&](u64 address, u64 size) {
             if (buffer_cache.OnCPUWrite(address, size)) {
                 cpu_writes_after_gpu.emplace_back(address, size);
                 ++late;
@@ -1618,7 +1619,28 @@ void RasterizerD3D12::DrainCpuWrites() {
             }
             texture_cache.WriteMemory(address, size);
             cpu_writes_drained.emplace_back(address, size);
+        };
+        u64 closed = 0;
+        const u64 opened = VideoCommon::CpuWriteOpen::Drain([&](u64 address, u64 size) {
+            apply(address, size);
+            if (!device_memory.IsPageCached(address)) {
+                return; // Nothing watches the page: its stores are plain ones until something does.
+            }
+            // Something still does, and may not have been told of the stores made meanwhile:
+            // first no more of them, then all of the page counts as written.
+            const u64 page = Common::AlignDown(address, VideoCommon::CpuWriteOpen::PAGE_BYTES);
+            VideoCommon::CpuWriteOpen::KeepClosed(page);
+            device_memory.CloseStores(page);
+            apply(page, VideoCommon::CpuWriteOpen::PAGE_BYTES);
+            ++closed;
         });
+        if (closed != 0) {
+            VideoCore::Perf::Add(VideoCore::Perf::Counter::CpuPagesClosed, closed);
+        }
+        const auto drained = VideoCommon::CpuWriteQueue::Drain(apply);
+        if (opened != 0) {
+            VideoCore::Perf::Add(VideoCore::Perf::Counter::CpuWritesDrained, opened);
+        }
         VideoCore::Perf::Add(VideoCore::Perf::Counter::CpuWritesDrained, drained.writes);
         if (testing) {
             VideoCore::Perf::Add(VideoCore::Perf::Counter::CpuWriteDrains, 1);
@@ -1848,6 +1870,11 @@ void RasterizerD3D12::SampleDrawTimers() {
 void RasterizerD3D12::TickFrame() {
     Common::BugTracker::TickFrame();
     DrainCpuWrites();
+    // cpu_write_open: about once a minute.
+    if (VideoCommon::CpuWriteOpen::Enabled() && ++kept_closed_frames >= 1800) {
+        kept_closed_frames = 0;
+        VideoCommon::CpuWriteOpen::ForgetKeptClosed();
+    }
     draw_counter = 0;
     const u64 idle_us = VideoCore::Perf::ReadCounter(VideoCore::Perf::Counter::GpuThreadIdleUs);
     ResetPendingWaitBudget(idle_us - composite_idle_us);

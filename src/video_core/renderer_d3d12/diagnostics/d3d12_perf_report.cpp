@@ -369,7 +369,7 @@ std::string DescribeFrameChain(const VideoCore::Perf::Snapshot& d) {
         "the GPU thread cut at 2 ms {} times, {} full waits | game changed its swap interval {} "
         "times ({} frames of 3 paced at 2) | CPU writes queued without the cache locks {} ({} would be, {} mismatches, {} "
         "with the queue full), {} applied, {} GPU-modified meanwhile, {} taken at once with the "
-        "locks free | JIT load table: {} pages "
+        "locks free, {} pages opened to plain stores ({} closed again) | JIT load table: {} pages "
         "left after GPU writes, {} slow loads would be inline ({} mismatches), {} flushes of "
         "unmarked memory | display: {} presents, {} over 25 ms apart ({:.1f} ms past a vblank); "
         "DXGI showed {} images in {} vblanks | screen: {} black frames sampled, {} composites "
@@ -389,7 +389,8 @@ std::string DescribeFrameChain(const VideoCore::Perf::Snapshot& d) {
         get(Counter::CpuWritesDeferred), get(Counter::CpuWritesWouldDefer),
         get(Counter::CpuWriteDeferMismatches), get(Counter::CpuWriteQueueFull),
         get(Counter::CpuWritesDrained), get(Counter::CpuWritesLateGpu),
-        get(Counter::CpuWritesTaken), get(Counter::JitReadPagesCleared), get(Counter::JitReadsWouldInline),
+        get(Counter::CpuWritesTaken), get(Counter::CpuPagesOpened), get(Counter::CpuPagesClosed),
+        get(Counter::JitReadPagesCleared), get(Counter::JitReadsWouldInline),
         get(Counter::JitReadMismatches), get(Counter::GpuFlushUnmarked),
         get(Counter::DisplayPresents), get(Counter::DisplayLatePresents),
         Ms(d, Counter::DisplayLateUs), get(Counter::DisplayShown), get(Counter::DisplayVblanks),

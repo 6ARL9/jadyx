@@ -211,6 +211,8 @@ enum class Counter : size_t {
     CpuWriteQueueFull,        ///< cpu_write_defer=1: queue full, OnCPUWrite instead
     CpuWritesDrained,         ///< queued writes the GPU thread applied
     CpuWritesLateGpu,         ///< of those, ranges that became GPU-modified while queued
+    CpuPagesOpened,           ///< cpu_write_open: pages a queued store opened to plain stores
+    CpuPagesClosed,           ///< of those, ones something still watched once it was applied
     CpuWriteDrains,           ///< cpu_write_test: drains that found writes queued
     CpuWriteDrainNs,          ///< cpu_write_test: GPU thread time applying them
     CpuWriteRanges,           ///< cpu_write_test: runs of queued writes that touch or overlap

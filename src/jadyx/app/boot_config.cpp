@@ -975,6 +975,13 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                           (config.cpu_write_try_first ? "on" : "off"));
                 continue;
             }
+            if (line == "cpu_write_open=0" || line == "cpu_write_open=1") {
+                config.cpu_write_open = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: pages opened to plain stores by their first "
+                                      "queued one "} +
+                          (config.cpu_write_open ? "on" : "off"));
+                continue;
+            }
             if (line == "cpu_write_merge=0" || line == "cpu_write_merge=1") {
                 config.cpu_write_merge = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: touching guest CPU writes merged in the queue "} +

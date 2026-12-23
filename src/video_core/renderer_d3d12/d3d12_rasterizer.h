@@ -534,6 +534,7 @@ private:
     /// at the next InvalidateGPUCache as OnCPUWrite's deferred writes are.
     std::vector<std::pair<DAddr, u64>> cpu_writes_after_gpu;
     std::vector<std::pair<DAddr, u64>> cpu_writes_drained;
+    u32 kept_closed_frames{}; ///< since VideoCommon::CpuWriteOpen::ForgetKeptClosed
     /// pso_loading: VideoCore::Perf Draws at the last composite.
     u64 composite_draws{};
     u64 composite_idle_us{};

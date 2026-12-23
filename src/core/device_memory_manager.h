@@ -147,6 +147,11 @@ public:
     /// backing it leave the JIT load table.
     void MarkGpuWritten(DAddr addr, size_t size);
 
+    /// cpu_write_open: whether a cache watches the device page, and guest stores to it taken
+    /// through the memory callbacks again (VideoCommon::CpuWriteOpen).
+    [[nodiscard]] bool IsPageCached(DAddr addr) const;
+    void CloseStores(DAddr addr);
+
     // New batch API to update multiple ranges with a single lock acquisition.
     void UpdatePagesCachedBatch(std::span<const std::pair<DAddr, size_t>> ranges, s32 delta);
 

@@ -33,6 +33,7 @@
 #include "core/hle/kernel/k_page_table.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/memory.h"
+#include "video_core/cpu_write_open.h"
 #include "video_core/cpu_write_queue.h"
 #include "video_core/gpu.h"
 #include "video_core/gpu_written_pages.h"
@@ -513,6 +514,38 @@ struct Memory::Impl {
         }
     }
 
+    // cpu_write_open: the JIT's next stores to a rasterizer-cached page are plain stores. The page
+    // stays marked cached: whatever the caches do to that mark also sets the JIT's entry.
+    void OpenRasterizerStores(u64 vaddr) {
+        const u64 page = (vaddr & 0xffffffffffffULL) >> YUZU_PAGEBITS;
+        if (page >= current_page_table->entries.size()) {
+            return;
+        }
+        const auto [pointer, type, block] =
+            current_page_table->entries.GetOrDefault(page).PointerTypeBlock(true);
+        if (type != Common::PageType::RasterizerCachedMemory || pointer == 0) {
+            return;
+        }
+        current_page_table->jit_entries.CommitRegion(page, page + 1);
+        current_page_table->jit_entries.GetUnchecked(page).Store(pointer);
+    }
+
+    // cpu_write_open: stores to these pages take the memory callbacks again, unless no cache
+    // watches them any more.
+    void RasterizerCloseStores(u64 vaddr, u64 size) {
+        if (vaddr == 0 || size == 0 || !AddressSpaceContains(*current_page_table, vaddr, size)) {
+            return;
+        }
+        const u64 first = vaddr >> YUZU_PAGEBITS;
+        const u64 last = (vaddr + size - 1) >> YUZU_PAGEBITS;
+        current_page_table->jit_entries.CommitRegion(first, last + 1);
+        for (u64 page = first; page <= last; ++page) {
+            if (current_page_table->entries.GetOrDefault(page).Type() != Common::PageType::Memory) {
+                current_page_table->jit_entries.GetUnchecked(page).Store(0);
+            }
+        }
+    }
+
     void RasterizerMarkRegionCached(u64 vaddr, u64 size, bool cached) {
         if (vaddr == 0 || !AddressSpaceContains(*current_page_table, vaddr, size)) {
             return;
@@ -917,6 +950,13 @@ struct Memory::Impl {
                             return;
                         }
                     }
+                    if (deferrable && VideoCommon::CpuWriteOpen::Enabled() &&
+                        VideoCommon::CpuWriteOpen::MayOpen(address, size) &&
+                        VideoCommon::CpuWriteOpen::OpenAndPush(
+                            core, address, size, [&] { OpenRasterizerStores(v_address); })) {
+                        VideoCore::Perf::Add(VideoCore::Perf::Counter::CpuPagesOpened, 1);
+                        return;
+                    }
                     if (VideoCommon::CpuWriteQueue::Push(core, address, size)) {
                         VideoCore::Perf::Add(VideoCore::Perf::Counter::CpuWritesDeferred, 1);
                         return;
@@ -1174,6 +1214,10 @@ Result Memory::FlushDataCache(Common::ProcessAddress dest_addr, const std::size_
 
 void Memory::RasterizerMarkRegionCached(Common::ProcessAddress vaddr, u64 size, bool cached) {
     impl->RasterizerMarkRegionCached(GetInteger(vaddr), size, cached);
+}
+
+void Memory::RasterizerCloseStores(Common::ProcessAddress vaddr, u64 size) {
+    impl->RasterizerCloseStores(GetInteger(vaddr), size);
 }
 
 void Memory::RasterizerMarkRegionGpuWritten(Common::ProcessAddress vaddr, u64 size) {

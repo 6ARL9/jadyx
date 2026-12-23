@@ -24,6 +24,12 @@ struct MaxwellDeviceMethods {
         interface->RasterizerMarkRegionGpuWritten(address, size);
     }
 
+    /// cpu_write_open: guest stores there take the memory callbacks again.
+    static inline void CloseRegionStores(Core::Memory::Memory* interface, VAddr address,
+                                         size_t size) {
+        interface->RasterizerCloseStores(address, size);
+    }
+
     /// Diagnostic (geo_hunt): whether the CPU page is marked rasterizer cached.
     static inline bool IsRegionCaching(Core::Memory::Memory* interface, VAddr address) {
         return interface->IsRasterizerCachedPage(address);

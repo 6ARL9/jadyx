@@ -44,6 +44,7 @@
 #include "dynarmic/interface/jit_profile.h"
 #include "jadyx/storage/uwp_rom_storage.h"
 #include "jadyx/game/game_menu.h"
+#include "video_core/cpu_write_open.h"
 #include "video_core/cpu_write_queue.h"
 #include "video_core/gpu_fast_paths.h"
 #include "video_core/diagnostics/full_capture.h"
@@ -539,6 +540,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     }
     VideoCommon::CpuWriteQueue::SetMergeWrites(config.cpu_write_merge);
     VideoCommon::CpuWriteQueue::SetTryFirst(config.cpu_write_try_first);
+    VideoCommon::CpuWriteOpen::SetEnabled(config.cpu_write_open);
     Common::DisplayClock::follow.store(config.vsync_follow_display, std::memory_order_relaxed);
     Common::DisplayClock::audio_follow.store(config.audio_follow_display,
                                              std::memory_order_relaxed);
