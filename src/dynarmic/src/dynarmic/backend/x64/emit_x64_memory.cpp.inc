@@ -119,6 +119,16 @@ void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
     } else if (const void* thunk = PageTableThunk(ordered, expects, false, bitsize, vaddr.getIdx(), value_idx)) {
         // Shared lookup: a 5 byte call instead of ~85 bytes of lookup and fallback in each block.
         code.call(thunk);
+    } else if (const void* const routine = ShortFormThunk(ordered, false, bitsize, vaddr.getIdx(), value_idx)) {
+        const Xbyak::Reg64 tmp = bitsize == 128 ? ctx.reg_alloc.ScratchGpr(code) : Xbyak::Reg64{value_idx};
+        const auto src_ptr = EmitShortLookup(bitsize, *abort, vaddr, tmp, false, expects);
+        EmitReadMemoryMov<bitsize>(code, value_idx, src_ptr, false);
+
+        ctx.deferred_emits.emplace_back([=, this] {
+            code.L(*abort);
+            code.call(routine);
+            code.jmp(*end);
+        });
     } else {
         // Use page table
         ASSERT(conf.page_table);
@@ -219,6 +229,15 @@ void AxxEmitX64::EmitMemoryWrite(AxxEmitContext& ctx, IR::Inst* inst) {
         });
     } else if (const void* thunk = PageTableThunk(ordered, expects, true, bitsize, vaddr.getIdx(), value_idx)) {
         code.call(thunk);
+    } else if (const void* const routine = ShortFormThunk(ordered, true, bitsize, vaddr.getIdx(), value_idx)) {
+        const auto dest_ptr = EmitShortLookup(bitsize, *abort, vaddr, ctx.reg_alloc.ScratchGpr(code), true, expects);
+        EmitWriteMemoryMov<bitsize>(code, dest_ptr, value_idx, false);
+
+        ctx.deferred_emits.emplace_back([=, this] {
+            code.L(*abort);
+            code.call(routine);
+            code.jmp(*end);
+        });
     } else {
         // Use page table
         ASSERT(conf.page_table);

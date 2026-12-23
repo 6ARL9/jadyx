@@ -447,6 +447,37 @@ const void* A64EmitX64::PageTableThunk(bool ordered, bool expects, bool write, s
     return page_table_thunks[(((size_t(expects) * 2 + size_t(write)) * 5 + size_log2) * 16 + size_t(vaddr_idx)) * 16 + size_t(value_idx)];
 }
 
+const void* A64EmitX64::ShortFormThunk(bool ordered, bool write, size_t bitsize, int vaddr_idx, int value_idx) const {
+    if (ordered || !CanExpectEntry()) return nullptr;
+    const size_t size_log2 = std::countr_zero(bitsize / 8);
+    return page_table_thunks[((size_t(write) * 5 + size_log2) * 16 + size_t(vaddr_idx)) * 16 + size_t(value_idx)];
+}
+
+Xbyak::RegExp A64EmitX64::EmitShortLookup(size_t bitsize, Xbyak::Label& other, Xbyak::Reg64 vaddr, Xbyak::Reg64 tmp, bool write, bool expects) {
+    if (bitsize != 8 && (conf.detect_misaligned_access_via_page_table & bitsize) != 0) {
+        // The routine tells whether it matters.
+        code.test(vaddr.cvt8(), u8(bitsize / 8 - 1));
+        code.jnz(other, code.T_NEAR);
+    }
+    const size_t address_bits = conf.page_table_address_space_bits;
+    code.mov(tmp, vaddr);
+    code.shr(tmp, int(page_table_const_bits));
+    if (address_bits < 64) {
+        code.test(tmp, u32(~((u64{1} << (address_bits - page_table_const_bits)) - 1)));
+        code.jnz(other, code.T_NEAR);
+    }
+    const auto entry = qword[r14 + tmp * 8 + (write ? 0 : int(conf.page_table_read_offset))];
+    if (expects) {
+        code.cmp(entry, r13);
+        code.jne(other, code.T_NEAR);
+        return r13 + vaddr;
+    }
+    code.mov(tmp, entry);
+    code.test(tmp, tmp);
+    code.jz(other, code.T_NEAR);
+    return tmp + vaddr;
+}
+
 void A64EmitX64::EmitLoadUserConfig(Xbyak::Reg64 reg) {
     code.mov(reg, qword[code.ABI_JIT_PTR + A64BindingOffset::user_config]);
 }

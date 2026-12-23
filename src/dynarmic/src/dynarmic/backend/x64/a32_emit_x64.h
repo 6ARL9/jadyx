@@ -76,6 +76,8 @@ public:
     /// A32 always emits its page table accesses inline.
     const void* PageTableThunk(bool, bool, bool, size_t, int, int) const { return nullptr; }
     bool ExpectsEntry(bool, const IR::Inst*) const { return false; }
+    const void* ShortFormThunk(bool, bool, size_t, int, int) const { return nullptr; }
+    Xbyak::RegExp EmitShortLookup(size_t, Xbyak::Label&, Xbyak::Reg64 vaddr, Xbyak::Reg64, bool, bool) { return vaddr; }
 
     // Microinstruction emitters
 #define OPCODE(...)

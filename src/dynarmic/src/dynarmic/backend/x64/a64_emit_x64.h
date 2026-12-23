@@ -81,6 +81,11 @@ public:
     bool ExpectsEntry(bool ordered, const IR::Inst* inst) const;
     /// Shared page table access for an unordered load or store, nullptr to emit it inline.
     const void* PageTableThunk(bool ordered, bool expects, bool write, size_t bitsize, int vaddr_idx, int value_idx) const;
+    /// The routine behind an unordered access emitted inline in its short form: the way nearly every
+    /// one goes in the block, and any other, whole, in this routine. nullptr: not in that form.
+    const void* ShortFormThunk(bool ordered, bool write, size_t bitsize, int vaddr_idx, int value_idx) const;
+    /// The lookup of that form: the host address, or a jump to `other`. Clobbers tmp.
+    Xbyak::RegExp EmitShortLookup(size_t bitsize, Xbyak::Label& other, Xbyak::Reg64 vaddr, Xbyak::Reg64 tmp, bool write, bool expects);
 
     // Microinstruction emitters
     void EmitPushRSB(EmitContext& ctx, IR::Inst* inst);

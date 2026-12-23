@@ -183,7 +183,19 @@ inline bool Write(std::ostream& out, const Layout& layout, std::uint64_t title, 
 
 // New observations win if code at an existing descriptor changed. Sort/dedup is
 // deferred until shutdown; recording is a bounded push into preallocated storage.
+//
+// Past the capacity the blocks of this session stay and the ones that make room for them are taken
+// all over the program, others each time. By address, as it was, a game with more code than that
+// never learned what lies in its upper part, and compiled it while playing in every session.
 inline void Merge(std::vector<Record>& old, std::span<const Record> recent) {
+    std::vector<std::uint64_t> fresh;
+    std::uint64_t salt = recent.size();
+    fresh.reserve(recent.size());
+    for (const auto& r : recent) {
+        fresh.push_back(r.descriptor);
+        salt = (salt ^ r.descriptor) * 1099511628211ULL;
+    }
+    std::sort(fresh.begin(), fresh.end());
     old.insert(old.end(), recent.begin(), recent.end());
     std::stable_sort(old.begin(), old.end(), [](const auto& a, const auto& b) {
         return a.descriptor < b.descriptor;
@@ -208,11 +220,28 @@ inline void Merge(std::vector<Record>& old, std::span<const Record> recent) {
     }
     old.resize(output);
     if (old.size() > MaxRecords) {
-        std::partial_sort(old.begin(), old.begin() + MaxRecords, old.end(), [](const auto& a, const auto& b) {
-            return a.gameplay_samples != b.gameplay_samples ? a.gameplay_samples > b.gameplay_samples
-                                                           : a.descriptor < b.descriptor;
+        struct Kept {
+            std::uint32_t samples;
+            bool fresh;
+            std::uint64_t order;
+            Record record;
+        };
+        std::vector<Kept> kept;
+        kept.reserve(old.size());
+        for (const auto& r : old) {
+            std::uint64_t order = (r.descriptor ^ salt) * 0x9e3779b97f4a7c15ULL;
+            order = (order ^ (order >> 32)) * 0x9e3779b97f4a7c15ULL;
+            kept.push_back({r.gameplay_samples,
+                            std::binary_search(fresh.begin(), fresh.end(), r.descriptor),
+                            order ^ (order >> 29), r});
+        }
+        std::nth_element(kept.begin(), kept.begin() + MaxRecords, kept.end(), [](const auto& a, const auto& b) {
+            if (a.samples != b.samples) return a.samples > b.samples;
+            if (a.fresh != b.fresh) return a.fresh;
+            return a.order != b.order ? a.order < b.order : a.record.descriptor < b.record.descriptor;
         });
-        old.resize(MaxRecords);
+        old.clear();
+        for (std::size_t i = 0; i < MaxRecords; ++i) old.push_back(kept[i].record);
         std::sort(old.begin(), old.end(), [](const auto& a, const auto& b) { return a.descriptor < b.descriptor; });
     }
 }

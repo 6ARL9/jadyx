@@ -154,6 +154,18 @@ int main() {
     Merge(bounded, {});
     assert(bounded.size() == MaxRecords && bounded.back().descriptor == MaxRecords * 4);
     assert(std::is_sorted(bounded.begin(), bounded.end(), [](const auto& a, const auto& b) { return a.descriptor < b.descriptor; }));
+    // A full profile learns a session's blocks wherever they are, and what makes room for them is
+    // spread over the rest.
+    std::vector<Record> learned;
+    for (size_t n = 0; n < 100000; ++n) learned.emplace_back((MaxRecords + 10 + n) * 4, 1, 4);
+    Merge(bounded, learned);
+    assert(bounded.size() == MaxRecords);
+    for (const auto& block : learned) {
+        assert(std::binary_search(bounded.begin(), bounded.end(), block, [](const auto& a, const auto& b) { return a.descriptor < b.descriptor; }));
+    }
+    const auto lower_half = std::count_if(bounded.begin(), bounded.end(), [](const auto& r) { return r.descriptor < MaxRecords * 2; });
+    const auto old_blocks = static_cast<std::ptrdiff_t>(MaxRecords - learned.size());
+    assert(lower_half > old_blocks * 45 / 100 && lower_half < old_blocks * 55 / 100);
     Profile p{A64Layout};
     p.base = 0x1000;
     p.executable_ranges = {{0x1000, 0x1010}, {0x2000, 0x2010}};
