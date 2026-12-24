@@ -545,6 +545,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     Common::DisplayClock::follow.store(config.vsync_follow_display, std::memory_order_relaxed);
     Common::DisplayClock::audio_follow.store(config.audio_follow_display,
                                              std::memory_order_relaxed);
+    Common::frame_lag.Reset();
     Common::audio_waits_for_frames.store(config.audio_wait_frames, std::memory_order_relaxed);
     AudioCore::Sink::recover_output.store(config.audio_recover, std::memory_order_relaxed);
     Tegra::Texture::SetSharedImageTasks(config.image_tasks_shared);

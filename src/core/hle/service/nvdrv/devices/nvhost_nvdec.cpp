@@ -6,6 +6,7 @@
 
 #include "audio_core/audio_core.h"
 #include "common/assert.h"
+#include "common/frame_lag.h"
 #include "common/logging.h"
 #include "core/core.h"
 #include "core/hle/kernel/k_process.h"
@@ -72,6 +73,7 @@ NvResult nvhost_nvdec::Ioctl3(DeviceFD fd, Ioctl command, std::span<const u8> in
 
 void nvhost_nvdec::OnOpen(NvCore::SessionId session_id, DeviceFD fd) {
     LOG_INFO(Service_NVDRV, "NVDEC video stream started");
+    Common::frame_lag.Video(1);
     sessions[fd] = session_id;
     if (const auto* session = core.GetSession(session_id);
         session != nullptr && session->process != nullptr) {
@@ -82,6 +84,7 @@ void nvhost_nvdec::OnOpen(NvCore::SessionId session_id, DeviceFD fd) {
 
 void nvhost_nvdec::OnClose(DeviceFD fd) {
     LOG_INFO(Service_NVDRV, "NVDEC video stream ended");
+    Common::frame_lag.Video(-1);
     host1x.StopDevice(fd, Tegra::Host1x::ChannelType::NvDec);
     auto it = sessions.find(fd);
     if (it != sessions.end()) {

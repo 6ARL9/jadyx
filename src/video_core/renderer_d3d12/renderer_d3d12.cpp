@@ -12,7 +12,6 @@
 #include <utility>
 
 #include "common/display_clock.h"
-#include "common/frame_lag.h"
 #include "common/logging.h"
 #include "common/fs/path_util.h"
 #include "video_core/renderer_d3d12/diagnostics/d3d12_local_memory_matrix.h"
@@ -234,17 +233,6 @@ void RendererD3D12::Composite(std::span<const Tegra::FramebufferConfig> framebuf
     Common::SamplingProfiler::NoteSwapInterval(static_cast<u32>(
         std::max(1, VideoCore::Perf::guest_swap_interval.load(std::memory_order_relaxed))));
 #endif
-    if (Common::audio_waits_for_frames.load(std::memory_order_relaxed)) {
-        const s64 measured =
-            Common::DisplayClock::follow.load(std::memory_order_relaxed)
-                ? static_cast<s64>(Common::DisplayClock::period_ns.load(std::memory_order_acquire))
-                : 0;
-        Common::frame_lag.Frame(
-            Common::DisplayClock::NowNs(),
-            static_cast<u32>(std::max(
-                1, VideoCore::Perf::guest_swap_interval.load(std::memory_order_relaxed))),
-            measured > 16'400'000 && measured < 17'000'000 ? measured : 16'666'667);
-    }
     if (!present_failed) {
         try {
             if (std::optional<std::string> error = present_manager.TakeError()) {

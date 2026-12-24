@@ -6,6 +6,8 @@
 
 #include <optional>
 
+#include "common/display_clock.h"
+#include "common/frame_lag.h"
 #include "common/logging.h"
 #include "video_core/frame_pipeline.h"
 #include "video_core/frame_trace.h"
@@ -294,8 +296,15 @@ bool HardwareComposer::TryAcquireFramebufferLocked(Layer& layer, Framebuffer& fr
     const s32 swap_interval = layer.is_overlay
         ? 1
         : GamePacingIntervalLocked(NormalizeSwapInterval(nullptr, framebuffer.item.swap_interval));
-    framebuffer.pacing_interval = swap_interval;
-    framebuffer.release_frame_number = m_frame_number + swap_interval;
+    // audio_wait_frames: a scene that moves on by frames catches up with its sound.
+    const s32 pacing_interval =
+        !layer.is_overlay && Common::audio_waits_for_frames.load(std::memory_order_relaxed) &&
+                Common::frame_lag.Frame(Common::DisplayClock::NowNs(),
+                                        static_cast<u32>(swap_interval))
+            ? swap_interval - 1
+            : swap_interval;
+    framebuffer.pacing_interval = pacing_interval;
+    framebuffer.release_frame_number = m_frame_number + pacing_interval;
     framebuffer.last_acquire_frame = m_frame_number;
     framebuffer.is_acquired = true;
     framebuffer.release_fence = android::Fence::NoFence();

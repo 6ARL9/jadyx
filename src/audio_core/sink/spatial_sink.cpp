@@ -384,7 +384,9 @@ bool SpatialSink::RenderPeriod() {
     using Play = Common::FrameLag::Play;
     Play play = Play::On;
     if (Common::audio_waits_for_frames.load(std::memory_order_relaxed)) {
-        rate = Common::frame_lag.Rate();
+        if (const double lagging = Common::frame_lag.Rate(); lagging != 1.0) {
+            rate = lagging;
+        }
         play = Common::frame_lag.Period(Common::DisplayClock::NowNs(),
                                         static_cast<s64>(frames) * 1'000'000'000 /
                                             static_cast<s64>(TargetSampleRate));
@@ -467,10 +469,12 @@ void SpatialSink::LogFrameWaits() {
     }
     waits_logged = now;
     if (const auto totals = Common::frame_lag.TakeTotals();
-        totals.holds != 0 || totals.slowed_ns != 0) {
+        totals.holds != 0 || totals.slowed_ns != 0 || totals.hurried != 0) {
         LOG_INFO(Audio_Sink,
-                 "Sound waited for the picture {} times, {} ms, and made up {} ms by its speed",
-                 totals.holds, totals.held_ns / 1'000'000, totals.slowed_ns / 1'000'000);
+                 "Sound waited for the picture {} times, {} ms, and made up {} ms by its speed; {} "
+                 "frames shown shorter to catch up; the picture was {} ms behind at most",
+                 totals.holds, totals.held_ns / 1'000'000, totals.slowed_ns / 1'000'000,
+                 totals.hurried, totals.most_behind_ns / 1'000'000);
     }
 }
 

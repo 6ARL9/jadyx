@@ -347,8 +347,8 @@ struct BootConfig {
     /// "audio_follow_display=1": with vsync_follow_display, the audio output plays the guest's samples
     /// at the display's pace too (Common::DisplayClock::AudioRate), so audio stays with video.
     bool audio_follow_display{};
-    /// "audio_wait_frames=1": the sound stops with the picture and makes up for shorter stalls
-    /// (Common::FrameLag), for a game whose scenes move on by frames.
+    /// "audio_wait_frames=1": picture and sound stay together (Common::FrameLag) in a game whose
+    /// scenes at 30 frames a second move on by frames.
     bool audio_wait_frames{};
     /// "audio_recover=0": a failed or stalled audio output stays silent until the game restarts;
     /// on (the default), the sink opens the output again (AudioCore::Sink::recover_output).
