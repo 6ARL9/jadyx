@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -42,14 +44,19 @@ void WriteStacks() {
 
 } // namespace
 
-FreezeWatch::FreezeWatch(GuestProbe guest_probe_)
-    : guest_probe{std::move(guest_probe_)}, created_ns{Common::SamplingProfiler::SteadyNs()} {}
+FreezeWatch::FreezeWatch(GuestProbe guest_probe_, u32 probe_every_s_)
+    : guest_probe{std::move(guest_probe_)}, probe_every_s{probe_every_s_},
+      created_ns{Common::SamplingProfiler::SteadyNs()} {}
 
 FreezeWatch::~FreezeWatch() {
     if (!probe_thread.joinable()) {
         return;
     }
-    // A probe stuck on a lock the frozen guest holds must not keep the session from closing.
+    // A probe stuck on a lock the frozen guest holds must not keep the session from closing; one
+    // under way in a healthy game ends well within this wait.
+    for (int waited_ms = 0; waited_ms < 1000 && !probe_done->load(); waited_ms += 10) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
     if (probe_done->load()) {
         probe_thread.join();
     } else {
@@ -57,21 +64,22 @@ FreezeWatch::~FreezeWatch() {
     }
 }
 
-void FreezeWatch::StartGuestProbe(u64 stalled_s) {
+void FreezeWatch::StartGuestProbe(std::string title, int rounds) {
     if (!guest_probe) {
         return;
     }
     if (probe_thread.joinable()) {
         if (!probe_done->load()) {
-            WriteDiag("freeze guest probe: the previous one has not finished, skipped");
+            WriteDiag(title + ": the previous guest probe has not finished, skipped");
             return;
         }
         probe_thread.join();
     }
     probe_done = std::make_shared<std::atomic<bool>>(false);
-    probe_thread = std::thread([probe = guest_probe, done = probe_done, stalled_s] {
-        const std::string report = probe();
-        WriteDiag(fmt::format("freeze guest probe at {} s:\n{}", stalled_s, report));
+    probe_thread = std::thread([probe = guest_probe, done = probe_done, title = std::move(title),
+                                rounds] {
+        const std::string report = probe(rounds);
+        WriteDiag(title + ":\n" + report);
         done->store(true);
     });
 }
@@ -113,6 +121,10 @@ void FreezeWatch::Check(u64 now_ms, bool paused) {
     if (paused || now_ns <= since_ns) {
         return;
     }
+    if (probe_every_s != 0 && reports == 0 && now_ms >= next_probe_ms) {
+        next_probe_ms = now_ms + u64{probe_every_s} * 1000;
+        StartGuestProbe("guest threads", 1);
+    }
     const u64 stalled_s = (now_ns - since_ns) / 1'000'000'000ULL;
     if (reports >= REPORT_AT_S.size() || stalled_s < REPORT_AT_S[reports]) {
         return;
@@ -125,7 +137,7 @@ void FreezeWatch::Check(u64 now_ms, bool paused) {
                           work.empty() ? "nothing tracked" : work, MemoryReport()));
     if (std::ranges::find(STACK_REPORTS, reports) != std::end(STACK_REPORTS)) {
         WriteStacks();
-        StartGuestProbe(stalled_s);
+        StartGuestProbe(fmt::format("freeze guest probe at {} s", stalled_s), 3);
     }
     ++reports;
 }

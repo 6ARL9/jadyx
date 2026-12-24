@@ -510,6 +510,9 @@ struct BootConfig {
     u32 gpu_profile_every{};
     /// "fault_parts=1" (VideoCore::Perf::SetFaultParts). Diagnostic only.
     bool fault_parts{};
+    /// "guest_threads_every=N": what each of the game's threads runs or waits for, every N seconds
+    /// (15-600) while it plays, for a game whose characters stop with the picture still moving.
+    u32 guest_threads_every{};
     /// "pso_loading=0|1|check" (D3D12::SetPsoLoading).
     VideoCore::FramePipeline::Mode pso_loading{VideoCore::FramePipeline::Mode::On};
     /// "cpu_write_defer=0|1|check" (VideoCommon::CpuWriteQueue). boot.cfg wins over Settings >

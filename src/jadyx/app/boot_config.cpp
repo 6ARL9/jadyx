@@ -634,6 +634,16 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 WriteDiag("boot.cfg: " + line);
                 continue;
             }
+            if (line.starts_with("guest_threads_every=")) {
+                const unsigned long parsed =
+                    std::strtoul(line.substr(line.find('=') + 1).c_str(), nullptr, 10);
+                if (parsed == 0 || (parsed >= 15 && parsed <= 600)) {
+                    config.guest_threads_every = static_cast<u32>(parsed);
+                }
+                WriteDiag("boot.cfg: the game's threads every " +
+                          std::to_string(config.guest_threads_every) + " s");
+                continue;
+            }
             if (line == "fault_parts=0" || line == "fault_parts=1") {
                 config.fault_parts = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: page faults counted by kind of work "} +

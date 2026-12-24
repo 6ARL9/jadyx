@@ -24,12 +24,13 @@ public:
     static constexpr u64 FIRST_REPORT_S = 5;
     static constexpr u64 LONG_WORK_S = 10;
 
-    /// What the guest's threads are doing (Kernel::GuestProbe::Report); may block for a second
-    /// or more, so it runs on a thread of its own.
-    using GuestProbe = std::function<std::string()>;
+    /// What the guest's threads are doing, looked at `rounds` times (Kernel::GuestProbe::Report);
+    /// may block for a second or more, so it runs on a thread of its own.
+    using GuestProbe = std::function<std::string(int rounds)>;
 
     /// At the start of a session: frames of an earlier game in the process do not count.
-    explicit FreezeWatch(GuestProbe guest_probe = {});
+    /// `probe_every_s`: with frames coming too, the guest probe this often; 0, only in a freeze.
+    explicit FreezeWatch(GuestProbe guest_probe = {}, u32 probe_every_s = 0);
     ~FreezeWatch();
 
     FreezeWatch(const FreezeWatch&) = delete;
@@ -42,9 +43,11 @@ public:
 private:
     void Check(u64 now_ms, bool paused);
     /// Writes the guest probe to the diag from its own thread, unless one is still running.
-    void StartGuestProbe(u64 stalled_s);
+    void StartGuestProbe(std::string title, int rounds);
 
     GuestProbe guest_probe;
+    u32 probe_every_s{};
+    u64 next_probe_ms{};
     std::thread probe_thread;
     /// Set by the probe thread when it is done; shared so a detached thread can still set it.
     std::shared_ptr<std::atomic<bool>> probe_done;

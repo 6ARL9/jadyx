@@ -200,6 +200,7 @@ private:
     std::optional<LaunchScreen> launch_screen;
     // Only while played. First in Shutdown, as its workers read the System.
     std::optional<SessionMemory> memory;
+    std::optional<FreezeWatch> freeze_watch; ///< The same: its reports read the kernel.
     FileSys::ManualContentProvider manual_provider;
     Jadyx::UwpSoftwareKeyboard* keyboard_applet = nullptr;
     Content::LaunchResolution content;
@@ -237,6 +238,7 @@ int GameSession::Run() {
 void GameSession::Shutdown() {
     if (std::exchange(nextendo_playing, false)) Network::Nextendo::GameEnded();
     memory.reset();
+    freeze_watch.reset();
     pulse_screen.reset();
     launch_screen.reset();
     Common::StorageTrace::Flush();
@@ -756,9 +758,12 @@ int GameSession::PlayLoop() {
     // that freezes shows when it stopped.
     u64 resume_frames = 0;
     // Report 0 and 2 of a freeze also list what each guest core runs and every guest thread.
-    FreezeWatch freeze_watch{[&system = system] {
-        return Kernel::GuestProbe::Report(system.Kernel(), 3, std::chrono::milliseconds{300});
-    }};
+    freeze_watch.emplace(
+        [&system = system](int rounds) {
+            return Kernel::GuestProbe::Report(system.Kernel(), rounds,
+                                              std::chrono::milliseconds{300});
+        },
+        config.guest_threads_every);
     // The motion view (motion_view.h): redrawn every other tick while the emulated gyro is on,
     // removed once when it turns off or hides. Posted from here only, so never after Shutdown.
     bool motion_view_shown = false;
@@ -783,7 +788,7 @@ int GameSession::PlayLoop() {
                 motion_view_shown = false;
             }
         }
-        freeze_watch.Tick(menu.IsOpen() || system.IsPaused());
+        freeze_watch->Tick(menu.IsOpen() || system.IsPaused());
         if (play_session) play_session->Tick(!menu.IsOpen());
         memory->Tick(tick, menu.IsOpen());
         if (ConsumeStorageReadFailure()) {
