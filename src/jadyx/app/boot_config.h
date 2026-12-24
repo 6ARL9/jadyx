@@ -673,6 +673,9 @@ struct BootConfig {
     /// minute session of Breath of the Wild each of its 121 reports was a stutter, 137 of the 522
     /// of the session and 12 of its 41 seconds of pauses.
     bool memory_audit{};
+    /// "memory_census=1": the same once in a session, when 700 MiB are left: the game stops for
+    /// about half a second.
+    bool memory_census{};
     bool pool_trim{true};
     bool host_trim{true};
     /// Permafrost: cold guest memory written to LocalState/jadyx/permafrost.bin when the app runs short

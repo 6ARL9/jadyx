@@ -629,6 +629,11 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                           std::to_string(config.gpu_profile_every));
                 continue;
             }
+            if (line == "memory_census=0" || line == "memory_census=1") {
+                config.memory_census = line.back() == '1';
+                WriteDiag("boot.cfg: " + line);
+                continue;
+            }
             if (line == "fault_parts=0" || line == "fault_parts=1") {
                 config.fault_parts = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: page faults counted by kind of work "} +

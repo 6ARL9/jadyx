@@ -33,7 +33,8 @@ std::string StorageReport();
 std::string MemoryOwners(bool census = true);
 std::string GuestMemoryReport(Core::System& system);
 std::string LargestAllocations();
-std::string HeapReport();
+/// `shown`: how many block sizes, those with the most bytes first.
+std::string HeapReport(size_t shown = 10);
 
 /// A game's learned JIT prewarm step (Jadyx::PrewarmBudget), 0 when none is stored.
 std::int32_t LoadPrewarmStep(u64 program_id);

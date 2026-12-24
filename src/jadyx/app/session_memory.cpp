@@ -329,6 +329,13 @@ void SessionMemory::Tick(u32 tick, bool menu_open) {
 }
 
 void SessionMemory::Report(u32 tick) {
+    if (u64 used{}, limit{}; config.memory_census && !census_taken && tick % TICKS_PER_SECOND == 0 &&
+                             QueryAppMemory(used, limit) && limit < used + (700ULL << 20)) {
+        census_taken = true;
+        WriteDiag("memory census: heaps: " + HeapReport(40));
+        WriteDiag("memory census: map: " + LargestAllocations());
+        WriteDiag("memory census: by owner: " + MemoryOwners());
+    }
     if (config.memory_audit && tick % (10 * TICKS_PER_SECOND) == 0) {
         WriteDiag("guest memory: " + GuestMemoryReport(system));
     }

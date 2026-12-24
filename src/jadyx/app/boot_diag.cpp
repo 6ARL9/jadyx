@@ -524,7 +524,7 @@ std::string LargestAllocations() {
 // The process heaps: allocations still live (busy) against what they keep committed, after
 // returning their free pages to the system. Live bytes left after a game are leaked objects; a
 // committed figure far above them is fragmentation.
-std::string HeapReport() {
+std::string HeapReport(size_t shown) {
     std::vector<HANDLE> heaps(64);
     const DWORD count = GetProcessHeaps(static_cast<DWORD>(heaps.size()), heaps.data());
     heaps.resize(std::min<DWORD>(count, static_cast<DWORD>(heaps.size())));
@@ -556,7 +556,7 @@ std::string HeapReport() {
     std::string text = std::to_string(heaps.size()) + " heaps, live " +
                        std::to_string(busy >> 20) + " MiB, region commit " +
                        std::to_string(committed >> 20) + " MiB; live by block size:";
-    for (size_t i = 0; i < sizes.size() && i < 10; ++i) {
+    for (size_t i = 0; i < sizes.size() && i < shown; ++i) {
         text += " " + std::to_string(sizes[i].first) + "B x" +
                 std::to_string(sizes[i].second.first) + "=" +
                 std::to_string(sizes[i].second.second >> 10) + "K";

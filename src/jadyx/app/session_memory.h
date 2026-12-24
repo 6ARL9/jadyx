@@ -62,6 +62,7 @@ private:
     } memory_plan;
     u64 low_snapshot_headroom = ~u64{};
     u32 low_snapshot_tick = 0;
+    bool census_taken = false;
     Common::MemoryCeilingTrends ceiling_trends;
     std::atomic<bool> trim_low{false};
     std::atomic<bool> trim_paused{false};
