@@ -279,19 +279,24 @@ void TestSizes() {
         {"FldObj_EnemyLookout_C_07", "MapConstPassive", 300, false, 3.3f},
         {"Obj_TreeApple_A_L_01", "MapDynamicPassive", 150, false, 11.6f}, // only the percent
         {"Obj_Plant_HopBush_A_01", "MapDynamicPassive", 100, false, 2.66f},
-        {"Obj_FlowerFluff_A_01", "MapDynamicPassive", 0, false, 1.2f}, // too small to say
+        {"Obj_FlowerFluff_A_01", "MapDynamicPassive", 0, false, 1.2f}, // the game gives it 64
         {"Obj_RockSnow_A_02", "MapDynamicPassive", 0, false, 3.0f},
         {"FldObj_CliffWhiteWall_B_09_Far", "MapConstPassive", 0, false, 67.7f},
         {"FldObj_RockBeach_A_L_01", "MapConstPassive", 570, true, 17.0f},
         {"Npc_Road_001", "NPC", 0, false, 1.8f},
         {"Area_X", "Area", 0, false, 1.8f},
+        {"Animal_LittleBird_B", "Prey", 0, false, 0.3f},              // 56, a third more
+        {"Obj_BigRock_A", "MapConstPassive", 0, false, 6.2f},         // 112, no more than twice
+        {"Obj_TreeConiferous_A_01", "MapConstPassive", 0, false, 9.0f}, // left alone
+        {"Enemy_Chuchu_Middle", "Enemy", 0, false, 3.9f},             // 154: its size asks for more
     };
     const std::vector<float> wanted{179.49f, 150,    0,      300, 218.08f, 0, 500, 180,
-                                    192.52f, 0,      217.1f, 0,   570,     208.4f, 0};
+                                    192.52f, 86.85f, 217.1f, 0,   570,     208.4f, 0,
+                                    72.8f,   224,    0,      260};
     auto byml = MakeActorInfo(actors);
     const std::size_t before = byml.size();
     const auto stats = Scale(byml, SIZES);
-    CHECK(stats && stats->changed == 6 && stats->given == 3);
+    CHECK(stats && stats->changed == 6 && stats->given == 7);
     const auto read = ReadActorInfo(byml);
     for (std::size_t i = 0; i < wanted.size(); ++i) {
         if (std::abs(read[i].distance - wanted[i]) > 0.1f) {
@@ -301,7 +306,25 @@ void TestSizes() {
         CHECK(read[i].name == actors[i].name && read[i].profile == actors[i].profile);
         CHECK(read[i].size == actors[i].size && read[i].far_model == actors[i].far_model);
     }
-    CHECK(byml.size() <= before + 3 * 60 + 4);
+    CHECK(byml.size() <= before + 7 * 60 + 4);
+}
+
+void TestGameDistance() {
+    CHECK(GameDistance("Animal_A", 0.2f) == 56.0f && GameDistance("Animal_A", 1.9f) == 64.0f);
+    CHECK(std::abs(GameDistance("Obj_NPC_A", 2.0f) - 50.4f) < 0.01f);
+    CHECK(GameDistance("Obj_A", 14.0f) == 280.0f && GameDistance("Obj_A", 900.0f) == 280.0f);
+    CHECK(GameDistance("Enemy_A", 0.0f) == 80.0f && GameDistance("Enemy_A", 29.0f) == 1600.0f);
+    // Whatever the size, never shorter than the game's own.
+    for (const Kind kind : {Kind::Animal, Kind::Enemy, Kind::Object}) {
+        for (u32 size = 1; size < 700; ++size) {
+            for (const char* const name : {"Obj_A", "Enemy_A"}) {
+                const float metres = static_cast<float>(size) / 10.0f;
+                const auto given = MissingDistance(kind, name, "Item", metres, SIZES);
+                CHECK(!given || (*given > GameDistance(name, metres) &&
+                                 *given <= FarthestOf(kind)));
+            }
+        }
+    }
 }
 
 /// Many actors at random: nothing but distances changes, and none gets shorter.
@@ -460,6 +483,7 @@ int main(int argc, char** argv) {
     TestYaz0();
     TestScale();
     TestSizes();
+    TestGameDistance();
     TestMoves();
     TestDamaged();
     TestParse();

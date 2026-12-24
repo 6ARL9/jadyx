@@ -140,26 +140,63 @@ inline constexpr float LINES_AT_ONE_METRE = 1158.0f;
     return wanted > distance ? std::optional{wanted} : std::nullopt;
 }
 
-/// The same for an actor without one. What the game makes of its size is not known, only that it
-/// is well under what this gives: only distances that cannot be shorter are given, to the kinds
-/// that move or lie on the ground.
+/// The distance the game itself gives an actor without one: by its size in whole metres, from a
+/// table for enemies and another for the rest, which it shortens (1.6.0, main+0x1572DA0 with the
+/// tables at +0x270DFC0 and +0x270E038).
+[[nodiscard]] inline float GameDistance(std::string_view name, float size) {
+    constexpr std::array<float, 30> ENEMIES{
+        80.0f,  100.0f, 130.0f, 154.0f, 169.0f, 184.0f,  215.0f,  246.0f,  277.0f,  308.0f,
+        354.0f, 400.0f, 446.0f, 492.0f, 539.0f, 600.0f,  650.0f,  700.0f,  750.0f,  800.0f,
+        850.0f, 900.0f, 950.0f, 1000.0f, 1050.0f, 1100.0f, 1300.0f, 1400.0f, 1500.0f, 1600.0f};
+    constexpr std::array<float, 15> OTHERS{70.0f,  80.0f,  90.0f,  100.0f, 110.0f,
+                                           120.0f, 140.0f, 160.0f, 180.0f, 200.0f,
+                                           230.0f, 260.0f, 290.0f, 320.0f, 350.0f};
+    const auto of = [size](const auto& table) {
+        const float last = static_cast<float>(table.size() - 1);
+        return table[static_cast<std::size_t>(size > 0.0f ? (std::min)(size, last) : 0.0f)];
+    };
+    if (name.find("Enemy") != std::string_view::npos) {
+        return of(ENEMIES);
+    }
+    return of(OTHERS) * (name.find("NPC") != std::string_view::npos ? 0.8f * 0.7f : 0.8f);
+}
+
+/// The same for an actor without one: what the game would give it, scaled, or what its size asks
+/// for. Never shorter than the game's.
 [[nodiscard]] inline std::optional<float> MissingDistance(Kind kind, std::string_view name,
                                                           std::string_view profile, float size,
                                                           const Settings& settings) {
-    constexpr float LEAST = 150.0f;
-    constexpr float LARGEST = 3.8f; // metres; the game's own rule already shows larger ones
-    constexpr float SMALLEST = 0.5f;
-    if (size > LARGEST || size < SMALLEST || profile == "CapturedActor" ||
-        profile == "Bullet" || name.find("WeakPoint") != std::string_view::npos ||
+    constexpr float LEAST = 150.0f; // for those that move
+    constexpr float SMALL = 0.5f;   // metres: a few lines tall at any of these distances
+    constexpr float LARGE = 3.8f;
+    if (kind == Kind::Other || !std::isfinite(size) || size <= 0.0f ||
+        profile == "CapturedActor" || profile == "Bullet" ||
+        name.find("Tree") != std::string_view::npos || // as in DistanceForSize
+        name.find("WeakPoint") != std::string_view::npos ||
         name.find("Demo") != std::string_view::npos || name.starts_with("Armor") ||
         name.ends_with("_Far")) {
         return std::nullopt;
     }
-    const float wanted = DistanceForSize(kind, name, size, settings);
-    if (wanted == 0.0f || (kind == Kind::Object && wanted < LEAST)) {
+    const float own = GameDistance(name, size);
+    if (own >= FarthestOf(kind)) {
         return std::nullopt;
     }
-    return (std::max)(wanted, LEAST);
+    const u32 percent = settings.percents.Of(kind, 100);
+    if (size < SMALL) {
+        const float wanted = own * static_cast<float>((std::min)(percent, 130u)) / 100.0f;
+        return wanted > own ? std::optional{wanted} : std::nullopt;
+    }
+    float wanted = DistanceForSize(kind, name, size, settings);
+    if (wanted != 0.0f && kind != Kind::Object && size <= LARGE) {
+        wanted = (std::max)(wanted, LEAST);
+    }
+    if (kind == Kind::Object) {
+        // Large things are many, and cost the most to draw.
+        wanted = (std::min)(wanted, own * (size > LARGE ? 2.0f : 3.0f));
+    }
+    wanted = (std::max)(wanted, own * static_cast<float>(percent) / 100.0f);
+    wanted = (std::min)(wanted, FarthestOf(kind));
+    return wanted > own ? std::optional{wanted} : std::nullopt;
 }
 
 /// "animals,enemies,objects" as boot.cfg has it: three numbers from least to most.
