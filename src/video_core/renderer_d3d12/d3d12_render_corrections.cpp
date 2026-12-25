@@ -21,7 +21,16 @@ std::atomic<bool> small_bc_guest_palette{false};
 std::atomic<bool> shader_depth_bias{false};
 std::atomic<bool> depth_bias_constants{true};
 std::atomic<f32> texture_lod_bias{0.0f};
+std::atomic_bool masks_filtered_as_world{};
 } // Anonymous namespace
+
+void SetMasksFilteredAsWorld(bool enabled) {
+    masks_filtered_as_world.store(enabled, std::memory_order_relaxed);
+}
+
+bool GetMasksFilteredAsWorld() {
+    return masks_filtered_as_world.load(std::memory_order_relaxed);
+}
 
 void SetTextureLodBias(f32 bias) {
     texture_lod_bias.store(bias, std::memory_order_relaxed);

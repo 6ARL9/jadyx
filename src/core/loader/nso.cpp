@@ -92,16 +92,43 @@ void LogCodeReferences(const Kernel::CodeSet& codeset) {
     const auto& code = codeset.CodeSegment();
     const std::size_t begin = code.offset;
     const std::size_t end = (std::min<std::size_t>)(begin + code.size, image.size());
+    std::size_t part_bytes_left = 1024 * 1024; ///< of the parts asked for, all together
+    const auto log_part = [&](std::size_t from, std::size_t bytes) {
+        constexpr std::size_t LINE_BYTES = 4096;
+        from = (std::min)(from, image.size());
+        bytes = (std::min)({bytes, part_bytes_left, image.size() - from});
+        part_bytes_left -= bytes;
+        while (bytes != 0) {
+            const std::size_t line = (std::min)(bytes, LINE_BYTES);
+            LOG_INFO(Loader, "Code references: {:#x} bytes from {:#x}: {}", line, from,
+                     Common::HexToString(image.subspan(from, line)));
+            from += line;
+            bytes -= line;
+        }
+    };
     while (!texts.empty()) {
         const std::size_t comma = (std::min)(texts.find(','), texts.size());
         const std::string text = texts.substr(0, comma);
         texts.erase(0, comma + 1);
         if (const auto part = CodeReferences::ParsePart(text)) {
-            constexpr std::size_t MOST_BYTES = 4096;
-            const std::size_t from = (std::min)(part->first, image.size());
-            const std::size_t bytes = (std::min)({part->second, MOST_BYTES, image.size() - from});
-            LOG_INFO(Loader, "Code references: {:#x} bytes from {:#x}: {}", bytes, from,
-                     Common::HexToString(image.subspan(from, bytes)));
+            log_part(part->first, part->second);
+            continue;
+        }
+        // "callers:0x<offset>+<levels>": the functions that call that one, whole.
+        if (constexpr std::string_view CALLERS = "callers:"; text.starts_with(CALLERS)) {
+            if (const auto of = CodeReferences::ParsePart(std::string_view{text}.substr(CALLERS.size()))) {
+                const auto functions = CodeReferences::Callers(
+                    image, begin, end, of->first, (std::min<std::size_t>)(of->second, 3));
+                std::string list;
+                for (const auto& [first, last] : functions) {
+                    list += fmt::format(" {:#x}+{:#x}", first, last - first);
+                }
+                LOG_INFO(Loader, "Code references: {} functions call {:#x}:{}", functions.size(),
+                         of->first, list);
+                for (const auto& [first, last] : functions) {
+                    log_part(first, last - first);
+                }
+            }
             continue;
         }
         const auto found =

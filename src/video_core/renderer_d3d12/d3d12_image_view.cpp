@@ -726,9 +726,10 @@ bool ImageView::IsWorldTexture() const noexcept {
         return false;
     }
     // Compressed: nothing the GPU draws. BC4 and BC5 are its masks and normal maps, which
-    // SupportsAnisotropy leaves out.
+    // SupportsAnisotropy leaves out: a level sharper than the game asked for, the normals of
+    // water seen at a low angle keep slopes its own filtering would have smoothed away.
     if (IsPixelFormatBCn(format) || IsPixelFormatASTC(format)) {
-        return true;
+        return SupportsAnisotropy() || GetMasksFilteredAsWorld();
     }
     if (!SupportsAnisotropy() || IsPixelFormatInteger(format)) {
         return false;

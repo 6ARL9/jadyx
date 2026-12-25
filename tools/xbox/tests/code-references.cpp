@@ -47,5 +47,24 @@ int main() {
     for (const char* text : {"", "0x", "0x10", "0x10+", "0x10+0x", "0x10+0x4 ", "traverseDist", "10+4"}) {
         CHECK(!ParsePart(text));
     }
+    // Whole functions: one after zero words, one right after another's return.
+    const auto call = [&](std::size_t at, std::size_t target) {
+        put(at, 0x94000000 | ((static_cast<u32>(target) - static_cast<u32>(at)) / 4 & 0x3FFFFFF));
+    };
+    std::vector<u8> code(0x1000);
+    image.swap(code);
+    for (std::size_t at = 0x100; at < 0x180; at += 4) put(at, 0xD503201F);
+    put(0x140, 0xA9BE7BFD); // stp x29, x30, [sp, #-32]!
+    put(0x13C, 0xD65F03C0); // the first one's return
+    call(0x120, 0x800);
+    call(0x150, 0x100);
+    for (std::size_t at = 0x200; at < 0x210; at += 4) put(at, 0xD503201F);
+    call(0x204, 0x140);
+    using Functions = std::vector<std::pair<std::size_t, std::size_t>>;
+    CHECK(Callers(image, 0x10, 0x1000, 0x800, 1) == Functions{{0x100, 0x140}});
+    CHECK(Callers(image, 0x10, 0x1000, 0x800, 2) == Functions{{0x100, 0x140}, {0x140, 0x180}});
+    CHECK(Callers(image, 0x10, 0x1000, 0x800, 3) ==
+          Functions{{0x100, 0x140}, {0x140, 0x180}, {0x200, 0x210}});
+    CHECK(Callers(image, 0x10, 0x1000, 0x900, 3).empty());
     std::puts("PASS");
 }

@@ -163,6 +163,16 @@ void SetGcReloadKeep(u32 seconds) {
                                              std::memory_order_relaxed);
 }
 
+namespace {
+/// Colour feedback copies one frame may make (Image::PrepareColorFeedback): 256 MiB are about
+/// 1.5 ms of the Series S GPU. Past it, draws read their target in place.
+std::atomic<u64> color_feedback_budget{256ULL << 20};
+} // Anonymous namespace
+
+void SetColorFeedbackBudget(u64 bytes) {
+    color_feedback_budget.store(bytes, std::memory_order_relaxed);
+}
+
 void SetLargeTextureKeep(u32 seconds) {
     VideoCommon::gc_large_keep_frames.store((std::min)(seconds, 600U) * 60,
                                             std::memory_order_relaxed);
@@ -170,9 +180,6 @@ void SetLargeTextureKeep(u32 seconds) {
 
 namespace {
 std::atomic<bool> image_recycle{false};
-/// Colour feedback copies one frame may make (Image::PrepareColorFeedback): about 1.5 ms of the
-/// Series S GPU. Past it, draws read their target in place.
-constexpr u64 COLOR_FEEDBACK_FRAME_BYTES = 256ULL << 20;
 
 constexpr u64 RECYCLED_IMAGE_BYTES = 48ULL << 20;
 constexpr u64 RECYCLED_IMAGE_MAX = 4ULL << 20;
@@ -1387,7 +1394,9 @@ bool Image::PrepareColorFeedback(s32 first_level, s32 num_levels, u64 reader) {
         ++runtime->color_feedback_stats.reuses;
         return true;
     }
-    if (runtime && runtime->color_feedback_frame_bytes >= COLOR_FEEDBACK_FRAME_BYTES) {
+    if (runtime && 
+                       runtime->color_feedback_frame_bytes >=
+                           color_feedback_budget.load(std::memory_order_relaxed)) {
         ++runtime->color_feedback_stats.over_budget;
         return false;
     }

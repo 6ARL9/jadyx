@@ -33,6 +33,7 @@
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/file_sys/actor_distance_romfs.h"
+#include "core/placement_help_task.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/hle/kernel/physical_core.h"
 #include "core/hle/service/am/applet_manager.h"
@@ -345,6 +346,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     D3D12::SetMaterialCaptureInputs(config.material_capture_inputs);
     D3D12::SetMaterialCaptureThumbs(config.material_capture_thumbs);
     D3D12::SetColorFeedback(config.color_feedback);
+    D3D12::SetColorFeedbackBudget(u64{config.color_feedback_mib} << 20);
     D3D12::SetMaterialGpuProbeEnabled(config.material_gpu_probe);
     D3D12::SetMaterialSnapshotShaders(config.material_snapshot_ps[0], config.material_snapshot_ps[1]);
     D3D12::SetMaterialSnapshotVertexCounts(config.material_snapshot_vertices[0], config.material_snapshot_vertices[1]);
@@ -383,6 +385,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     SetRomDiskCacheMiB(config.rom_cache_mib);
     Service::FileSystem::storage_read_pacing.store(config.read_pacing, std::memory_order_relaxed);
     FileSys::ActorDistance::Configure(config.actor_distance);
+    Core::Placement::Configure(config.placement_help);
     Loader::SetCodeReferences(config.guest_code_refs);
     Tegra::Texture::SetParallelUnswizzle(config.parallel_unswizzle);
     D3D12::SetTextureMemoryCap(u64{config.texture_cap_mib} << 20);
@@ -516,6 +519,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     D3D12::Fsr::SetSameSize(config.fsr_same_size);
     D3D12::SceneEnlarge::SetEnabled(config.scene_enlarge);
     D3D12::SetTextureLodBias(config.texture_lod_bias);
+    D3D12::SetMasksFilteredAsWorld(config.anisotropy_masks);
     D3D12::SetLargeTextureKeep(config.texture_large_keep_s);
     D3D12::SetTextureAgeByTime(config.texture_age_by_time);
     D3D12::SetTextureIdleSeconds(config.texture_idle_s);

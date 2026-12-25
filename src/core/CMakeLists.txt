@@ -26,6 +26,9 @@ add_library(core STATIC
     cpu_manager.cpp
     cpu_manager.h
     launch_params.cpp
+    placement_help.cpp
+    placement_help.h
+    placement_help_task.h
     launch_params.h
     crypto/aes_util.cpp
     crypto/aes_util.h

@@ -31,6 +31,12 @@ void SetBorderColorMode(BorderColorMode mode);
 void SetTextureLodBias(f32 bias);
 [[nodiscard]] f32 GetTextureLodBias();
 
+/// boot.cfg "anisotropy_masks=1": the filtering the user added also goes to the world's one and two
+/// channel textures, its masks and normal maps. Off, they keep the game's own, as with the other
+/// renderers (ImageViewBase::SupportsAnisotropy).
+void SetMasksFilteredAsWorld(bool enabled);
+[[nodiscard]] bool GetMasksFilteredAsWorld();
+
 /// boot.cfg "depth_bias_round=1": pipeline keys keep only the constant depth bias D3D12 applies
 /// and the slope and clamp rounded to 1/16, so near-identical biases share one pipeline.
 void SetDepthBiasRounding(bool enabled);

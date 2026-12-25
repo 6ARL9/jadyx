@@ -131,4 +131,63 @@ struct Reference {
     return found;
 }
 
+/// The functions of [begin, end) that call one of `targets`, as [first, last) offsets in order and
+/// none twice, and those that call them in turn, `levels` deep. A function ends before the zero
+/// words that fill the gap after it, or where a return is followed by the entry of another.
+[[nodiscard]] inline std::vector<std::pair<std::size_t, std::size_t>> Callers(
+    std::span<const u8> image, std::size_t begin, std::size_t end, std::size_t target,
+    std::size_t levels) {
+    constexpr std::size_t MOST_BYTES = 0x8000; ///< of a function
+    std::vector<std::pair<std::size_t, std::size_t>> found;
+    end = (std::min)(end, image.size()) / 4 * 4;
+    const auto word = [&](std::size_t at) {
+        u32 value;
+        std::memcpy(&value, image.data() + at, 4);
+        return value;
+    };
+    const auto starts = [&](std::size_t at) {
+        const u32 before = word(at - 4);
+        if (before == 0) {
+            return true;
+        }
+        const u32 first = word(at);
+        const bool leaves = before == 0xD65F03C0 || (before & 0xFC000000) == 0x14000000;
+        const bool enters = (first & 0xFFC003FF) == 0xD10003FF || // sub sp, sp, #n
+                            (first & 0xFFC003E0) == 0xA98003E0 || // stp x, x, [sp, #-n]!
+                            (first & 0xFFC003E0) == 0x6D8003E0 || // stp d, d, [sp, #-n]!
+                            (first & 0xFFE00FE0) == 0xF8000FE0;   // str x, [sp, #-n]!
+        return at % 16 == 0 && leaves && enters;
+    };
+    std::vector<std::size_t> wanted{target};
+    for (std::size_t level = 0; level < levels && !wanted.empty(); ++level) {
+        std::vector<std::size_t> next;
+        for (std::size_t at = begin; at + 4 <= end; at += 4) {
+            const u32 call = word(at);
+            if ((call & 0xFC000000) != 0x94000000) {
+                continue;
+            }
+            const s64 words = static_cast<s64>(static_cast<u64>(call & 0x3FFFFFF) << 38) >> 38;
+            const auto callee = static_cast<std::size_t>(static_cast<s64>(at) + words * 4);
+            if (std::find(wanted.begin(), wanted.end(), callee) == wanted.end()) {
+                continue;
+            }
+            std::size_t first = at;
+            while (first > begin && at - first < MOST_BYTES && !starts(first)) {
+                first -= 4;
+            }
+            std::size_t last = at + 4;
+            while (last + 4 <= end && last - at < MOST_BYTES && word(last) != 0 && !starts(last)) {
+                last += 4;
+            }
+            const std::pair function{first, last};
+            if (std::find(found.begin(), found.end(), function) == found.end()) {
+                found.push_back(function);
+                next.push_back(first);
+            }
+        }
+        wanted = std::move(next);
+    }
+    return found;
+}
+
 } // namespace Loader::CodeReferences

@@ -443,6 +443,11 @@ struct BootConfig {
     bool scene_enlarge{true};
     /// "texture_lod_bias=-1..0": D3D12::SetTextureLodBias.
     f32 texture_lod_bias{};
+    /// "anisotropy_masks=1": the added filtering on masks and normal maps too
+    /// (D3D12::SetMasksFilteredAsWorld).
+    bool anisotropy_masks{};
+    /// "color_feedback_mib=N" (64-2048): D3D12::SetColorFeedbackBudget.
+    u32 color_feedback_mib{256};
     /// Whether the GPU reads process memory in place, probed and logged at device creation
     /// ("memory_import_probe=1").
     bool memory_import_probe{};
@@ -505,6 +510,9 @@ struct BootConfig {
     /// "actor_first_px=animals,enemies,objects": also so far that an actor is no taller than that
     /// many lines of a 1080p picture when it first shows (6-200).
     FileSys::ActorDistance::Settings actor_distance;
+    /// "placement_help=Animal_,...": starts of the names of the kinds of actor that show up by
+    /// their distance alone in that game (Core::Placement::Helper). None by default.
+    std::vector<std::string> placement_help;
     /// "tiny_reads_exact=1" (VideoCore::SetTinyReadsExact).
     bool tiny_reads_exact{};
     /// "exact_gpu_reads=0|1", over the game's own setting (VideoCore::SetExactGpuReads).

@@ -57,6 +57,7 @@
 #include "core/loader/loader.h"
 #include "core/memory.h"
 #include "core/memory/cheat_engine.h"
+#include "core/placement_help_task.h"
 #include "core/perf_stats.h"
 #include "core/reporter.h"
 #include "core/tools/freezer.h"
@@ -373,6 +374,7 @@ struct System::Impl {
         if (cheat_engine) {
             cheat_engine->Initialize();
         }
+        placement_help = Placement::Start(system, build_id, main_region_begin);
 
         // Register with applet manager
         // All threads are started, begin main process execution, now that we're in the clear
@@ -440,6 +442,7 @@ struct System::Impl {
         // The cheat engine's frame event reads input through the service manager; drop it
         // first, or a tick between the resets below dereferences a freed manager.
         cheat_engine.reset();
+        placement_help.reset();
         LOG_INFO(Core, "Shutdown: services reset");
         services.reset();
         service_manager.reset();
@@ -526,6 +529,7 @@ struct System::Impl {
     std::optional<Core::DeviceMemory> device_memory;
     std::optional<AudioCore::AudioCore> audio_core;
     std::optional<Memory::CheatEngine> cheat_engine;
+    std::unique_ptr<Placement::Task> placement_help;
     std::optional<Tools::Freezer> memory_freezer;
     std::optional<Tools::RenderdocAPI> renderdoc_api;
     std::optional<Tegra::GPU> gpu_core;

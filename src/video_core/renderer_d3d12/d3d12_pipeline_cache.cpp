@@ -65,12 +65,13 @@ namespace D3D12 {
 
 namespace {
 
-std::array<std::atomic<u64>, 4> dumped_shaders{};
+std::array<std::atomic<u64>, 12> dumped_shaders{};
 std::array<std::atomic<u64>, 4> skipped_shaders{};
 std::atomic_bool any_skipped_shader{};
 std::array<std::atomic<u64>, 4> gs_dropped_shaders{};
 
-void AddShaderHash(std::array<std::atomic<u64>, 4>& slots, u64 unique_hash) {
+template <size_t N>
+void AddShaderHash(std::array<std::atomic<u64>, N>& slots, u64 unique_hash) {
     for (auto& slot : slots) {
         u64 expected = 0;
         if (slot.compare_exchange_strong(expected, unique_hash, std::memory_order_relaxed) ||
@@ -80,7 +81,8 @@ void AddShaderHash(std::array<std::atomic<u64>, 4>& slots, u64 unique_hash) {
     }
 }
 
-bool HasShaderHash(const std::array<std::atomic<u64>, 4>& slots, u64 unique_hash) {
+template <size_t N>
+bool HasShaderHash(const std::array<std::atomic<u64>, N>& slots, u64 unique_hash) {
     if (unique_hash == 0) {
         return false;
     }

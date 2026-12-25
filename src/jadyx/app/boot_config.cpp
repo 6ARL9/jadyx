@@ -15,6 +15,7 @@
 #include "common/page_table.h"
 #include "common/pulse_diagnostics.h"
 #include "core/hle/kernel/k_scheduler.h"
+#include "core/placement_help.h"
 #include "jadyx/app/alloc_watch.h"
 #include "jadyx/app/boot_config.h"
 #include "jadyx/app/boot_diag.h"
@@ -525,6 +526,20 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 }
                 continue;
             }
+            if (line.starts_with("placement_help=")) {
+                const std::string value = line.substr(15);
+                if (value == "0") {
+                    config.placement_help.clear();
+                    WriteDiag("boot.cfg: placement help off");
+                } else if (auto names = Core::Placement::Helper::Parse(value)) {
+                    config.placement_help = std::move(*names);
+                    WriteDiag("boot.cfg: " + value + "... show up by their distance alone");
+                } else {
+                    WriteDiag("boot.cfg: invalid placement_help (starts of names of four letters "
+                              "or more, or 0), ignored");
+                }
+                continue;
+            }
             if (line.starts_with("actor_first_px=")) {
                 namespace Actors = FileSys::ActorDistance;
                 const std::string value = line.substr(15);
@@ -647,6 +662,24 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                     static_cast<u32>(std::strtoul(line.c_str() + 14, nullptr, 10)), 60u);
                 WriteDiag("boot.cfg: GPU thread sampled in " +
                           std::to_string(config.gpu_hot_spots) + " bursts of a second");
+                continue;
+            }
+            if (line == "anisotropy_masks=0" || line == "anisotropy_masks=1") {
+                config.anisotropy_masks = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: masks and normal maps filtered "} +
+                          (config.anisotropy_masks ? "like the world's other textures"
+                                                   : "as the game asks"));
+                continue;
+            }
+            if (line.starts_with("color_feedback_mib=")) {
+                const u32 mib = static_cast<u32>(std::strtoul(line.c_str() + 19, nullptr, 10));
+                if (mib >= 64 && mib <= 2048) {
+                    config.color_feedback_mib = mib;
+                    WriteDiag("boot.cfg: up to " + std::to_string(mib) +
+                              " MiB a frame of copies for draws that sample their own target");
+                } else {
+                    WriteDiag("boot.cfg: invalid color_feedback_mib (64-2048), ignored");
+                }
                 continue;
             }
             if (line.starts_with("texture_lod_bias=")) {
