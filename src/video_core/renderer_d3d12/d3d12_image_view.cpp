@@ -13,6 +13,7 @@
 #include "common/logging.h"
 #include "video_core/perf_counters.h"
 #include "video_core/renderer_d3d12/d3d12_barrier_batch.h"
+#include "video_core/renderer_d3d12/d3d12_render_corrections.h"
 #include "video_core/renderer_d3d12/d3d12_srv_compatibility.h"
 #include "video_core/renderer_d3d12/d3d12_view_cast.h"
 #include "video_core/surface.h"
