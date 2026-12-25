@@ -12,6 +12,7 @@
 #include "common/wake_flag.h"
 #include "common/windows/cpu_pin.h"
 #include "core/file_sys/actor_distance.h"
+#include "core/hle/kernel/core_lending.h"
 #include "jadyx/app/boot_renderer_decls.h"
 #include "jadyx/input/uwp_input.h"
 #include "jadyx/settings/graphics_settings.h"
@@ -237,6 +238,9 @@ struct BootConfig {
     bool parallel_unswizzle{true};
     /// Keep one large staging upload buffer across frames ("keep_large_staging=0" turns it off).
     bool keep_large_staging{true};
+    /// "staging_lean_mib=N" (0-2048): free app memory under which upload memory is kept small
+    /// (D3D12::SetStagingLeanMib).
+    u32 staging_lean_mib{};
     /// Probe how the console reads each shape of BC6H 3D texture a game creates
     /// ("bc_volume_probe=1"): measurement only, results in the log.
     bool bc_volume_probe{};
@@ -513,6 +517,8 @@ struct BootConfig {
     /// "guest_threads_every=N": what each of the game's threads runs or waits for, every N seconds
     /// (15-600) while it plays, for a game whose characters stop with the picture still moving.
     u32 guest_threads_every{};
+    /// "guest_lend_core=WAIT,RUN,REST" and "guest_lend_priority=N" (Kernel::CoreLending).
+    Kernel::CoreLending::Rules guest_lend{};
     /// "pso_loading=0|1|check" (D3D12::SetPsoLoading).
     VideoCore::FramePipeline::Mode pso_loading{VideoCore::FramePipeline::Mode::On};
     /// "cpu_write_defer=0|1|check" (VideoCommon::CpuWriteQueue). boot.cfg wins over Settings >

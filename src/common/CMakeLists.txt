@@ -81,6 +81,8 @@ add_library(
     fs/path_util.h
     permafrost.cpp
     permafrost.h
+    lazy_pages.cpp
+    lazy_pages.h
     log_throttle.h
     hash.h
     heap_tracker.cpp

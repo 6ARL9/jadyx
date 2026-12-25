@@ -361,6 +361,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     Dynarmic::SetInlineAccessBudget(config.jit_thunks ? size_t{config.jit_inline_mib} << 20 : 0);
     Core::SetJitSharedCodeCache(config.jit_shared_cache);
     Core::SetIcacheBroadcast(config.icache_broadcast);
+    Kernel::CoreLending::Configure(config.guest_lend);
     D3D12::SetAppMemoryQuery(QueryAppMemory);
     D3D12::SetBcArrayDecode(!config.bc_arrays_native);
     D3D12::SetBc3dDecode(config.bc_3d_mode);
@@ -407,6 +408,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     D3D12::SetPsoBlobs(config.pso_blobs);
     D3D12::SetCachedStaging(config.cached_staging);
     D3D12::SetKeepLargeStaging(config.keep_large_staging);
+    D3D12::SetStagingLeanMib(config.staging_lean_mib);
     D3D12::SetKeepSmallReadbacks(config.readback_keep);
     D3D12::SetPrewarmReadbacks(config.readback_prewarm);
     D3D12::SetAstcBatch(config.astc_batch);

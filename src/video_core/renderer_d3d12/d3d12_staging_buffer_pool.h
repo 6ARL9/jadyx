@@ -194,6 +194,11 @@ void SetCachedStaging(bool enabled);
 /// Keeps one large upload buffer across frames instead of creating it again at each area load
 /// (on unless boot.cfg "keep_large_staging=0").
 void SetKeepLargeStaging(bool enabled);
+
+/// boot.cfg "staging_lean_mib=N": with less app memory free than this, the upload ring is 64 MiB
+/// instead of 128 and no large upload buffer is kept. Breath of the Wild held 128 + 56 MiB for its
+/// whole session to upload 0.01 MiB a frame, while its textures were dropped for 60 MiB.
+void SetStagingLeanMib(u32 mib);
 /// Keeps the small readback buffers (128 KiB and less, up to 32 MiB of them) for the session
 /// instead of releasing them and making them again ("readback_keep=1"). Only a memory emergency
 /// or a refused allocation still releases them.

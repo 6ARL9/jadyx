@@ -644,8 +644,43 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                           std::to_string(config.gpu_profile_every));
                 continue;
             }
+            if (line == "large_blocks=0" || line == "large_blocks=1") {
+                AllocWatch::TrackLarge(line.back() == '1');
+                WriteDiag("boot.cfg: " + line);
+                continue;
+            }
             if (line == "memory_census=0" || line == "memory_census=1") {
                 config.memory_census = line.back() == '1';
+                WriteDiag("boot.cfg: " + line);
+                continue;
+            }
+            if (line.starts_with("guest_lend_core=")) {
+                // Milliseconds a background thread waits for its core before it gets core 3, how
+                // long it may keep it, and the pause after a loan cut short. 0 turns it off.
+                std::array<u32, 3> ms{0, 30, 20};
+                const char* at = line.c_str() + line.find('=') + 1;
+                for (u32& value : ms) {
+                    char* end = nullptr;
+                    const unsigned long parsed = std::strtoul(at, &end, 10);
+                    if (end == at) {
+                        break;
+                    }
+                    value = static_cast<u32>((std::min)(parsed, 2000UL));
+                    if (*end != ',') {
+                        break;
+                    }
+                    at = end + 1;
+                }
+                config.guest_lend.wait_ms = ms[0];
+                config.guest_lend.run_ms = (std::max)(ms[1], Kernel::CoreLending::TICK_MS);
+                config.guest_lend.rest_ms = ms[2];
+                WriteDiag("boot.cfg: " + line);
+                continue;
+            }
+            if (line.starts_with("guest_lend_priority=")) {
+                config.guest_lend.least_priority = static_cast<s32>(std::clamp(
+                    std::strtoul(line.substr(line.find('=') + 1).c_str(), nullptr, 10), 30UL,
+                    63UL));
                 WriteDiag("boot.cfg: " + line);
                 continue;
             }
@@ -1245,6 +1280,14 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 WriteDiag(std::string{"boot.cfg: images the CPU reads downloaded again after each "
                                       "GPU write "} +
                           (config.read_images_kept ? "on" : "off"));
+                continue;
+            }
+            if (line.starts_with("staging_lean_mib=")) {
+                const unsigned long parsed =
+                    std::strtoul(line.substr(line.find('=') + 1).c_str(), nullptr, 10);
+                config.staging_lean_mib = static_cast<u32>((std::min)(parsed, 2048UL));
+                WriteDiag("boot.cfg: small upload memory under " +
+                          std::to_string(config.staging_lean_mib) + " MiB free");
                 continue;
             }
             if (line.starts_with("cheat_start_s=")) {

@@ -6,6 +6,7 @@
 
 #include <mutex>
 #include <ranges>
+#include <utility>
 
 #include "common/assert.h"
 #include "core/core.h"
@@ -32,6 +33,9 @@ void GlobalSchedulerContext::AddThread(KThread* thread) noexcept {
 void GlobalSchedulerContext::RemoveThread(KThread* thread) noexcept {
     std::scoped_lock lock{m_global_list_guard};
     m_thread_list.erase(std::ranges::find(m_thread_list, thread));
+    if (m_borrower == thread) {
+        m_borrower = nullptr;
+    }
 }
 
 /// @brief Rotates the scheduling queues of threads at a preemption priority
@@ -50,6 +54,56 @@ void GlobalSchedulerContext::PreemptThreads(KernelCore& kernel) noexcept {
     ASSERT(KScheduler::IsSchedulerLockedByCurrentThread(kernel));
     for (u32 core_id = 0; core_id < per_core.size(); core_id++)
         KScheduler::RotateScheduledQueue(kernel, core_id, per_core[core_id]);
+    LendCore(kernel);
+}
+
+void GlobalSchedulerContext::LendCore(KernelCore& kernel) noexcept {
+    const CoreLending::Rules rules = CoreLending::Current();
+    const KProcess* const app = kernel.ApplicationProcess();
+    std::scoped_lock lock{m_global_list_guard};
+    if (app == nullptr || (!rules.Enabled() && m_borrower == nullptr)) {
+        return;
+    }
+    // The front of a core's queue runs there; what follows it waits.
+    constexpr u32 DEEPEST = 64;
+    const u64 tick = ++m_lend_tick;
+    KThread* longest = nullptr;
+    u32 longest_wait = 0;
+    for (s32 core = 0; core < CoreLending::LENT_CORE; ++core) {
+        const KThread* thread = m_priority_queue.GetScheduledFront(core);
+        for (u32 depth = 0; thread != nullptr && depth < DEEPEST; ++depth) {
+            KThread* const next = m_priority_queue.GetScheduledNext(core, thread);
+            if (next != nullptr && next->GetOwnerProcess() == app) {
+                const u32 wait = next->LendTrack().Waiting(tick);
+                if (wait > longest_wait && next->GetPriority() >= rules.least_priority &&
+                    next->CanBorrowCore()) {
+                    longest = next;
+                    longest_wait = wait;
+                }
+            }
+            thread = next;
+        }
+    }
+    if (m_borrower != nullptr && !m_borrower->GetAffinityMask().GetAffinity(CoreLending::LENT_CORE)) {
+        m_borrower = nullptr; // The game gave it other cores meanwhile.
+    }
+    const bool runnable =
+        m_borrower != nullptr && m_borrower->GetRawState() == ThreadState::Runnable;
+    if (runnable) {
+        m_borrower->LendTrack().Lent();
+    }
+    const bool core_free = m_priority_queue.GetScheduledFront(CoreLending::LENT_CORE) == nullptr;
+    switch (m_lend_clock.Tick(rules, m_borrower != nullptr, runnable, longest_wait, core_free)) {
+    case CoreLending::Clock::Step::Lend:
+        m_borrower = longest;
+        m_borrower->BorrowCore(kernel, CoreLending::LENT_CORE);
+        break;
+    case CoreLending::Clock::Step::Return:
+        std::exchange(m_borrower, nullptr)->ReturnCore(kernel, CoreLending::LENT_CORE);
+        break;
+    case CoreLending::Clock::Step::None:
+        break;
+    }
 }
 
 /// @brief Returns true if the global scheduler lock is acquired

@@ -6,9 +6,11 @@
 
 #pragma once
 
-#include <vector>
+#include <algorithm>
+#include <cstring>
 
 #include "common/alignment.h"
+#include "common/lazy_pages.h"
 #include "core/hle/kernel/k_page_bitmap.h"
 #include "core/hle/kernel/k_spin_lock.h"
 #include "core/hle/kernel/k_typed_address.h"
@@ -41,7 +43,7 @@ public:
     Result Initialize(KVirtualAddress memory, size_t size, size_t align) {
         // We need to have positive size.
         R_UNLESS(size > 0, ResultOutOfMemory);
-        m_backing_memory.resize(size);
+        R_UNLESS(m_backing_memory.Reserve(size), ResultOutOfMemory);
 
         // Set addresses.
         m_address = memory;
@@ -59,6 +61,7 @@ public:
         m_count = m_size / sizeof(PageBuffer);
 
         // Clear the management region.
+        R_UNLESS(m_backing_memory.Commit(size - overhead_size, overhead_size), ResultOutOfMemory);
         u64* management_ptr = GetPointer<u64>(m_address + size - overhead_size);
         std::memset(management_ptr, 0, overhead_size);
 
@@ -69,11 +72,8 @@ public:
 
         m_page_bitmap.Initialize(management_ptr, allocatable_region_size / sizeof(PageBuffer));
 
-        // Free the pages to the bitmap.
+        // Free the pages to the bitmap. They are all-zero: their memory comes with the first use.
         for (size_t i = 0; i < m_count; i++) {
-            // Ensure the freed page is all-zero.
-            std::memset(GetPointer<PageBuffer>(m_address) + i, 0, PageSize);
-
             // Set the bit for the free page.
             m_page_bitmap.SetBit((m_address + (i * sizeof(PageBuffer)) - m_aligned_address) /
                                  sizeof(PageBuffer));
@@ -97,19 +97,25 @@ public:
     size_t GetCount() const {
         return m_count;
     }
+    size_t GetCommittedBytes() const {
+        return m_backing_memory.CommittedBytes();
+    }
 
     PageBuffer* Allocate() {
         // Take the lock.
         // TODO(bunnei): We should disable interrupts here via KScopedInterruptDisable.
         KScopedSpinLock lk(m_lock);
 
-        // Find a random free block.
-        s64 soffset = m_page_bitmap.FindFreeBlock(true);
+        // Find the first free block: random ones would commit the whole region page by page.
+        s64 soffset = m_page_bitmap.FindFreeBlock(false);
         if (soffset < 0) [[unlikely]] {
             return nullptr;
         }
 
         const size_t offset = static_cast<size_t>(soffset);
+        if (!CommitPages(offset, 1)) [[unlikely]] {
+            return nullptr;
+        }
 
         // Update our tracking.
         m_page_bitmap.ClearBit(offset);
@@ -130,6 +136,9 @@ public:
         }
 
         const size_t offset = static_cast<size_t>(soffset);
+        if (!CommitPages(offset, count)) [[unlikely]] {
+            return nullptr;
+        }
 
         // Update our tracking.
         m_page_bitmap.ClearRange(offset, count);
@@ -148,8 +157,8 @@ public:
         KScopedSpinLock lk(m_lock);
 
         // Set the bit for the free page.
-        size_t offset =
-            (reinterpret_cast<uint64_t>(pb) - GetInteger(m_aligned_address)) / sizeof(PageBuffer);
+        const size_t offset =
+            static_cast<size_t>(pb - GetPointer<PageBuffer>(m_aligned_address));
         m_page_bitmap.SetBit(offset);
 
         // Decrement our used count.
@@ -157,6 +166,12 @@ public:
     }
 
 private:
+    /// Backs pages of the bitmap, numbered from m_aligned_address.
+    bool CommitPages(size_t offset, size_t count) {
+        return m_backing_memory.Commit(m_aligned_address + offset * sizeof(PageBuffer) - m_address,
+                                       count * sizeof(PageBuffer));
+    }
+
     KSpinLock m_lock;
     KPageBitmap m_page_bitmap;
     size_t m_used{};
@@ -167,7 +182,7 @@ private:
     size_t m_size{};
 
     // TODO(bunnei): Back by host memory until we emulate kernel virtual address space.
-    std::vector<u8> m_backing_memory;
+    Common::LazyPages m_backing_memory;
 };
 
 } // namespace Kernel

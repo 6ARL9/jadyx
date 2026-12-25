@@ -85,6 +85,8 @@ public:
     static constexpr std::uint64_t TIGHT_FREE = 64 * MiB;
     static constexpr std::uint64_t LOW_FREE = 128 * MiB; ///< Also where optional caches trim.
     static constexpr std::uint64_t GROW_HEADROOM = 256 * MiB; ///< Left free after a growth step.
+    static constexpr std::uint64_t LEAN_RING = 64 * MiB;      ///< With less free than SetLean's.
+    static constexpr std::uint64_t LEAN_BAND = 384 * MiB;     ///< Above it to grow past LEAN_RING.
     static constexpr unsigned GROW_FRAMES = 120;              ///< Two seconds at 60 FPS.
     static constexpr unsigned MAX_GROW_FRAMES = 7200;         ///< Two minutes.
 
@@ -97,6 +99,12 @@ public:
     explicit MemoryGuardPolicy(std::uint64_t max_ring_ = 256 * MiB)
         : max_ring{max_ring_}, floor_ring{(std::min)(FLOOR_RING, max_ring_)}, target{max_ring_} {}
 
+    /// boot.cfg "staging_lean_mib=N": with less than this free the ring is LEAN_RING (0: only from
+    /// LOW_FREE on). Lists are submitted every 32 MiB of uploads with either size.
+    void SetLean(std::uint64_t free) noexcept {
+        lean_free = free;
+    }
+
     Decision Update(std::uint64_t used, std::uint64_t limit) {
         if (!limit) {
             // A failed measurement never implies headroom: keep the target, restart the count.
@@ -105,10 +113,11 @@ public:
         }
         const std::uint64_t free = used >= limit ? 0 : limit - used;
         const bool emergency = free <= EMERGENCY_FREE;
-        const std::uint64_t cap = emergency           ? floor_ring
-                                  : free <= TIGHT_FREE ? TIGHT_FREE
-                                  : free <= LOW_FREE   ? LOW_FREE
-                                                       : max_ring;
+        const bool lean = lean_free != 0 && free <= lean_free;
+        const std::uint64_t cap = emergency                    ? floor_ring
+                                  : free <= TIGHT_FREE || lean ? LEAN_RING
+                                  : free <= LOW_FREE           ? LOW_FREE
+                                                               : max_ring;
         if (cap < target) {
             target = cap;
             healthy_frames = 0;
@@ -118,7 +127,9 @@ public:
             }
         } else if (target < max_ring) {
             const std::uint64_t next = (std::min)(target * 2, max_ring);
-            if (free >= next + GROW_HEADROOM) {
+            const std::uint64_t past_lean =
+                lean_free != 0 && next > LEAN_RING ? lean_free + LEAN_BAND : 0;
+            if (free >= (std::max)(next + GROW_HEADROOM, past_lean)) {
                 if (++healthy_frames >= grow_frames) {
                     target = next;
                     healthy_frames = 0;
@@ -143,6 +154,7 @@ private:
     std::uint64_t max_ring;
     std::uint64_t floor_ring;
     std::uint64_t target;
+    std::uint64_t lean_free{};
     unsigned healthy_frames{};
     unsigned grow_frames{GROW_FRAMES};
     bool grew_last{};
@@ -201,6 +213,10 @@ public:
             emergency_finished = false;
         }
         return plan;
+    }
+
+    void SetLean(std::uint64_t free) noexcept {
+        policy.SetLean(free);
     }
 
     [[nodiscard]] bool Retiring() const noexcept {

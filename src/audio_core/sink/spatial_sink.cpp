@@ -15,6 +15,7 @@
 #include <winrt/Windows.Media.Devices.h>
 
 #include "audio_core/common/common.h"
+#include "audio_core/sink/default_output_watch.h"
 #include "audio_core/sink/null_sink.h"
 #include "audio_core/sink/realtime_pacer.h"
 #include "common/display_clock.h"
@@ -210,6 +211,8 @@ bool SpatialSink::StartRendering() {
                   static_cast<u32>(result));
     }
     SizeBuffers();
+    output_watch = std::make_unique<DefaultOutputWatch>(
+        [this] { output_changed.store(true, std::memory_order_relaxed); });
     render_thread = std::jthread{[this](std::stop_token stop_token) { RenderLoop(stop_token); }};
     return render_stream != nullptr;
 }
@@ -321,6 +324,16 @@ void SpatialSink::RenderLoop(std::stop_token stop_token) {
     Clock::time_point next_try = silent_since + std::chrono::seconds{1};
     RealtimePacer pacer;
     while (!stop_token.stop_requested()) {
+        if (output_changed.exchange(false, std::memory_order_relaxed) &&
+            recover_output.load(std::memory_order_relaxed)) {
+            // Headset plugged in or pulled out: the stream plays to the old output, if any.
+            live = false;
+            missed_periods = 0;
+            recovery_attempts = 0;
+            silent_since = Clock::now();
+            next_try = silent_since;
+            pacer.Reset();
+        }
         if (live) {
             const DWORD wait = WaitForSingleObjectEx(period_event, PeriodTimeoutMs, FALSE);
             if (wait == WAIT_OBJECT_0) {
@@ -546,6 +559,7 @@ void SpatialSink::MixStreams(const u32 frames) {
 }
 
 void SpatialSink::StopRendering() {
+    output_watch.reset();
     if (render_thread.joinable()) {
         render_thread.request_stop();
         render_thread.join();

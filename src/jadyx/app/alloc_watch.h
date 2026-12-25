@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <span>
+#include <vector>
 
 // Diagnostic: the call stacks of the first operator new calls of chosen sizes ("alloc_watch=" in
 // boot.cfg). The heap report gives the sizes of what fills the heaps but not their owners; a size
@@ -27,5 +28,23 @@ struct Capture {
 
 /// Captures recorded since the last call, each returned once.
 std::span<const Capture> TakeNew() noexcept;
+
+inline constexpr std::size_t LARGE_MIN = 1024 * 1024;
+inline constexpr std::size_t LARGE_FRAMES = 12;
+
+/// The live blocks of LARGE_MIN bytes and more with one size and one call stack.
+struct LargeBlocks {
+    std::size_t size;
+    unsigned count;
+    unsigned short frame_count;
+    void* frames[LARGE_FRAMES];
+};
+
+/// boot.cfg "large_blocks=1": keeps who allocated every live block of LARGE_MIN and more from here
+/// on. Smaller allocations cost one compare, and every delete one load.
+void TrackLarge(bool enabled) noexcept;
+
+/// What is live now, most memory first.
+std::vector<LargeBlocks> LiveLarge();
 
 } // namespace Jadyx::AllocWatch

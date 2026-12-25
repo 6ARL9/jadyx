@@ -704,6 +704,18 @@ public:
         cv.notify_all();
     }
 
+    /// With both the cache and the learned read-ahead off: gives back every block and forgets
+    /// what was still to be read ahead. A run being read meanwhile goes when it is inserted.
+    void DropUnused() {
+        std::scoped_lock lock{mutex};
+        if (rom_cache_enabled.load(std::memory_order_relaxed)) {
+            return;
+        }
+        queue.clear();
+        Evict();
+        spare.clear();
+    }
+
 private:
     struct Learned {
         RomReadLearner learner;
@@ -860,8 +872,9 @@ private:
                 short_of_memory = false;
             }
         }
-        const size_t full = rom_cache_enabled.load(std::memory_order_relaxed) ? CAPACITY
-                                                                               : LEARN_CAPACITY;
+        const size_t full = rom_cache_enabled.load(std::memory_order_relaxed)   ? CAPACITY
+                            : rom_learn_enabled.load(std::memory_order_relaxed) ? LEARN_CAPACITY
+                                                                                : 0;
         const size_t capacity = short_of_memory ? full / 4 : full;
         while (cached_bytes > capacity && !lru.empty()) {
             const auto it = blocks.find(lru.back());
@@ -871,7 +884,7 @@ private:
                 if (it->second.prefetched) {
                     unused_evicted.fetch_add(1, std::memory_order_relaxed);
                 }
-                if (it->second.size == BLOCK && spare.size() < MAX_SPARE) {
+                if (full != 0 && it->second.size == BLOCK && spare.size() < MAX_SPARE) {
                     spare.push_back(std::move(it->second.bytes));
                 }
                 blocks.erase(it);
@@ -1147,7 +1160,7 @@ public:
             Trace(trace_us, trace_start, offset, length);
             return length;
         }
-        if (learning) {
+        if (learning && rom_learn_enabled.load(std::memory_order_relaxed)) {
             RomReadCache& cache = RomReadCache::Instance();
             const bool read = cache.ReadLearned(cache_id, size, data, length, offset,
                                                 [this](u8* bytes, size_t count, u64 at) {
@@ -1453,6 +1466,11 @@ void SetRomReadAhead(bool enabled) {
 
 void SetRomLearn(bool enabled) {
     rom_learn_enabled.store(enabled, std::memory_order_relaxed);
+    if (!enabled) {
+        // The game's files are opened before its settings are read: what was read ahead by then
+        // (160 blocks, 40 MiB) would stay for the whole session, with nobody to ask for it.
+        RomReadCache::Instance().DropUnused();
+    }
 }
 
 void SetRomDiskCacheKeep(bool keep) {

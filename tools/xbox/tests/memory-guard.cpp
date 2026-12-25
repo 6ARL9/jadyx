@@ -249,6 +249,36 @@ void TestReclaim() {
 } // Anonymous namespace
 
 int main() {
+    {
+        // staging_lean_mib=704: 64 MiB under it, 128 again only with 384 more free for a while.
+        MemoryGuardPolicy lean{128 * M};
+        lean.SetLean(704 * M);
+        assert(lean.Update(UsedFor(705 * M), limit).stream_bytes == 128 * M);
+        auto small = lean.Update(UsedFor(704 * M), limit);
+        assert(small.stream_bytes == 64 * M && !small.trim && !small.emergency);
+        for (int frame = 0; frame < 2000; ++frame) {
+            assert(lean.Update(UsedFor(1087 * M), limit).stream_bytes == 64 * M);
+        }
+        for (unsigned frame = 1; frame < MemoryGuardPolicy::GROW_FRAMES; ++frame) {
+            assert(lean.Update(UsedFor(1088 * M), limit).stream_bytes == 64 * M);
+        }
+        assert(lean.Update(UsedFor(1088 * M), limit).stream_bytes == 128 * M);
+        assert(lean.Update(UsedFor(32 * M), limit).stream_bytes == 32 * M);
+        // From the floor, 64 needs what it needed before.
+        for (unsigned frame = 1; frame < lean.GrowFrames(); ++frame) {
+            assert(lean.Update(UsedFor(320 * M), limit).stream_bytes == 32 * M);
+        }
+        assert(lean.Update(UsedFor(320 * M), limit).stream_bytes == 64 * M);
+        // The ring in use goes, and a smaller one takes its place from what it gave back.
+        StagingRingController ring{128 * M};
+        ring.SetLean(704 * M);
+        assert(!ring.BeginFrame(UsedFor(700 * M), limit, 128 * M).finish);
+        assert(ring.Retiring() && ring.WantedRing(128 * M, UsedFor(700 * M), limit) == 0);
+        ring.OnRetired(128 * M);
+        assert(ring.WantedRing(0, UsedFor(700 * M), limit) == 64 * M);
+        ring.BeginFrame(UsedFor(760 * M), limit, 64 * M);
+        assert(!ring.Retiring());
+    }
     TestPolicy();
     TestRingController();
     TestHeadroom();

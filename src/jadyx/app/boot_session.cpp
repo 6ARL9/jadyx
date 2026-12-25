@@ -823,6 +823,10 @@ int GameSession::PlayLoop() {
         freeze_watch->Tick(menu.IsOpen() || system.IsPaused());
         if (play_session) play_session->Tick(!menu.IsOpen());
         memory->Tick(tick, menu.IsOpen());
+        if (config.guest_lend.Enabled() && tick % (30 * TICKS_PER_SECOND) == 0 &&
+            !menu.IsOpen()) {
+            WriteDiag(Kernel::GuestProbe::DescribeWaits(system.Kernel()));
+        }
         if (ConsumeStorageReadFailure()) {
             WriteDiag("content: storage read failed; closing guest for library recovery");
             Shutdown(); return 16;

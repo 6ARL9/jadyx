@@ -179,7 +179,12 @@ void CpuManager::RunThread(std::stop_token token, std::size_t core) {
     system.RegisterCoreThread(core);
     std::string name = is_multicore ? ("CPUCore_" + std::to_string(core)) : std::string{"CPUThread"};
     Common::SetCurrentThreadName(name.c_str());
-    Common::SetCurrentThreadPriority(Common::ThreadPriority::Critical);
+    // A core on loan (core_lending.h) shares its place with the sound and the presentation: it
+    // yields to them.
+    const bool lent_core = core == static_cast<std::size_t>(Kernel::CoreLending::LENT_CORE) &&
+                           Kernel::CoreLending::Current().Enabled();
+    Common::SetCurrentThreadPriority(lent_core ? Common::ThreadPriority::Normal
+                                               : Common::ThreadPriority::Critical);
     Common::SetCurrentThreadToPerformanceCores();
     Common::Permafrost::RegisterGuestThread();
     if (core < Common::HostStalls::NUM_CORES) {

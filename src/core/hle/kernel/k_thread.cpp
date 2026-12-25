@@ -660,6 +660,35 @@ namespace Kernel {
         R_SUCCEED();
     }
 
+    void KThread::BorrowCore(KernelCore& kernel, s32 core) {
+        ASSERT(KScheduler::IsSchedulerLockedByCurrentThread(kernel));
+        const KAffinityMask old_mask = m_physical_affinity_mask;
+        const s32 active_core = GetActiveCore();
+        m_physical_affinity_mask.SetAffinity(core, true);
+        SetActiveCore(core);
+        KScheduler::OnThreadAffinityMaskChanged(kernel, this, old_mask, active_core);
+    }
+
+    void KThread::ReturnCore(KernelCore& kernel, s32 core) {
+        ASSERT(KScheduler::IsSchedulerLockedByCurrentThread(kernel));
+        if (m_num_core_migration_disables != 0) {
+            // Pinned while it had the core: it goes back when it is unpinned.
+            m_original_physical_affinity_mask.SetAffinity(core, false);
+            return;
+        }
+        const KAffinityMask old_mask = m_physical_affinity_mask;
+        const s32 active_core = GetActiveCore();
+        m_physical_affinity_mask.SetAffinity(core, false);
+        if (active_core == core) {
+            SetActiveCore(static_cast<s32>(
+                m_physical_ideal_core_id >= 0
+                    ? m_physical_ideal_core_id
+                    : Common::BitSize<u64>() - 1 -
+                          std::countl_zero(m_physical_affinity_mask.GetAffinityMask())));
+        }
+        KScheduler::OnThreadAffinityMaskChanged(kernel, this, old_mask, active_core);
+    }
+
     Result KThread::SetCoreMask(KernelCore& kernel, s32 core_id, u64 v_affinity_mask) {
         ASSERT(m_parent != nullptr);
         ASSERT(v_affinity_mask != 0);

@@ -44,5 +44,10 @@ inline void OnGuestExit(std::size_t core, Core::ArmInterface& interface, KThread
 /// plus the time to read the guest's memory.
 [[nodiscard]] std::string Report(KernelCore& kernel, int rounds, std::chrono::milliseconds gap);
 
+/// One line with what each of the application's threads ran, how long it was ready without a core
+/// and how long it had core 3 on loan (core_lending.h) since the last call. Those that did next to
+/// nothing are left out. Counted only with the loans on.
+[[nodiscard]] std::string DescribeWaits(KernelCore& kernel);
+
 } // namespace GuestProbe
 } // namespace Kernel

@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: Copyright 2026 Jadyx Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <fmt/format.h>
@@ -246,6 +248,51 @@ std::string Report(KernelCore& kernel, int rounds, std::chrono::milliseconds gap
     }
     text += "\n";
     return text + DescribeThreads(kernel, process) + Common::SemaphoreTrace::Describe(watch, 16);
+}
+
+std::string DescribeWaits(KernelCore& kernel) {
+    std::scoped_lock report_lock{g_report_mutex};
+    KProcess* const process = kernel.ApplicationProcess();
+    if (process == nullptr) {
+        return {};
+    }
+    struct Line {
+        std::string label;
+        s32 priority;
+        u64 cores;
+        u32 cpu_ms;
+        CoreLending::WaitTrack::Taken taken;
+    };
+    // The guest's clock runs at this rate, scaled as the game's own time is.
+    constexpr s64 TICKS_PER_MS = 19200;
+    constexpr u32 WORTH_A_WORD_MS = 20;
+    std::vector<std::pair<KThread*, Line>> kept;
+    kernel.GlobalSchedulerContext().ForEachThreadOf(process, [&kernel, &kept](KThread& thread) {
+        const auto taken = thread.LendTrack().Take(thread.GetCpuTime());
+        const u32 cpu_ms = static_cast<u32>((std::max<s64>)(taken.cpu_ticks, 0) / TICKS_PER_MS);
+        // The reference keeps it until its name is read below, without the lock.
+        if ((cpu_ms >= WORTH_A_WORD_MS || taken.waited_ms >= WORTH_A_WORD_MS) && thread.Open(kernel)) {
+            kept.emplace_back(&thread, Line{{}, thread.GetPriority(),
+                                            thread.GetVirtualAffinityMask(), cpu_ms, taken});
+        }
+    });
+    std::vector<Line> lines;
+    for (auto& [thread, line] : kept) {
+        line.label = ThreadLabel(thread);
+        thread->Close(kernel);
+        lines.push_back(std::move(line));
+    }
+    std::ranges::sort(lines, [](const Line& a, const Line& b) {
+        return a.taken.waited_ms != b.taken.waited_ms ? a.taken.waited_ms > b.taken.waited_ms
+                                                      : a.cpu_ms > b.cpu_ms;
+    });
+    std::string text = "game threads (ran, waited for a core, longest wait, on core 3; ms):";
+    for (const Line& line : lines) {
+        text += fmt::format(" {} p{} m{:x} {}/{}/{}/{};", line.label, line.priority, line.cores,
+                            line.cpu_ms, line.taken.waited_ms, line.taken.longest_ms,
+                            line.taken.lent_ms);
+    }
+    return text;
 }
 
 } // namespace Kernel::GuestProbe

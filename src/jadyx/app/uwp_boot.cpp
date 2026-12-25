@@ -431,6 +431,7 @@ void PumpUntilDone(const CoreWindow& window, const std::atomic<bool>& done) {
     CoreDispatcher dispatcher = window.Dispatcher();
     const ULONGLONG boot_start = GetTickCount64();
     ULONGLONG next_heartbeat = boot_start + 10'000;
+    unsigned heartbeats = 0;
     ULONGLONG next_boot_memory = boot_start + 1'000;
     while (!done.load()) {
         Jadyx::RefreshProControllers();
@@ -460,6 +461,19 @@ void PumpUntilDone(const CoreWindow& window, const std::atomic<bool>& done) {
                 WriteDiag(FormatFrames(
                     ("alloc watch: " + std::to_string(capture.size) + " bytes from").c_str(),
                     capture.frames, capture.frame_count));
+            }
+            // Two minutes in, then every ten (boot.cfg large_blocks=1; empty without it).
+            if (++heartbeats % 60 == 12) {
+                std::size_t line = 0;
+                for (const auto& blocks : Jadyx::AllocWatch::LiveLarge()) {
+                    if (++line > 48) {
+                        break;
+                    }
+                    WriteDiag(FormatFrames(("large blocks: " + std::to_string(blocks.size) +
+                                            " bytes x" + std::to_string(blocks.count) + " from")
+                                               .c_str(),
+                                           blocks.frames, blocks.frame_count));
+                }
             }
             next_heartbeat += 10'000;
         }

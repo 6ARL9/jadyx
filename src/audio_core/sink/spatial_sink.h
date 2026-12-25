@@ -5,6 +5,7 @@
 #include <chrono>
 
 #include <array>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -19,6 +20,8 @@
 #include "common/polyfill_thread.h"
 
 namespace AudioCore::Sink {
+
+class DefaultOutputWatch;
 
 /// Output through the Windows spatial sound API, used when the console (or PC) has Dolby Atmos,
 /// Windows Sonic or DTS on. Those formats leave the plain endpoint in stereo, so XAudio2 alone
@@ -82,6 +85,8 @@ private:
     bool render_attempted{};
     u32 recovery_attempts{}; ///< Since the stream was last lost (render thread).
     u32 recoveries{};        ///< Times the stream came back this run (render thread).
+    std::atomic<bool> output_changed{}; ///< Set by output_watch, taken by the render thread.
+    std::unique_ptr<DefaultOutputWatch> output_watch;
     bool com_initialized{}; ///< By TryCreate's thread; released there, as XAudio2Sink does.
     unsigned long com_thread_id{};
     std::jthread render_thread;

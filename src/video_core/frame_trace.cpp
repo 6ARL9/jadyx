@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <thread>
 #include <utility>
 
@@ -29,7 +30,7 @@ struct Entry {
 };
 
 // Keep sleep/lock SVCs as completed spans >=200us to bound eight-second diagnostics.
-// Fixed storage (~16 MiB), with no allocations while recording.
+// Fixed storage (~16 MiB), made by the first capture; no allocations while recording.
 constexpr size_t CAPACITY = 524288;
 
 std::atomic_bool active{false};
@@ -39,7 +40,7 @@ std::atomic<u32> vsyncs_left{0};
 std::atomic<u32> next_entry{0};
 std::atomic<u32> writers{0};
 std::chrono::steady_clock::time_point start_time;
-std::array<Entry, CAPACITY> entries;
+std::unique_ptr<Entry[]> entries; ///< Written before `active` is set, never released.
 Dynarmic::JitProfile::Snapshot jit_begin{};
 bool jit_profiled{};
 Core::JitPrewarm::MissSnapshot misses_begin{};
@@ -52,6 +53,12 @@ u32 ring_vsyncs_before{};
 u32 ring_vsyncs_after{};
 u32 ring_captures_left{};
 u32 last_requested_interval{};
+
+void MakeEntries() {
+    if (!entries) {
+        entries = std::make_unique<Entry[]>(CAPACITY);
+    }
+}
 
 u32 CurrentThread() {
 #ifdef _WIN32
@@ -353,6 +360,7 @@ void Start(u32 vsyncs) {
     if (active.load() || capture_state.load() == CaptureState::Saving || vsyncs == 0) {
         return;
     }
+    MakeEntries();
     ring = false;
     next_entry.store(0);
     vsyncs_left.store(vsyncs);
@@ -369,6 +377,7 @@ void ArmOnSwapIntervalRise(u32 vsyncs_before, u32 vsyncs_after, u32 captures) {
         captures == 0) {
         return;
     }
+    MakeEntries();
     ring = true;
     ring_vsyncs_before = vsyncs_before;
     ring_vsyncs_after = vsyncs_after;

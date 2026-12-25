@@ -362,8 +362,10 @@ struct KernelCore::Impl {
         sys_memory_block_heap->Initialize(std::addressof(*resource_manager_page_manager), SystemMemoryBlockSlabHeapSize);
         block_info_heap->Initialize(std::addressof(*resource_manager_page_manager), BlockInfoSlabHeapSize);
 
-        // Reserve all but a fixed number of remaining pages for the page table heap.
-        const size_t num_pt_pages = resource_manager_page_manager->GetCount() - resource_manager_page_manager->GetUsed() - ReservedDynamicPageCount;
+        // The console gives the page table heap all but a fixed number of the remaining pages. The
+        // guest's page tables are the host's here and nothing allocates from this heap: linking
+        // every page into it only took 20 MiB of the app's memory. The rest stay dynamic.
+        const size_t num_pt_pages = std::min<size_t>(ReservedDynamicPageCount, resource_manager_page_manager->GetCount() - resource_manager_page_manager->GetUsed() - ReservedDynamicPageCount);
         page_table_heap.emplace();
 
         // TODO(bunnei): Pass in address once we support kernel virtual memory allocations.
@@ -393,7 +395,10 @@ struct KernelCore::Impl {
         sys_page_table_manager->Initialize(sys_dynamic_page_manager, std::addressof(*page_table_heap));
 
         // Check that we have the correct number of dynamic pages available.
-        ASSERT(resource_manager_page_manager->GetCount() - resource_manager_page_manager->GetUsed() == ReservedDynamicPageCount);
+        ASSERT(resource_manager_page_manager->GetCount() - resource_manager_page_manager->GetUsed() >= ReservedDynamicPageCount);
+
+        LOG_INFO(Kernel, "Kernel resource pages: {} KiB in use of {} KiB",
+                 resource_manager_page_manager->GetCommittedBytes() / 1024, size / 1024);
 
         // Create the system page table managers.
         app_system_resource.emplace(kernel);

@@ -7,10 +7,12 @@
 #pragma once
 
 #include <atomic>
+#include <mutex>
 #include <boost/container/small_vector.hpp>
 
 #include "common/common_types.h"
 #include "core/hardware_properties.h"
+#include "core/hle/kernel/core_lending.h"
 #include "core/hle/kernel/k_priority_queue.h"
 #include "core/hle/kernel/k_scheduler_lock.h"
 #include "core/hle/kernel/k_thread.h"
@@ -45,6 +47,17 @@ public:
     ThreadList const& GetThreadList() const noexcept {
         return m_thread_list;
     }
+    /// Runs `with(thread)` for every thread of `process`, none of which goes away meanwhile. It
+    /// holds up the preemption tick and with it the scheduler: no guest memory in there.
+    template <typename F>
+    void ForEachThreadOf(const KProcess* process, F&& with) {
+        std::scoped_lock lock{m_global_list_guard};
+        for (KThread* const thread : m_thread_list) {
+            if (thread->GetOwnerProcess() == process) {
+                with(*thread);
+            }
+        }
+    }
     LockType& SchedulerLock() noexcept {
         return m_scheduler_lock;
     }
@@ -57,6 +70,10 @@ public:
     void WakeupWaitingDummyThreads(KernelCore& kernel) noexcept;
 
 private:
+    /// Counts who waits for a core, and lends core 3 (core_lending.h). Every 10 ms, under the
+    /// scheduler lock.
+    void LendCore(KernelCore& kernel) noexcept;
+
     friend class KScopedSchedulerLock;
     friend class KScopedSchedulerLockAndSleep;
 
@@ -68,6 +85,10 @@ private:
     ThreadList m_woken_dummy_threads;
     /// Lists all thread ids that aren't deleted/etc.
     ThreadList m_thread_list;
+
+    KThread* m_borrower{}; ///< Has core 3 on loan. m_global_list_guard
+    CoreLending::Clock m_lend_clock;
+    u64 m_lend_tick{1};
 };
 
 } // namespace Kernel

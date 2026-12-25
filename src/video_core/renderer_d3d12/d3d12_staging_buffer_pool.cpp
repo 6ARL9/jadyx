@@ -49,6 +49,7 @@ constexpr u64 KEPT_LARGE_UPLOAD_MAX = 64_MiB;
 constexpr u64 KEPT_LARGE_UPLOAD_FREE = 448_MiB;
 
 std::atomic<bool> keep_large_staging{true};
+std::atomic<u64> staging_lean_free{0};
 /// SetKeepSmallReadbacks. A 64 KiB readback made again mid-game took 459 ms to create in Metroid
 /// Prime Remastered (0.4.4.16), and 18 to 26 of up to 128 KiB were made again in each session.
 std::atomic<bool> keep_small_readbacks{false};
@@ -123,6 +124,10 @@ ComPtr<ID3D12Resource> CreateCachedUpload(ID3D12Device* device, u64 size,
 }
 
 } // Anonymous namespace
+
+void SetStagingLeanMib(u32 mib) {
+    staging_lean_free.store(u64{mib} * 1_MiB, std::memory_order_relaxed);
+}
 
 void SetKeepLargeStaging(bool enabled) {
     keep_large_staging.store(enabled, std::memory_order_relaxed);
@@ -290,6 +295,7 @@ bool StagingBufferPool::GuardMemory(const CacheMemorySnapshot& snapshot) {
     if (snapshot.app_limit != 0) {
         last_app_free = snapshot.AppFree();
     }
+    ring_guard.SetLean(staging_lean_free.load(std::memory_order_relaxed));
     const auto plan = ring_guard.BeginFrame(snapshot.app_used, snapshot.app_limit,
                                             stream_buffer ? stream_buffer_size : 0);
     if (plan.target != plan.previous_target) {
@@ -620,7 +626,8 @@ void StagingBufferPool::ReleaseLevel(StagingBuffersCache& cache, size_t log2,
 
 const ID3D12Resource* StagingBufferPool::KeptLargeUpload() const {
     if (!keep_large_staging.load(std::memory_order_relaxed) ||
-        last_app_free < KEPT_LARGE_UPLOAD_FREE) {
+        last_app_free < (std::max)(KEPT_LARGE_UPLOAD_FREE,
+                                   staging_lean_free.load(std::memory_order_relaxed))) {
         return nullptr;
     }
     const StagingBuffer* kept = nullptr;

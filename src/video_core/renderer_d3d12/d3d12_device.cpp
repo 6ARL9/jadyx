@@ -8,6 +8,7 @@
 #include <cstring>
 #include <cwchar>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -101,8 +102,10 @@ bool dred_enabled = false;
 std::mutex diagnostic_mutex;
 std::array<std::string, 128> diagnostic_history;
 // Separate from submissions/waits: a busy draw cannot erase the fence history.
-// Fixed 32 MiB, no retained resource references; truncation/overwrites reported on dump.
-std::array<std::array<char, 512>, 65536> diagnostic_details{};
+// 32 MiB, no retained resource references; truncation/overwrites reported on dump. Made by
+// SetDredEnabled: as a static array every session paid for it, with dred=0 too.
+constexpr size_t DETAIL_ENTRIES = 65536;
+std::unique_ptr<std::array<char, 512>[]> diagnostic_details;
 u64 detail_sequence{};
 u64 diagnostic_sequence{};
 std::atomic_flag diagnostic_dumped{};
@@ -128,6 +131,9 @@ void SetDredEnabled(bool enabled) {
     diagnostic_sequence = 0;
     detail_sequence = 0;
     diagnostic_history.fill({});
+    if (enabled && !diagnostic_details) {
+        diagnostic_details = std::make_unique<std::array<char, 512>[]>(DETAIL_ENTRIES);
+    }
 }
 
 bool GpuDiagnosticsEnabled() { return dred_enabled; }
@@ -136,7 +142,7 @@ u64 TraceGpuDetail(std::string_view description) {
     if (!dred_enabled) return 0;
     std::scoped_lock lock{diagnostic_mutex};
     const u64 sequence = detail_sequence++;
-    auto& entry = diagnostic_details[sequence % diagnostic_details.size()];
+    auto& entry = diagnostic_details[sequence % DETAIL_ENTRIES];
     const size_t length = std::min(description.size(), entry.size() - 1);
     std::copy_n(description.data(), length, entry.data());
     entry[length] = '\0';
@@ -539,7 +545,7 @@ void DumpBreadcrumbs(u64 detail_first) {
         return;
     }
     const auto detail = [](u64 sequence) -> std::string_view {
-        return diagnostic_details[sequence % diagnostic_details.size()].data();
+        return diagnostic_details[sequence % DETAIL_ENTRIES].data();
     };
     const auto describe = [](const std::optional<u64>& sequence) {
         return sequence ? fmt::to_string(*sequence) : std::string{"none"};
@@ -622,7 +628,7 @@ void DumpRecentGpuDetails(u64 count) {
     const Common::BugTracker::TapMute detail_mute;
     for (u64 i = first; i < detail_sequence; ++i) {
         LOG_CRITICAL(Render, "D3D12 recorded command: seq={} {}", i,
-                     diagnostic_details[i % diagnostic_details.size()].data());
+                     diagnostic_details[i % DETAIL_ENTRIES].data());
     }
 }
 
@@ -923,15 +929,15 @@ void DumpDeviceDiagnostics(ID3D12Device* device) {
         for (u64 i = first; i < diagnostic_sequence; ++i)
             LOG_CRITICAL(Render, "D3D12 GPU history: {}",
                          diagnostic_history[i % diagnostic_history.size()]);
-        const u64 detail_first = detail_sequence > diagnostic_details.size()
-                                     ? detail_sequence - diagnostic_details.size() : 0;
+        const u64 detail_first = detail_sequence > DETAIL_ENTRIES
+                                     ? detail_sequence - DETAIL_ENTRIES : 0;
         LOG_CRITICAL(Render, "D3D12 GPU details: {} total, {} overwritten; entries max 511 bytes",
                      detail_sequence, detail_first);
         {
             const Common::BugTracker::TapMute detail_mute;
             for (u64 i = detail_first; i < detail_sequence; ++i) {
                 LOG_CRITICAL(Render, "D3D12 GPU detail: seq={} {}", i,
-                             diagnostic_details[i % diagnostic_details.size()].data());
+                             diagnostic_details[i % DETAIL_ENTRIES].data());
             }
         }
         DumpBreadcrumbs(detail_first);

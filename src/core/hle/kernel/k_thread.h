@@ -8,6 +8,7 @@
 
 #include <array>
 #include <atomic>
+#include <bit>
 #include <condition_variable>
 #include <mutex>
 #include <memory>
@@ -21,6 +22,7 @@
 #include "common/intrusive_red_black_tree.h"
 #include "common/scratch_buffer.h"
 #include "core/arm/arm_interface.h"
+#include "core/hle/kernel/core_lending.h"
 #include "core/hle/kernel/k_affinity_mask.h"
 #include "core/hle/kernel/k_light_lock.h"
 #include "core/hle/kernel/k_spin_lock.h"
@@ -367,6 +369,24 @@ public:
     const KAffinityMask& GetAffinityMask() const {
         return m_physical_affinity_mask;
     }
+
+    /// Cores the game asked for, which a loan (core_lending.h) does not change.
+    u64 GetVirtualAffinityMask() const {
+        return m_virtual_affinity_mask;
+    }
+
+    CoreLending::WaitTrack& LendTrack() {
+        return m_lend_track;
+    }
+    /// Whether a loan makes sense: tied to a single core, and not pinned to it for now.
+    bool CanBorrowCore() const {
+        return m_num_core_migration_disables == 0 &&
+               std::has_single_bit(m_physical_affinity_mask.GetAffinityMask());
+    }
+    /// Moves a runnable thread to `core`, which it may use until ReturnCore. The game keeps seeing
+    /// the cores it asked for. Under the scheduler lock.
+    void BorrowCore(KernelCore& kernel, s32 core);
+    void ReturnCore(KernelCore& kernel, s32 core);
 
     /// Lock-free read for diagnostics (the freeze probe); may be momentarily stale.
     s32 GetPhysicalIdealCoreForDebugging() const {
@@ -925,6 +945,7 @@ private:
     KAffinityMask m_physical_affinity_mask{};
     u64 m_thread_id{};
     std::atomic<s64> m_cpu_time{};
+    CoreLending::WaitTrack m_lend_track;
     KProcessAddress m_address_key{};
     KProcess* m_parent{};
     KVirtualAddress m_kernel_stack_top{};
