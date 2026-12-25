@@ -448,6 +448,11 @@ bool BufferCache<P>::DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 am
     if (!cpu_src_address || !cpu_dest_address || WrappedSize(amount, "DMA copy", src_address)) {
         return false;
     }
+    if (amount > MAX_BUFFER_REQUEST) [[unlikely]] {
+        // A corrupt length: dropping the copy keeps guest memory intact and the game running.
+        LOG_ERROR(HW_GPU, "DMA: dropped a {} MiB buffer copy", amount >> 20);
+        return true;
+    }
     const bool source_dirty = IsRegionRegistered(*cpu_src_address, amount);
     const bool dest_dirty = IsRegionRegistered(*cpu_dest_address, amount);
     if (!source_dirty && !dest_dirty) {
@@ -463,6 +468,10 @@ bool BufferCache<P>::DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 am
         buffer_a = FindBuffer(*cpu_src_address, static_cast<u32>(amount), false);
         buffer_b = FindBuffer(*cpu_dest_address, static_cast<u32>(amount), false);
     } while (channel_state->has_deleted_buffers);
+    if (buffer_a == NULL_BUFFER_ID || buffer_b == NULL_BUFFER_ID) [[unlikely]] {
+        // No host buffer to copy through: the engine copies guest memory instead.
+        return false;
+    }
     auto& src_buffer = slot_buffers[buffer_a];
     auto& dest_buffer = slot_buffers[buffer_b];
     SynchronizeBuffer(src_buffer, *cpu_src_address, static_cast<u32>(amount));
@@ -516,6 +525,10 @@ bool BufferCache<P>::DMAClear(GPUVAddr dst_address, u64 amount, u32 value) {
     if (!cpu_dst_address || WrappedSize(amount * sizeof(u32), "DMA clear", dst_address)) {
         return false;
     }
+    if (amount * sizeof(u32) > MAX_BUFFER_REQUEST) [[unlikely]] {
+        LOG_ERROR(HW_GPU, "DMA: dropped a {} MiB buffer clear", (amount * sizeof(u32)) >> 20);
+        return true;
+    }
     const bool dest_dirty = IsRegionRegistered(*cpu_dst_address, amount);
     if (!dest_dirty) {
         return false;
@@ -548,6 +561,9 @@ template <class P>
 std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainCPUBuffer(
     DAddr device_addr, u32 size, ObtainBufferSynchronize sync_info, ObtainBufferOperation post_op) {
     geo_role = GeoHunt::Role::Other;
+    if (size > MAX_BUFFER_REQUEST) [[unlikely]] {
+        return {&slot_buffers[NULL_BUFFER_ID], 0};
+    }
     const BufferId buffer_id = FindBuffer(device_addr, size, false);
     Buffer& buffer = slot_buffers[buffer_id];
 
@@ -1074,7 +1090,8 @@ template <class P>
 void BufferCache<P>::TrackDownload(DAddr address, u64 size, u64 record) {
     if (!download_shadow.Track(address, size, record, device_memory) && !merge_shadow_full) {
         merge_shadow_full = true;
-        LOG_WARNING(HW_GPU, "Download shadow full: some downloads land whole");
+        // Once per cache: a capacity note, not a fault (full downloads stay correct).
+        LOG_INFO(HW_GPU, "Download shadow full: some downloads land whole");
     }
 }
 
@@ -2174,13 +2191,14 @@ BufferId BufferCache<P>::FindBuffer(DAddr device_addr, u32 size, bool sparse_com
     if (device_addr == 0) {
         return NULL_BUFFER_ID;
     }
-    if (size >= MAX_SANE_BUFFER_BYTES) [[unlikely]] {
+    if (size > MAX_BUFFER_REQUEST) [[unlikely]] {
         // A wrapped size no guard above caught: name the caller, the next fix goes there.
         static std::atomic<u32> logged{};
         if (logged.fetch_add(1, std::memory_order_relaxed) < 16) {
-            LOG_WARNING(HW_GPU, "Buffer of {} MiB looked up at {:#x} from buffer_cache.h:{}",
+            LOG_WARNING(HW_GPU, "Buffer of {} MiB refused at {:#x} from buffer_cache.h:{}",
                         size >> 20, device_addr, caller.line());
         }
+        return NULL_BUFFER_ID;
     }
     const u64 page = device_addr >> CACHING_PAGEBITS;
     const BufferId buffer_id = page_table[page];
@@ -2393,6 +2411,11 @@ void BufferCache<P>::TouchBuffer(Buffer& buffer, BufferId buffer_id) noexcept {
 
 template <class P>
 bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size) {
+    // A refused request (over MAX_BUFFER_REQUEST) gets the 4-byte null buffer: uploading the
+    // range into it staged up to 2 GiB for copies that could never land, and ran out of memory.
+    if (&buffer == &slot_buffers[NULL_BUFFER_ID]) [[unlikely]] {
+        return true;
+    }
     if (GeoHunt::Enabled()) [[unlikely]] {
         GeoHuntVerify(device_addr, size);
     }

@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <chrono>
 
 #include "common/host_stalls.h"
@@ -47,11 +48,23 @@ Result IFile::Read(
     LOG_DEBUG(Service_FS, "called, option={}, offset={:#x}, length={}", option.value, offset,
               size);
 
+    R_UNLESS(size >= 0, FileSys::ResultInvalidSize);
+
+    // The guest's size may exceed the buffer it mapped. The console's fs server reads at most the
+    // buffer's size, so an empty buffer reads 0 bytes instead of failing with a null buffer, and a
+    // short one is never written past its end.
+    const size_t read_size = std::min(out_buffer.size(), static_cast<size_t>(size));
+    if (read_size == 0) {
+        *out_size = 0;
+        R_SUCCEED();
+    }
+
     // Read the data from the Storage backend
     const auto start = std::chrono::steady_clock::now();
     const u64 trace_us = Common::StorageTrace::NowUs();
     const Result result =
-        backend->Read(reinterpret_cast<size_t*>(out_size.Get()), offset, out_buffer.data(), size);
+        backend->Read(reinterpret_cast<size_t*>(out_size.Get()), offset, out_buffer.data(),
+                      read_size);
     using Counter = Common::HostStalls::Counter;
     Common::HostStalls::Add(Counter::FsReads, 1);
     Common::HostStalls::Add(Counter::FsReadBytes, size > 0 ? static_cast<u64>(size) : 0);
@@ -69,6 +82,10 @@ Result IFile::Write(
     FileSys::WriteOption option, s64 offset, s64 size) {
     LOG_DEBUG(Service_FS, "called, option={}, offset={:#x}, length={}", option.value, offset,
               size);
+
+    // Never read past the buffer the guest mapped.
+    R_UNLESS(size >= 0, FileSys::ResultInvalidSize);
+    R_UNLESS(static_cast<size_t>(size) <= buffer.size(), FileSys::ResultInvalidSize);
 
     R_RETURN(backend->Write(offset, buffer.data(), size, option));
 }

@@ -21,6 +21,8 @@ add_executable(jadyx WIN32
     app/freeze_watch.cpp
     app/freeze_watch.h
     app/headless_emu_window.h
+    app/link_launch.cpp
+    app/link_launch.h
     app/session_memory.cpp
     app/session_memory.h
     app/session_menu.cpp
@@ -40,6 +42,9 @@ add_executable(jadyx WIN32
     library/play_history.h
     library/portal_library.cpp
     library/portal_library.h
+    library/save_backup.cpp
+    library/save_backup.h
+    library/save_fingerprint.h
     library/save_transfer.cpp
     library/save_transfer.h
     pulse/pulse_screen.cpp
@@ -210,12 +215,16 @@ add_executable(jadyx WIN32
     mods/mod_archive.h
     mods/mod_downloads.cpp
     mods/mod_downloads.h
+    mods/mod_framework.cpp
+    mods/mod_framework.h
     mods/mod_inspect.cpp
     mods/mod_inspect.h
     mods/mod_installer.cpp
     mods/mod_installer.h
     mods/mod_layout.cpp
     mods/mod_layout.h
+    mods/mod_log.cpp
+    mods/mod_log.h
     mods/mod_manifest.cpp
     mods/mod_manifest.h
     mods/mod_model.h
@@ -255,6 +264,7 @@ add_executable(jadyx WIN32
     network/error_report.h
     network/online_rooms.cpp
     network/online_rooms.h
+    network/report_paths.h
     network/room_ping.h
     updates/package_validation.cpp
     updates/package_deployment.cpp
@@ -300,9 +310,21 @@ set(JADYX_REPORT_SEED 167)
 set(JADYX_REPORT_STEP 59)
 set(_report_url "$ENV{JADYX_REPORT_URL}")
 set(_report_bytes "")
-string(LENGTH "${_report_url}" _report_len)
-if (_report_len GREATER 0)
+# Values piped through Windows PowerShell arrive with a UTF-8 BOM and a trailing newline. Either
+# one baked into the binary makes every report go to an address that does not exist.
+string(STRIP "${_report_url}" _report_url)
+string(HEX "${_report_url}" _report_hex)
+if (_report_hex MATCHES "^efbbbf")
+    string(SUBSTRING "${_report_url}" 3 -1 _report_url)
+    string(STRIP "${_report_url}" _report_url)
     string(HEX "${_report_url}" _report_hex)
+endif()
+string(LENGTH "${_report_hex}" _report_hex_len)
+math(EXPR _report_len "${_report_hex_len} / 2")
+if (_report_len GREATER 0)
+    if (NOT _report_url MATCHES "^https?://[^ \t\r\n]+$")
+        message(FATAL_ERROR "jadyx: JADYX_REPORT_URL is not a plain http(s) URL")
+    endif()
     math(EXPR _report_last "${_report_len} - 1")
     foreach (_i RANGE ${_report_last})
         math(EXPR _at "${_i} * 2")

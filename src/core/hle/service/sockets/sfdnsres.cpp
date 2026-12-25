@@ -34,12 +34,12 @@ SFDNSRES::SFDNSRES(Core::System& system_) : ServiceFramework{system_, "sfdnsres"
         {5, &SFDNSRES::GetGaiStringErrorRequest, "GetGaiStringErrorRequest"},
         {6, &SFDNSRES::GetAddrInfoRequest, "GetAddrInfoRequest"},
         {7, nullptr, "GetNameInfoRequest"},
-        {8, nullptr, "RequestCancelHandleRequest"},
-        {9, nullptr, "CancelRequest"},
+        {8, &SFDNSRES::RequestCancelHandleRequest, "RequestCancelHandleRequest"},
+        {9, &SFDNSRES::CancelRequest, "CancelRequest"},
         {10, &SFDNSRES::GetHostByNameRequestWithOptions, "GetHostByNameRequestWithOptions"},
         {11, nullptr, "GetHostByAddrRequestWithOptions"},
         {12, &SFDNSRES::GetAddrInfoRequestWithOptions, "GetAddrInfoRequestWithOptions"},
-        {13, nullptr, "GetNameInfoRequestWithOptions"},
+        {13, &SFDNSRES::GetNameInfoRequestWithOptions, "GetNameInfoRequestWithOptions"},
         {14, &SFDNSRES::ResolverSetOptionRequest, "ResolverSetOptionRequest"},
         {15, nullptr, "ResolverGetOptionRequest"},
     };
@@ -462,11 +462,58 @@ void SFDNSRES::GetAddrInfoRequestWithOptions(HLERequestContext& ctx) {
     });
 }
 
+void SFDNSRES::GetNameInfoRequestWithOptions(HLERequestContext& ctx) {
+    // Reverse lookups are not resolved; report "name not known" so the title falls back to the
+    // numeric address, as it would for an address without a PTR record.
+    LOG_WARNING(Service, "(STUBBED) called, reverse lookup reported as EAI_NONAME");
+
+    for (std::size_t i = 0; i < 2; ++i) {
+        if (ctx.CanWriteBuffer(i)) {
+            std::vector<u8> empty(ctx.GetWriteBufferSize(i));
+            ctx.WriteBuffer(empty, i);
+        }
+    }
+
+    constexpr GetAddrInfoError gai_err = GetAddrInfoError::NONAME;
+    struct OutputParameters {
+        GetAddrInfoError gai_error;
+        NetDbError netdb_error;
+        Errno bsd_errno;
+    };
+    static_assert(sizeof(OutputParameters) == 0xc);
+
+    IPC::ResponseBuilder rb{ctx, 5};
+    rb.Push(ResultSuccess);
+    rb.PushRaw(OutputParameters{
+        .gai_error = gai_err,
+        .netdb_error = GetAddrInfoErrorToNetDbError(gai_err),
+        .bsd_errno = GetAddrInfoErrorToErrno(gai_err),
+    });
+}
+
 void SFDNSRES::ResolverSetOptionRequest(HLERequestContext& ctx) {
     LOG_WARNING(Service, "(STUBBED) called");
 
     IPC::ResponseBuilder rb{ctx, 3};
 
+    rb.Push(ResultSuccess);
+    rb.Push<s32>(0); // bsd errno
+}
+
+void SFDNSRES::RequestCancelHandleRequest(HLERequestContext& ctx) {
+    // Lookups here finish before their request returns, so there is never anything to cancel and
+    // any non-zero handle works.
+    LOG_DEBUG(Service, "called");
+
+    IPC::ResponseBuilder rb{ctx, 3};
+    rb.Push(ResultSuccess);
+    rb.Push<u32>(1); // cancel handle
+}
+
+void SFDNSRES::CancelRequest(HLERequestContext& ctx) {
+    LOG_DEBUG(Service, "called");
+
+    IPC::ResponseBuilder rb{ctx, 3};
     rb.Push(ResultSuccess);
     rb.Push<s32>(0); // bsd errno
 }

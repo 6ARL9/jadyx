@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <limits>
 #include <utility>
@@ -162,6 +163,28 @@ Errno TranslateNativeError(int e, CallType call_type = CallType::Other) {
         return Errno::ADDRINUSE;
     case WSAEADDRNOTAVAIL:
         return Errno::ADDRNOTAVAIL;
+    case WSAEFAULT:
+        return Errno::FAULT;
+    case WSAENOTSOCK:
+        return Errno::NOTSOCK;
+    case WSAENETRESET:
+        return Errno::NETRESET;
+    case WSAEINTR:
+        return Errno::INTR;
+    case WSAEACCES:
+        return Errno::ACCES;
+    case WSAENOPROTOOPT:
+        return Errno::NOPROTOOPT;
+    case WSAEPROTONOSUPPORT:
+        return Errno::PROTONOSUPPORT;
+    case WSAEOPNOTSUPP:
+        return Errno::OPNOTSUPP;
+    case WSAENOBUFS:
+        return Errno::NOBUFS;
+    case WSAESHUTDOWN:
+        return Errno::SHUTDOWN;
+    case WSAEALREADY:
+        return Errno::ALREADY;
     default:
         UNIMPLEMENTED_MSG("Unimplemented errno={}", e);
         return Errno::OTHER;
@@ -307,6 +330,28 @@ Errno TranslateNativeError(int e, CallType call_type = CallType::Other) {
         return Errno::ADDRINUSE;
     case EADDRNOTAVAIL:
         return Errno::ADDRNOTAVAIL;
+    case EFAULT:
+        return Errno::FAULT;
+    case ENOTSOCK:
+        return Errno::NOTSOCK;
+    case ENETRESET:
+        return Errno::NETRESET;
+    case EINTR:
+        return Errno::INTR;
+    case EACCES:
+        return Errno::ACCES;
+    case ENOPROTOOPT:
+        return Errno::NOPROTOOPT;
+    case EPROTONOSUPPORT:
+        return Errno::PROTONOSUPPORT;
+    case EOPNOTSUPP:
+        return Errno::OPNOTSUPP;
+    case ENOBUFS:
+        return Errno::NOBUFS;
+    case ESHUTDOWN:
+        return Errno::SHUTDOWN;
+    case EALREADY:
+        return Errno::ALREADY;
     default:
         UNIMPLEMENTED_MSG("Unimplemented errno={} ({})", e, strerror(e));
         return Errno::OTHER;
@@ -793,8 +838,10 @@ std::pair<s32, Errno> Poll(std::vector<PollFD>& pollfds, s32 timeout) {
     const int result =
         WSAPoll(host_pollfds.data(), static_cast<ULONG>(host_pollfds.size()), timeout);
     if (result == 0) {
-        ASSERT(std::all_of(host_pollfds.begin(), host_pollfds.end(),
-                           [](WSAPOLLFD fd) { return fd.revents == 0; }));
+        // A timeout reports nothing, even if WSAPoll left some revents bits set.
+        for (size_t i = 0; i < num; ++i) {
+            pollfds[i].revents = PollEvents{};
+        }
         return {0, Errno::SUCCESS};
     }
 
@@ -1014,9 +1061,18 @@ std::pair<s32, Errno> Socket::RecvFrom(int flags, std::span<u8> message, SockAdd
     return {-1, GetAndLogLastError()};
 }
 
+// Guest send flags (BSD MSG_DONTWAIT, MSG_NOSIGNAL, ...) have no portable host equivalent and are
+// not forwarded; the host send is made as if they were zero. Say so once instead of asserting.
+static void WarnIgnoredSendFlags(u32 flags) {
+    static std::atomic_bool warned{false};
+    if (flags != 0 && !warned.exchange(true)) {
+        LOG_WARNING(Network, "ignoring guest send flags {:#x}", flags);
+    }
+}
+
 std::pair<s32, Errno> Socket::Send(std::span<const u8> message, int flags) {
     ASSERT(message.size() < static_cast<size_t>((std::numeric_limits<int>::max)()));
-    ASSERT(flags == 0);
+    WarnIgnoredSendFlags(static_cast<u32>(flags));
 
     int native_flags = 0;
 #ifdef __unix__
@@ -1033,7 +1089,7 @@ std::pair<s32, Errno> Socket::Send(std::span<const u8> message, int flags) {
 
 std::pair<s32, Errno> Socket::SendTo(u32 flags, std::span<const u8> message,
                                      const SockAddrIn* addr) {
-    ASSERT(flags == 0);
+    WarnIgnoredSendFlags(flags);
 
     const sockaddr* to = nullptr;
     const int to_len = addr ? sizeof(sockaddr) : 0;
