@@ -29,9 +29,17 @@ struct Rules {
     u32 run_ms{};  ///< Longest loan.
     u32 rest_ms{}; ///< Between two when the first was cut short.
     s32 least_priority{47}; ///< Threads from this priority down (the game's frame is above).
+    s32 most_priority{63};  ///< And up to this one.
+    /// Not a loan: a thread in that range that waited once may use core 3 from then on, whenever
+    /// its own is busy and that one is not. With loans of 30 ms Breath of the Wild's PlacementMgr
+    /// still waited 17 of every 30 seconds, and core 3 ran a fifth of the time.
+    bool open{};
 
     [[nodiscard]] constexpr bool Enabled() const {
         return wait_ms != 0;
+    }
+    [[nodiscard]] constexpr bool Covers(s32 priority) const {
+        return priority >= least_priority && priority <= most_priority;
     }
 };
 
@@ -119,13 +127,18 @@ inline std::atomic<u32> wait_ms{};
 inline std::atomic<u32> run_ms{};
 inline std::atomic<u32> rest_ms{};
 inline std::atomic<s32> least_priority{47};
+inline std::atomic<s32> most_priority{63};
+inline std::atomic<bool> open{};
 } // namespace Detail
 
-/// boot.cfg "guest_lend_core=WAIT,RUN,REST" (ms) and "guest_lend_priority=N".
+/// boot.cfg "guest_lend_core=WAIT,RUN,REST" (ms) or "guest_lend_core=open", and
+/// "guest_lend_priority=LEAST,MOST".
 inline void Configure(const Rules& rules) {
     Detail::run_ms.store(rules.run_ms, std::memory_order_relaxed);
     Detail::rest_ms.store(rules.rest_ms, std::memory_order_relaxed);
     Detail::least_priority.store(rules.least_priority, std::memory_order_relaxed);
+    Detail::most_priority.store(rules.most_priority, std::memory_order_relaxed);
+    Detail::open.store(rules.open, std::memory_order_relaxed);
     Detail::wait_ms.store(rules.wait_ms, std::memory_order_relaxed);
 }
 
@@ -133,7 +146,9 @@ inline void Configure(const Rules& rules) {
     return {Detail::wait_ms.load(std::memory_order_relaxed),
             Detail::run_ms.load(std::memory_order_relaxed),
             Detail::rest_ms.load(std::memory_order_relaxed),
-            Detail::least_priority.load(std::memory_order_relaxed)};
+            Detail::least_priority.load(std::memory_order_relaxed),
+            Detail::most_priority.load(std::memory_order_relaxed),
+            Detail::open.load(std::memory_order_relaxed)};
 }
 
 } // namespace CoreLending

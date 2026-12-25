@@ -183,6 +183,14 @@ public:
 
     void TickFrame(Common::SlotVector<Buffer>& buffers) noexcept;
 
+    /// Whether a heap of buffers is being emptied (BufferHeapPool::Draining): the cache then moves
+    /// the buffers it has there, a few a frame.
+    [[nodiscard]] bool MovesBuffers() const;
+    [[nodiscard]] bool MustMove(const Buffer& buffer) const;
+    /// Without making another heap for it.
+    [[nodiscard]] bool RoomToMove(u64 size) const;
+    void StopMoving();
+
     /// GPU progress, used by the generic cache to avoid overwriting buffers still in flight.
     u64 CurrentTick();
     bool IsFree(u64 tick);

@@ -669,6 +669,13 @@ namespace Kernel {
         KScheduler::OnThreadAffinityMaskChanged(kernel, this, old_mask, active_core);
     }
 
+    void KThread::ShareCore(KernelCore& kernel, s32 core) {
+        ASSERT(KScheduler::IsSchedulerLockedByCurrentThread(kernel));
+        const KAffinityMask old_mask = m_physical_affinity_mask;
+        m_physical_affinity_mask.SetAffinity(core, true);
+        KScheduler::OnThreadAffinityMaskChanged(kernel, this, old_mask, GetActiveCore());
+    }
+
     void KThread::ReturnCore(KernelCore& kernel, s32 core) {
         ASSERT(KScheduler::IsSchedulerLockedByCurrentThread(kernel));
         if (m_num_core_migration_disables != 0) {

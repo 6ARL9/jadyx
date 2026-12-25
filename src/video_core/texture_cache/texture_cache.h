@@ -180,6 +180,7 @@ void TextureCache<P>::RunGarbageCollector() {
     bool backend_policy = false;
     bool sparse_only = false;
     bool count_kept = true;
+    bool keep_reloads = false;
     const auto Configure = [&](bool allow_aggressive) {
         high_priority_mode = total_used_memory >= expected_memory;
         aggressive_mode = allow_aggressive && total_used_memory >= critical_memory;
@@ -194,6 +195,7 @@ void TextureCache<P>::RunGarbageCollector() {
                 num_iterations = policy->iterations;
                 time_budget_us = policy->time_budget_us;
                 downloads_left = policy->max_downloads;
+                keep_reloads = policy->keep_reloads;
                 // Under pressure with a time budget, the images kept do not use up the iterations
                 // either (TextureGcPolicy::count_kept).
                 count_kept = time_budget_us == 0 || (!high_priority_mode && policy->count_kept);
@@ -202,7 +204,7 @@ void TextureCache<P>::RunGarbageCollector() {
     };
     using VideoCommon::GcVisit;
     const auto Cleanup = [this, &num_iterations, &high_priority_mode, &aggressive_mode,
-                          &downloads_left, &backend_policy, &count_kept,
+                          &downloads_left, &backend_policy, &count_kept, &keep_reloads,
                           &sparse_only](ImageId image_id) {
         if (num_iterations == 0) {
             return GcVisit::Stop;
@@ -217,7 +219,7 @@ void TextureCache<P>::RunGarbageCollector() {
         if (True(image.flags & ImageFlagBits::IsDecoding)) {
             return GcVisit::Kept;
         }
-        if (!aggressive_mode && image.gc_keep_until > frame_tick) {
+        if ((!aggressive_mode || keep_reloads) && image.gc_keep_until > frame_tick) {
             ++diag_reload_kept;
             return GcVisit::Kept;
         }

@@ -457,6 +457,25 @@ struct BufferCacheRuntime::SpareBuffers {
         return buffer;
     }
 
+    /// GPU thread: lets go of the stock in the heap being emptied (never used by the GPU).
+    void LeaveDrainingHeap() {
+        std::vector<ComPtr<ID3D12Resource>> out;
+        {
+            std::scoped_lock lock{mutex};
+            for (auto& buffers : stock) {
+                for (size_t i = 0; i < buffers.size();) {
+                    if (!heaps.InDrainingHeap(buffers[i].Get())) {
+                        ++i;
+                        continue;
+                    }
+                    out.push_back(std::move(buffers[i]));
+                    buffers[i] = std::move(buffers.back());
+                    buffers.pop_back();
+                }
+            }
+        }
+    }
+
     /// GPU thread, once a frame: targets from the peak demand of a window, within the budget.
     void TickFrame() {
         if (++frame % SPARE_WINDOW != 0) {
@@ -620,7 +639,8 @@ void BufferCacheRuntime::RecycleBuffer(ComPtr<ID3D12Resource> resource, u64 size
     const u64 budget = buffer_recycle_wide.load(std::memory_order_relaxed) ? 64ULL << 20
                                                                             : MAX_RECYCLED_BYTES;
     if (!VideoCore::FastPaths::Enabled() || size > MAX_RECYCLED_SIZE ||
-        recycled_bytes + size > budget) {
+        recycled_bytes + size > budget ||
+        (buffer_heaps.Draining() && buffer_heaps.InDrainingHeap(resource.Get()))) {
         scheduler.DeferRelease(std::move(resource));
         return;
     }
@@ -716,10 +736,15 @@ void BufferCacheRuntime::TickFrame(Common::SlotVector<Buffer>&) noexcept {
     if (spare_buffers) {
         spare_buffers->TickFrame();
     }
+    const bool draining = buffer_heaps.Draining();
+    if (draining && spare_buffers) {
+        spare_buffers->LeaveDrainingHeap();
+    }
     const u64 keep_frames =
         buffer_recycle_wide.load(std::memory_order_relaxed) ? 600 : RECYCLED_FRAMES;
     for (size_t i = 0; i < recycled.size();) {
-        if (recycle_frame - recycled[i].frame < keep_frames) {
+        if (recycle_frame - recycled[i].frame < keep_frames &&
+            !(draining && buffer_heaps.InDrainingHeap(recycled[i].resource.Get()))) {
             ++i;
             continue;
         }
@@ -736,6 +761,19 @@ void BufferCacheRuntime::TickFrame(Common::SlotVector<Buffer>&) noexcept {
         recycle_hits = 0;
         recycle_misses = 0;
     }
+}
+bool BufferCacheRuntime::MovesBuffers() const {
+    return buffer_heaps.Draining();
+}
+bool BufferCacheRuntime::MustMove(const Buffer& buffer) const {
+    return buffer_heaps.InDrainingHeap(buffer.Handle());
+}
+bool BufferCacheRuntime::RoomToMove(u64 size) const {
+    return buffer_heaps.RoomToMove(
+        Common::AlignUp(size, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT));
+}
+void BufferCacheRuntime::StopMoving() {
+    buffer_heaps.StopDraining();
 }
 void BufferCacheRuntime::Finish() { scheduler.Finish(); }
 u64 BufferCacheRuntime::CurrentTick() { return scheduler.CurrentTick(); }

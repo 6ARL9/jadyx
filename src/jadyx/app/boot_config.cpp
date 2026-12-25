@@ -654,6 +654,12 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 WriteDiag("boot.cfg: " + line);
                 continue;
             }
+            if (line == "guest_lend_core=open") {
+                config.guest_lend.wait_ms = Kernel::CoreLending::TICK_MS;
+                config.guest_lend.open = true;
+                WriteDiag("boot.cfg: " + line);
+                continue;
+            }
             if (line.starts_with("guest_lend_core=")) {
                 // Milliseconds a background thread waits for its core before it gets core 3, how
                 // long it may keep it, and the pause after a loan cut short. 0 turns it off.
@@ -672,15 +678,20 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                     at = end + 1;
                 }
                 config.guest_lend.wait_ms = ms[0];
+                config.guest_lend.open = false;
                 config.guest_lend.run_ms = (std::max)(ms[1], Kernel::CoreLending::TICK_MS);
                 config.guest_lend.rest_ms = ms[2];
                 WriteDiag("boot.cfg: " + line);
                 continue;
             }
             if (line.starts_with("guest_lend_priority=")) {
-                config.guest_lend.least_priority = static_cast<s32>(std::clamp(
-                    std::strtoul(line.substr(line.find('=') + 1).c_str(), nullptr, 10), 30UL,
-                    63UL));
+                char* end = nullptr;
+                const unsigned long least =
+                    std::strtoul(line.c_str() + line.find('=') + 1, &end, 10);
+                const unsigned long most = *end == ',' ? std::strtoul(end + 1, nullptr, 10) : 63UL;
+                config.guest_lend.least_priority =
+                    static_cast<s32>(std::clamp(least, 30UL, 63UL));
+                config.guest_lend.most_priority = static_cast<s32>(std::clamp(most, 30UL, 63UL));
                 WriteDiag("boot.cfg: " + line);
                 continue;
             }
@@ -1280,6 +1291,16 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 WriteDiag(std::string{"boot.cfg: images the CPU reads downloaded again after each "
                                       "GPU write "} +
                           (config.read_images_kept ? "on" : "off"));
+                continue;
+            }
+            if (line == "texture_critical_keep=0" || line == "texture_critical_keep=1") {
+                config.texture_critical_keep = line.back() == '1';
+                WriteDiag("boot.cfg: " + line);
+                continue;
+            }
+            if (line == "buffer_heap_drain=0" || line == "buffer_heap_drain=1") {
+                config.buffer_heap_drain = line.back() == '1';
+                WriteDiag("boot.cfg: " + line);
                 continue;
             }
             if (line.starts_with("staging_lean_mib=")) {

@@ -12,7 +12,7 @@ using namespace Kernel::CoreLending;
 using Step = Clock::Step;
 
 int main() {
-    const Rules rules{60, 30, 20};
+    const Rules rules{.wait_ms = 60, .run_ms = 30, .rest_ms = 20};
     {
         // Ticks in a row, not in total.
         WaitTrack track;
@@ -62,7 +62,10 @@ int main() {
         assert(busy <= 6000 && busy > 4000);
         std::printf("duty %d %%\n", busy / 100);
     }
-    Configure({60, 30, 20, 48});
-    assert(Current().wait_ms == 60 && Current().least_priority == 48 && Current().Enabled());
+    Configure({60, 30, 20, 47, 48, true});
+    assert(Current().wait_ms == 60 && Current().open && Current().Enabled());
+    assert(!Current().Covers(46) && Current().Covers(47) && Current().Covers(48) &&
+           !Current().Covers(49));
+    assert(Rules{}.Covers(47) && Rules{}.Covers(63) && !Rules{}.Enabled() && !Rules{}.open);
     std::puts("PASS: core lending (waits in a row, loans cut and rested, off, duty)");
 }

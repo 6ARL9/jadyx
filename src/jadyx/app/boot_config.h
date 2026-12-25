@@ -241,6 +241,11 @@ struct BootConfig {
     /// "staging_lean_mib=N" (0-2048): free app memory under which upload memory is kept small
     /// (D3D12::SetStagingLeanMib).
     u32 staging_lean_mib{};
+    /// "texture_critical_keep=1": reloaded textures survive the Critical level too
+    /// (D3D12::SetTextureCriticalKeep).
+    bool texture_critical_keep{};
+    /// "buffer_heap_drain=1": half-used heaps of buffers are emptied (D3D12::HeapDrain).
+    bool buffer_heap_drain{};
     /// Probe how the console reads each shape of BC6H 3D texture a game creates
     /// ("bc_volume_probe=1"): measurement only, results in the log.
     bool bc_volume_probe{};

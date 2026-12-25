@@ -16,5 +16,7 @@ struct TextureGcPolicy {
     /// oldest images are often render targets, always kept then: with 4 iterations a frame the
     /// walk saw the same 4 for a session of 2 h 48 min and evicted none of the textures behind.
     bool count_kept{true};
+    /// An aggressive pass that still keeps what came back soon after an eviction (gc_keep_until).
+    bool keep_reloads{};
 };
 }

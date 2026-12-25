@@ -18,6 +18,7 @@
 #include "common/thread.h"
 #include "video_core/perf_counters.h"
 #include "video_core/renderer_d3d12/d3d12_buffer_heap_pool.h"
+#include "video_core/renderer_d3d12/d3d12_heap_drain.h"
 #include "video_core/renderer_d3d12/d3d12_heap_growth_policy.h"
 #include "video_core/renderer_d3d12/d3d12_resource_utils.h"
 
@@ -28,6 +29,7 @@ using namespace Common::Literals;
 namespace {
 std::atomic_bool buffer_heaps{true};
 std::atomic_bool transfer_heaps{true};
+std::atomic_bool buffer_heap_drain{false};
 /// Larger buffers stay committed ("buffer_heap_max_mib=N", 1 to 16). 4 MiB in 0.4.4.10, where the
 /// 9 to 10 MiB buffers committed each session took about 95 ms each.
 std::atomic<u64> max_placed{16_MiB};
@@ -44,6 +46,7 @@ constexpr u64 EMPTY_FRAMES = 600;
 constexpr u64 LEAN_FREE = 768_MiB;
 constexpr u64 LEAN_EMPTY_FRAMES = 120;
 constexpr u64 TRIM_EVERY = 60;
+constexpr u64 DRAIN_EVERY = 8;
 
 /// Identifies the range token in a placed buffer's private data.
 constexpr GUID RANGE_TOKEN_GUID = {
@@ -85,6 +88,10 @@ void SetTransferHeaps(bool enabled) {
     transfer_heaps.store(enabled, std::memory_order_relaxed);
 }
 
+void SetBufferHeapDrain(bool enabled) {
+    buffer_heap_drain.store(enabled, std::memory_order_relaxed);
+}
+
 void SetBufferHeapMaxMiB(u32 mib) {
     max_placed.store(u64{std::clamp<u32>(mib, 1, 16)} * 1_MiB, std::memory_order_relaxed);
 }
@@ -96,6 +103,7 @@ struct BufferHeapPool::State {
         std::map<u64, u64> free_ranges; ///< offset -> bytes
         u64 empty_since{}; ///< frame a trim pass first saw it empty; 0 while in use
         bool spare{};      ///< made ahead and not placed into yet
+        u64 stuck_until{}; ///< it could not be emptied: not tried again before this frame
     };
     struct Reservation {
         size_t block{SIZE_MAX};
@@ -116,6 +124,11 @@ struct BufferHeapPool::State {
     u64 spares_made{};
     u64 spares_used{};
     u64 released{};
+    size_t draining{HeapDrain::NONE}; ///< block being emptied: nothing is placed in it
+    u64 drain_since{}; ///< frame it was picked at
+    u64 next_drain{};  ///< frame the next one may be
+    u64 drained{};
+    u64 drains_stopped{};
 
     /// Caller holds the mutex. The fullest heap with room first, so the sparse ones can drain,
     /// and the tightest range in it.
@@ -126,7 +139,7 @@ struct BufferHeapPool::State {
         u64 best_waste = UINT64_MAX;
         for (size_t index = 0; index < blocks.size(); ++index) {
             const Block& block = blocks[index];
-            if (!block.heap) continue;
+            if (!block.heap || index == draining) continue;
             const u64 block_free = HEAP_SIZE - block.used;
             if (block_free < bytes || block_free > best_free) continue;
             for (const auto& [offset, range] : block.free_ranges) {
@@ -179,12 +192,63 @@ struct BufferHeapPool::State {
 
     /// Caller holds the mutex.
     [[nodiscard]] bool HasEmptyHeap() const {
-        return std::ranges::any_of(blocks, [](const Block& b) { return b.heap && b.used == 0; });
+        for (size_t index = 0; index < blocks.size(); ++index) {
+            if (blocks[index].heap && blocks[index].used == 0 && index != draining) return true;
+        }
+        return false;
+    }
+
+    /// Caller holds the mutex. The room of a heap being emptied is not for new buffers.
+    [[nodiscard]] bool LowOnFree() const {
+        u64 room = heap_bytes - live_bytes;
+        if (draining != HeapDrain::NONE) room -= HEAP_SIZE - blocks[draining].used;
+        return room < LOW_FREE && !HasEmptyHeap();
     }
 
     /// Caller holds the mutex.
-    [[nodiscard]] bool LowOnFree() const {
-        return heap_bytes - live_bytes < LOW_FREE && !HasEmptyHeap();
+    void Release(Block& block) {
+        block.heap.Reset();
+        block.free_ranges.clear();
+        block.spare = false;
+        block.empty_since = 0;
+        heap_bytes -= HEAP_SIZE;
+        ++released;
+    }
+
+    /// Caller holds the mutex.
+    void StopDrain(u64 frame) {
+        if (draining == HeapDrain::NONE) return;
+        blocks[draining].stuck_until = frame + HeapDrain::RETRY_FRAMES;
+        draining = HeapDrain::NONE;
+        next_drain = frame + HeapDrain::NEXT_FRAMES;
+        ++drains_stopped;
+    }
+
+    /// Caller holds the mutex. Once every few frames: lets the heap being emptied go when it is,
+    /// gives up on one that takes too long, and picks the next.
+    void TickDrain(u64 frame, bool enabled) {
+        if (draining != HeapDrain::NONE) {
+            Block& block = blocks[draining];
+            if (block.used == 0) {
+                Release(block);
+                draining = HeapDrain::NONE;
+                next_drain = frame + HeapDrain::NEXT_FRAMES;
+                ++drained;
+            } else if (!enabled || frame - drain_since > HeapDrain::GIVE_UP_FRAMES) {
+                // Something that does not move, like the cache's null buffer.
+                StopDrain(frame);
+            }
+            return;
+        }
+        if (!enabled || frame < next_drain) return;
+        std::vector<u64> used(blocks.size(), HeapDrain::NO_HEAP);
+        for (size_t index = 0; index < blocks.size(); ++index) {
+            const Block& block = blocks[index];
+            if (block.heap && block.stuck_until <= frame) used[index] = block.used;
+        }
+        draining = HeapDrain::Pick(used, HEAP_SIZE);
+        drain_since = frame;
+        if (draining == HeapDrain::NONE) next_drain = frame + HeapDrain::NEXT_FRAMES;
     }
 
     void Free(size_t index, u64 offset, u64 bytes) {
@@ -239,6 +303,19 @@ public:
         const ULONG left = refs.fetch_sub(1, std::memory_order_acq_rel) - 1;
         if (left == 0) delete this;
         return left;
+    }
+
+    /// The block `buffer` is placed in; HeapDrain::NONE for a committed one or another pool's.
+    static size_t BlockOf(ID3D12Resource* buffer, const BufferHeapPool::State* pool) {
+        IUnknown* found = nullptr;
+        UINT size = sizeof(found);
+        if (!buffer || FAILED(buffer->GetPrivateData(RANGE_TOKEN_GUID, &size, &found)) || !found) {
+            return HeapDrain::NONE;
+        }
+        const auto* const token = static_cast<const RangeToken*>(found);
+        const size_t placed_in = token->state.get() == pool ? token->block : HeapDrain::NONE;
+        found->Release();
+        return placed_in;
     }
 
 private:
@@ -375,8 +452,43 @@ ComPtr<ID3D12Resource> BufferHeapPool::Create(u64 size) {
     return {};
 }
 
+bool BufferHeapPool::Draining() const {
+    std::scoped_lock lock{state->mutex};
+    return state->draining != HeapDrain::NONE;
+}
+
+bool BufferHeapPool::InDrainingHeap(ID3D12Resource* buffer) const {
+    const size_t block = RangeToken::BlockOf(buffer, state.get());
+    if (block == HeapDrain::NONE) return false;
+    std::scoped_lock lock{state->mutex};
+    return block == state->draining;
+}
+
+bool BufferHeapPool::RoomToMove(u64 size) const {
+    const u64 bytes = Common::AlignUp(size, ALIGNMENT);
+    std::scoped_lock lock{state->mutex};
+    for (size_t index = 0; index < state->blocks.size(); ++index) {
+        const State::Block& block = state->blocks[index];
+        if (!block.heap || index == state->draining || HEAP_SIZE - block.used < bytes) continue;
+        for (const auto& [offset, range] : block.free_ranges) {
+            if (range >= bytes) return true;
+        }
+    }
+    return false;
+}
+
+void BufferHeapPool::StopDraining() {
+    std::scoped_lock lock{state->mutex};
+    state->StopDrain(frame);
+}
+
 void BufferHeapPool::TickFrame() {
-    if (++frame % TRIM_EVERY != 0) return;
+    ++frame;
+    if (use == BufferHeapUse::CachedBuffers && frame % DRAIN_EVERY == 0) {
+        std::scoped_lock lock{state->mutex};
+        state->TickDrain(frame, buffer_heap_drain.load(std::memory_order_relaxed));
+    }
+    if (frame % TRIM_EVERY != 0) return;
     const auto memory = device.QueryCacheMemoryPressure();
     // Short of memory: no empty heap is kept.
     const bool short_of_memory = !CanGrow(memory, 2 * HEAP_SIZE);
@@ -385,20 +497,16 @@ void BufferHeapPool::TickFrame() {
                                  : EMPTY_FRAMES;
     std::scoped_lock lock{state->mutex};
     bool kept = false;
-    for (auto& block : state->blocks) {
-        if (!block.heap || block.used != 0) continue;
+    for (size_t index = 0; index < state->blocks.size(); ++index) {
+        State::Block& block = state->blocks[index];
+        if (!block.heap || block.used != 0 || index == state->draining) continue;
         if (!block.empty_since) block.empty_since = frame;
         if (!short_of_memory && !kept) {
             kept = true;
             continue;
         }
         if (!short_of_memory && frame - block.empty_since < empty_frames) continue;
-        block.heap.Reset();
-        block.free_ranges.clear();
-        block.spare = false;
-        block.empty_since = 0;
-        state->heap_bytes -= HEAP_SIZE;
-        ++state->released;
+        state->Release(block);
     }
 }
 
@@ -408,12 +516,14 @@ std::string BufferHeapPool::Report() const {
     for (const auto& block : state->blocks) heaps += block.heap != nullptr;
     return fmt::format("{} heaps {} ({} MiB, {} MiB live, peak {} MiB live); {} buffers "
                        "placed, committed {} too large, {} short of memory, {} failed; heaps made "
-                       "{} on the GPU thread, {} ahead ({} used), {} released",
+                       "{} on the GPU thread, {} ahead ({} used), {} released; emptied by moving "
+                       "{}, {} could not",
                        use == BufferHeapUse::CachedBuffers ? "buffer" : "transfer", heaps,
                        state->heap_bytes / 1_MiB, state->live_bytes / 1_MiB,
                        state->peak_live_bytes / 1_MiB, state->placed, state->too_large,
                        state->refused, state->failed, state->grown_inline, state->spares_made,
-                       state->spares_used, state->released);
+                       state->spares_used, state->released, state->drained,
+                       state->drains_stopped);
 }
 
 } // namespace D3D12

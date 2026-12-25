@@ -409,6 +409,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     D3D12::SetCachedStaging(config.cached_staging);
     D3D12::SetKeepLargeStaging(config.keep_large_staging);
     D3D12::SetStagingLeanMib(config.staging_lean_mib);
+    D3D12::SetBufferHeapDrain(config.buffer_heap_drain);
     D3D12::SetKeepSmallReadbacks(config.readback_keep);
     D3D12::SetPrewarmReadbacks(config.readback_prewarm);
     D3D12::SetAstcBatch(config.astc_batch);
@@ -450,6 +451,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     D3D12::SetPipelineBootMax(config.pso_boot_max);
     D3D12::SetPipelinePrewarmFree(config.pso_prewarm_free_mib);
     D3D12::SetTexturePressureMib(config.texture_pressure_mib);
+    D3D12::SetTextureCriticalKeep(config.texture_critical_keep);
     Core::SetPrewarmProfileRelease(config.jit_profile_release);
     Tegra::SetIndirectMacroCpuRead(config.indirect_macro_cpu);
     VideoCommon::force_occlusion_visible.store(config.occlusion_force_visible,

@@ -144,6 +144,8 @@ private:
     static constexpr u32 max_subchannels = 8;
     bool Step();
     void ProcessCommands(std::span<const CommandHeader> commands);
+    /// Logs a segment that holds something other than commands and leaves the parser clean.
+    void DropBadSegment(std::span<const CommandHeader> commands, size_t index);
 
     void SetState(const CommandHeader& command_header);
 

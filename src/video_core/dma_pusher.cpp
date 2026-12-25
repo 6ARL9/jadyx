@@ -4,8 +4,14 @@
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <atomic>
 #include <optional>
+#include <string>
 
+#include <fmt/format.h>
+
+#include "common/logging.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "video_core/dma_pusher.h"
@@ -154,6 +160,36 @@ bool DmaPusher::Step() {
     return true;
 }
 
+void DmaPusher::DropBadSegment(std::span<const CommandHeader> commands, size_t index) {
+    // The console would stop on it. Dropping the segment loses some draws of one frame; going on
+    // sets registers from words that are something else.
+    static std::atomic<u32> reported{};
+    if (reported.fetch_add(1, std::memory_order_relaxed) < 8) {
+        const auto cpu_addr = memory_manager.GpuToCpuAddress(dma_state.dma_get);
+        std::string words;
+        const size_t first = index > 24 ? index - 24 : 0;
+        for (size_t i = first; i < std::min(commands.size(), index + 8); ++i) {
+            words += fmt::format("{}{:08x}", i == index ? " >" : " ", commands[i].argument);
+        }
+        std::string head;
+        for (size_t i = 0; i < std::min<size_t>(commands.size(), 12); ++i) {
+            head += fmt::format(" {:08x}", commands[i].argument);
+        }
+        // Read once more from the guest: other words mean they changed while they were parsed.
+        std::string again;
+        for (size_t i = 0; i < std::min<size_t>(commands.size(), 12); ++i) {
+            again += fmt::format(" {:08x}",
+                                 memory_manager.Read<u32>(dma_state.dma_get + i * sizeof(u32)));
+        }
+        LOG_CRITICAL(HW_GPU, "Damaged command segment dropped: gpu {:#x} cpu {:#x}, word {} of {}, "
+                     "method {:#x} count {} subchannel {}; around it:{}; its start:{}; read again:{}",
+                     dma_state.dma_get, cpu_addr.value_or(0), index, commands.size(),
+                     dma_state.method, dma_state.method_count, dma_state.subchannel, words, head,
+                     again);
+    }
+    dma_state.method_count = 0;
+}
+
 void DmaPusher::ProcessCommands(std::span<const CommandHeader> commands) {
     for (size_t index = 0; index < commands.size();) {
         // Data word of methods command
@@ -178,6 +214,12 @@ void DmaPusher::ProcessCommands(std::span<const CommandHeader> commands) {
             dma_state.dma_word_offset = u32(index * sizeof(u32));
             dma_state.is_last_call = dma_state.method_count <= 1;
             CallMethod(command_header.argument);
+            if (auto* const engine = subchannels[dma_state.subchannel];
+                engine && engine->bad_command) [[unlikely]] {
+                engine->bad_command = false;
+                DropBadSegment(commands, index);
+                return;
+            }
             dma_state.method += !dma_state.non_incrementing ? 1 : 0;
             dma_state.non_incrementing |= dma_increment_once;
             dma_state.method_count--;

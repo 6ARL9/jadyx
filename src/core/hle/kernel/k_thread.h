@@ -387,6 +387,9 @@ public:
     /// the cores it asked for. Under the scheduler lock.
     void BorrowCore(KernelCore& kernel, s32 core);
     void ReturnCore(KernelCore& kernel, s32 core);
+    /// Lets the scheduler run the thread on `core` too, whenever that one is idle and its own is
+    /// not. Under the scheduler lock.
+    void ShareCore(KernelCore& kernel, s32 core);
 
     /// Lock-free read for diagnostics (the freeze probe); may be momentarily stale.
     s32 GetPhysicalIdealCoreForDebugging() const {

@@ -532,7 +532,14 @@ void Maxwell3D::ProcessMacroUpload(u32 data) {
 }
 
 void Maxwell3D::ProcessMacroBind(u32 data) {
-    macro_positions[regs.load_mme.start_address_ptr++] = data;
+    const u32 index = regs.load_mme.start_address_ptr++;
+    if (index >= macro_positions.size()) [[unlikely]] {
+        // The pointer itself came from a word that is not a command (0x3a400040 in Tears of the
+        // Kingdom, one session): the store went 3.6 GiB past the table and closed the app.
+        bad_command = true;
+        return;
+    }
+    macro_positions[index] = data;
 }
 
 void Maxwell3D::ProcessFirmwareCall4() {

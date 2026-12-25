@@ -8,6 +8,8 @@
 #include <ranges>
 #include <utility>
 
+#include <boost/container/static_vector.hpp>
+
 #include "common/assert.h"
 #include "core/core.h"
 #include "core/hle/kernel/global_scheduler_context.h"
@@ -69,20 +71,38 @@ void GlobalSchedulerContext::LendCore(KernelCore& kernel) noexcept {
     const u64 tick = ++m_lend_tick;
     KThread* longest = nullptr;
     u32 longest_wait = 0;
-    for (s32 core = 0; core < CoreLending::LENT_CORE; ++core) {
+    // Their queues change with them, so not while these are walked.
+    boost::container::static_vector<KThread*, 16> sharing;
+    const s32 cores = CoreLending::LENT_CORE + (rules.open ? 1 : 0);
+    for (s32 core = 0; core < cores; ++core) {
         const KThread* thread = m_priority_queue.GetScheduledFront(core);
         for (u32 depth = 0; thread != nullptr && depth < DEEPEST; ++depth) {
             KThread* const next = m_priority_queue.GetScheduledNext(core, thread);
             if (next != nullptr && next->GetOwnerProcess() == app) {
                 const u32 wait = next->LendTrack().Waiting(tick);
-                if (wait > longest_wait && next->GetPriority() >= rules.least_priority &&
-                    next->CanBorrowCore()) {
+                if (!rules.Covers(next->GetPriority()) || !next->CanBorrowCore()) {
+                    // Of the frame, or free to use other cores already.
+                } else if (rules.open) {
+                    if (sharing.size() < sharing.capacity()) {
+                        sharing.push_back(next);
+                    }
+                } else if (wait > longest_wait) {
                     longest = next;
                     longest_wait = wait;
                 }
             }
             thread = next;
         }
+    }
+    if (rules.open) {
+        if (KThread* const running = m_priority_queue.GetScheduledFront(CoreLending::LENT_CORE);
+            running != nullptr && running->GetOwnerProcess() == app) {
+            running->LendTrack().Lent();
+        }
+        for (KThread* const thread : sharing) {
+            thread->ShareCore(kernel, CoreLending::LENT_CORE);
+        }
+        return;
     }
     if (m_borrower != nullptr && !m_borrower->GetAffinityMask().GetAffinity(CoreLending::LENT_CORE)) {
         m_borrower = nullptr; // The game gave it other cores meanwhile.

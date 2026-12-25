@@ -20,6 +20,9 @@ void SetBufferHeapMaxMiB(u32 mib);
 /// took 528 ms to commit mid-game in Metroid Prime Remastered, one of 8 MiB 168 ms in Mario Kart
 /// 8 Deluxe, and three of 1.6 MiB about 450 ms each while Metroid's title screen played.
 void SetTransferHeaps(bool enabled);
+/// Empties half-used heaps by moving their buffers to the others ("buffer_heap_drain=1",
+/// HeapDrain). Only the buffer cache's.
+void SetBufferHeapDrain(bool enabled);
 
 enum class BufferHeapUse {
     CachedBuffers,   ///< the buffer cache's (buffer_heaps)
@@ -52,6 +55,16 @@ public:
 
     /// Releases heaps that stayed empty, keeping one. Once a frame, from the recording thread.
     void TickFrame();
+
+    /// Whether a heap is being emptied: nothing new is placed in it, and the cache moves out what
+    /// it has there. Chosen and released by TickFrame.
+    [[nodiscard]] bool Draining() const;
+    /// Whether the buffer is placed in that heap.
+    [[nodiscard]] bool InDrainingHeap(ID3D12Resource* buffer) const;
+    /// Whether a buffer of `size` bytes fits in the other heaps as they are.
+    [[nodiscard]] bool RoomToMove(u64 size) const;
+    /// What is left in the heap cannot move for now: it is a heap like the others again.
+    void StopDraining();
 
     /// Diagnostic summary for the log.
     [[nodiscard]] std::string Report() const;

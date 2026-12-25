@@ -47,6 +47,9 @@ public:
     std::vector<std::pair<u32, u32>> method_sink{};
     GPUVAddr current_dma_segment;
     bool current_dirty{};
+    /// A register took a value no command list writes: what is being parsed is not one. The DMA
+    /// pusher drops the rest of the segment and clears it.
+    bool bad_command{};
 protected:
     virtual void ConsumeSinkImpl(Core::System& system) {
         for (auto [method, value] : method_sink) {

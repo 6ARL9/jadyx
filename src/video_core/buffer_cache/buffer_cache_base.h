@@ -456,6 +456,9 @@ private:
 
     void RunGarbageCollector();
 
+    /// Moves a few buffers out of a heap the runtime is emptying.
+    void MoveBuffers();
+
     void BindHostIndexBuffer();
 
     void BindHostVertexBuffers();

@@ -127,6 +127,44 @@ void BufferCache<P>::GeoCensus() {
 }
 
 template <class P>
+void BufferCache<P>::MoveBuffers() {
+    if constexpr (requires { runtime.MovesBuffers(); }) {
+        if (!runtime.MovesBuffers()) {
+            return;
+        }
+        constexpr size_t MAX_BUFFERS = 12;
+        constexpr u64 MAX_BYTES = 6ULL << 20;
+        boost::container::small_vector<BufferId, MAX_BUFFERS> moving;
+        u64 bytes = 0;
+        lru_cache.ForEachItemBelow(frame_tick + 1, [&](BufferId buffer_id) {
+            const Buffer& buffer = slot_buffers[buffer_id];
+            if (!runtime.MustMove(buffer)) {
+                return false;
+            }
+            moving.push_back(buffer_id);
+            bytes += buffer.SizeBytes();
+            return moving.size() == MAX_BUFFERS || bytes >= MAX_BYTES;
+        });
+        for (const BufferId old_id : moving) {
+            const DAddr device_addr = slot_buffers[old_id].CpuAddr();
+            const u32 size = static_cast<u32>(slot_buffers[old_id].SizeBytes());
+            const int stream_score = slot_buffers[old_id].StreamScore();
+            if (!runtime.RoomToMove(size)) {
+                runtime.StopMoving();
+                return;
+            }
+            // As when a buffer joins a larger one, with the same range: the bindings, the caches
+            // that know the old buffer and its release go the way they always do.
+            const BufferId new_id = slot_buffers.insert(runtime, device_addr, size, false);
+            JoinOverlap(new_id, old_id, false);
+            slot_buffers[new_id].IncreaseStreamScore(stream_score);
+            Register(new_id);
+            TouchBuffer(slot_buffers[new_id], new_id);
+        }
+    }
+}
+
+template <class P>
 void BufferCache<P>::TickFrame() {
     // Homebrew console apps don't create or bind any channels, so this will be nullptr.
     if (!channel_state) {
@@ -158,6 +196,7 @@ void BufferCache<P>::TickFrame() {
     if (total_used_memory >= minimum_memory) {
         RunGarbageCollector();
     }
+    MoveBuffers();
     ++frame_tick;
     GeoHunt::NoteFrame(frame_tick);
     if (GeoHunt::Enabled()) [[unlikely]] {

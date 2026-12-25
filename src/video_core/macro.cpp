@@ -15,6 +15,7 @@
 
 #include <fstream>
 #include <variant>
+#include <vector>
 
 #ifdef ARCHITECTURE_x86_64
 #include "common/x64/xbyak.h"
@@ -806,8 +807,9 @@ struct MacroJITx64Impl final : public Xbyak::CodeGenerator, public DynamicCached
     OptimizerState optimizer{};
     std::optional<Macro::Opcode> next_opcode{};
     ProgramType program{nullptr};
-    std::array<Xbyak::Label, MAX_CODE_SIZE> labels;
-    std::array<Xbyak::Label, MAX_CODE_SIZE> delay_skip;
+    // 1 MiB each, only while compiling: kept, they were 28 MiB in Tears of the Kingdom.
+    std::vector<Xbyak::Label> labels;
+    std::vector<Xbyak::Label> delay_skip;
     Xbyak::Label end_of_code{};
     bool is_delay_slot{};
     u32 pc{};
@@ -1167,7 +1169,8 @@ void MacroJITx64Impl::Optimizer_ScanFlags() {
 void MacroJITx64Impl::Compile(Core::System& system) {
     // Matching PROTECT_RE needed for W^X systems
     setProtectMode(Xbyak::CodeArray::ProtectMode::PROTECT_RW);
-    labels.fill(Xbyak::Label());
+    labels = std::vector<Xbyak::Label>(MAX_CODE_SIZE);
+    delay_skip = std::vector<Xbyak::Label>(MAX_CODE_SIZE);
 
     Common::X64::ABI_PushRegistersAndAdjustStack(*this, Common::X64::ABI_ALL_CALLEE_SAVED, 8);
     // JIT state
@@ -1216,6 +1219,8 @@ void MacroJITx64Impl::Compile(Core::System& system) {
     ready();
     setProtectMode(Xbyak::CodeArray::ProtectMode::PROTECT_RE);
     program = getCode<ProgramType>();
+    std::vector<Xbyak::Label>().swap(labels); // "= {}" would keep the memory
+    std::vector<Xbyak::Label>().swap(delay_skip);
 }
 
 bool MacroJITx64Impl::Compile_NextInstruction(Core::System& system) {

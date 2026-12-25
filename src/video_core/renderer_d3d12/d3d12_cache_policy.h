@@ -32,6 +32,14 @@ inline std::atomic<u32> system_trim_free_mib{0};
 inline void SetSystemTrimFreeMib(u32 mib) {
     system_trim_free_mib.store(std::min<u32>(mib, 640), std::memory_order_relaxed);
 }
+/// boot.cfg "texture_critical_keep=1": at the Critical level, too, a texture that had to be decoded
+/// again soon after it was dropped stays for texture_reload_keep_s. Tears of the Kingdom lived at
+/// that level: 142,000 textures dropped in 37 minutes, 87,000 of them back within 600 frames, 15 ms
+/// of each 50 ms frame. The Emergency level still takes them.
+inline std::atomic<bool> texture_critical_keep{false};
+inline void SetTextureCriticalKeep(bool enabled) {
+    texture_critical_keep.store(enabled, std::memory_order_relaxed);
+}
 /// GPU-thread-owned controller. Keep app and GPU domains separate; apply the worse pressure.
 /// Missing queries retain the preceding level instead of silently relaxing an emergency.
 class CachePressureController {
@@ -80,8 +88,13 @@ public:
             return immediate_recovery ? VideoCommon::TextureGcPolicy{true, true, 10, 40, 0, 40}
                                       : VideoCommon::TextureGcPolicy{true, true, 10, 40, 1000, 1};
         }
-        if (second_pass && level == CachePressure::Critical)
-            return {true, true, 60, 16, 1000, 1};
+        if (second_pass && level == CachePressure::Critical) {
+            VideoCommon::TextureGcPolicy policy{true, true, 60, 16, 1000, 1};
+            policy.keep_reloads = texture_critical_keep.load(std::memory_order_relaxed);
+            // What is kept must not use up the pass: the walk goes on to what can go.
+            policy.count_kept = !policy.keep_reloads;
+            return policy;
+        }
         if (level != CachePressure::Normal)
             return {true, false, 120, 8, 1000, 0};
         return {false, false, 120, 4, 1000, 0};

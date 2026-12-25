@@ -82,6 +82,7 @@ void SetPsoBlobs(bool enabled); // d3d12_pso_blob_cache.h
 void SetCachedStaging(bool enabled); // d3d12_staging_buffer_pool.h
 void SetKeepLargeStaging(bool enabled); // d3d12_staging_buffer_pool.h
 void SetStagingLeanMib(u32 mib);        // d3d12_staging_buffer_pool.h
+void SetBufferHeapDrain(bool enabled);  // d3d12_buffer_heap_pool.h
 void SetKeepSmallReadbacks(bool enabled); // d3d12_staging_buffer_pool.h
 void SetPrewarmReadbacks(u32 count); // d3d12_staging_buffer_pool.h
 void SetAstcBatch(bool enabled); // d3d12_texture_cache.h
