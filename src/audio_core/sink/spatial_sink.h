@@ -14,6 +14,7 @@
 #include <spatialaudioclient.h>
 
 #include "audio_core/sink/sink.h"
+#include "audio_core/sink/sound_stretch.h"
 #include "audio_core/sink/surround_layout.h"
 #include "common/polyfill_thread.h"
 
@@ -69,6 +70,7 @@ private:
     std::vector<float> resampled;
     std::array<float, Surround::GameChannels> history{};        ///< Each plane's last guest frame,
     std::array<float, Surround::GameChannels> history_before{}; ///< and the one before it.
+    SoundStretch<Surround::GameChannels> stretch; ///< audio_wait_frames: repeats of the sound.
     double rate_carry{};       ///< The fraction of a guest frame owed to the next period.
     u64 guest_frames_played{}; ///< Guest and device frames since the last log line.
     u64 device_frames_played{};

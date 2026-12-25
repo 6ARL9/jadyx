@@ -40,6 +40,8 @@ private:
     static constexpr size_t HISTORY_COUNTERS = 9;
     std::array<std::array<u64, HISTORY_COUNTERS>, HISTORY_VSYNCS> m_history{};
     s32 m_game_swap_interval{};
+    u64 m_game_frames{};    ///< The game's frames shown since its swap interval changed,
+    u64 m_interval_since{}; ///< and the vsync of that change.
     /// swap_interval_hold: the vsync of the game's last request for interval 2.
     std::optional<u64> m_last_interval_2_frame{};
 

@@ -298,6 +298,7 @@ bool SpatialSink::TryRecover(const std::chrono::steady_clock::duration silent_fo
     }
     history = {};
     history_before = {};
+    stretch.Reset();
     rate_carry = 0.0;
     ++recoveries;
     LOG_INFO(Audio_Sink,
@@ -383,13 +384,18 @@ bool SpatialSink::RenderPeriod() {
     // audio_wait_frames: none of them while the picture stands still, fewer to make up for less.
     using Play = Common::FrameLag::Play;
     Play play = Play::On;
+    u32 longer = 0; // samples the sound may add by repeating itself
     if (Common::audio_waits_for_frames.load(std::memory_order_relaxed)) {
         if (const double lagging = Common::frame_lag.Rate(); lagging != 1.0) {
             rate = lagging;
         }
-        play = Common::frame_lag.Period(Common::DisplayClock::NowNs(),
-                                        static_cast<s64>(frames) * 1'000'000'000 /
-                                            static_cast<s64>(TargetSampleRate));
+        const auto step = Common::frame_lag.Period(Common::DisplayClock::NowNs(),
+                                                   static_cast<s64>(frames) * 1'000'000'000 /
+                                                       static_cast<s64>(TargetSampleRate));
+        play = step.play;
+        longer = static_cast<u32>(std::clamp<s64>(
+            step.longer_ns * static_cast<s64>(TargetSampleRate) / 1'000'000'000, 0,
+            decltype(stretch)::LONGEST));
         LogFrameWaits();
         if (play == Play::Silence) {
             for (const auto& object : bed) {
@@ -414,7 +420,16 @@ bool SpatialSink::RenderPeriod() {
     }
     {
         std::scoped_lock lock{mutex};
-        MixStreams(guest_frames);
+        if (Common::audio_waits_for_frames.load(std::memory_order_relaxed)) {
+            const u32 added = stretch.Render(planes.data(), max_frames, guest_frames, longer,
+                                             [this](u32 count) { MixStreams(count); });
+            if (added != 0) {
+                Common::frame_lag.Longer(static_cast<s64>(added) * 1'000'000'000 /
+                                         static_cast<s64>(TargetSampleRate));
+            }
+        } else {
+            MixStreams(guest_frames);
+        }
     }
     float* source = planes.data();
     if (guest_frames != frames) {
@@ -469,12 +484,15 @@ void SpatialSink::LogFrameWaits() {
     }
     waits_logged = now;
     if (const auto totals = Common::frame_lag.TakeTotals();
-        totals.holds != 0 || totals.slowed_ns != 0 || totals.hurried != 0) {
+        totals.holds != 0 || totals.slowed_ns != 0 || totals.hurried != 0 ||
+        totals.repeats != 0) {
         LOG_INFO(Audio_Sink,
-                 "Sound waited for the picture {} times, {} ms, and made up {} ms by its speed; {} "
-                 "frames shown shorter to catch up; the picture was {} ms behind at most",
-                 totals.holds, totals.held_ns / 1'000'000, totals.slowed_ns / 1'000'000,
-                 totals.hurried, totals.most_behind_ns / 1'000'000);
+                 "Sound waited for the picture {} times, {} ms, made up {} ms by {} repeats and {} ms "
+                 "by its speed; {} frames shown shorter to catch up; the picture was {} ms behind at "
+                 "most, and the sound heard over 45 ms ahead for {} ms",
+                 totals.holds, totals.held_ns / 1'000'000, totals.repeated_ns / 1'000'000,
+                 totals.repeats, totals.slowed_ns / 1'000'000, totals.hurried,
+                 totals.most_behind_ns / 1'000'000, totals.apart_ns / 1'000'000);
     }
 }
 

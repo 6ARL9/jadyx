@@ -67,6 +67,7 @@ add_library(
     fiber.h
     fixed_point.h
     frame_lag.h
+    game_age.h
     free_region_manager.h
     fs/file.cpp
     fs/file.h

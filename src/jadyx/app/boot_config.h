@@ -557,6 +557,9 @@ struct BootConfig {
     /// "cheat_restore=1": when the cheat list changes, the game's code gets its own bytes back
     /// where cheats wrote it (Core::Memory::SetCheatRestore).
     bool cheat_restore{};
+    /// "cheat_start_s=N" (0-300): seconds after the game's first frame the cheats begin
+    /// (Core::Memory::SetCheatStart).
+    u32 cheat_start_s{};
     /// "read_images_kept=1": images the CPU reads are downloaded again after each GPU write
     /// (VideoCore::SetReadImagesKept).
     bool read_images_kept{};

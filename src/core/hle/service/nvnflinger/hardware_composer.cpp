@@ -8,6 +8,7 @@
 
 #include "common/display_clock.h"
 #include "common/frame_lag.h"
+#include "common/game_age.h"
 #include "common/logging.h"
 #include "video_core/frame_pipeline.h"
 #include "video_core/frame_trace.h"
@@ -254,16 +255,23 @@ void HardwareComposer::TrackFrameChainLocked(std::optional<s32> game_swap_interv
         const auto delta = [&](size_t i) { return now[i] - slot[i]; };
         const auto ms = [&](size_t i) { return static_cast<double>(delta(i)) / 1000.0; };
         LOG_INFO(Service_Nvnflinger,
-                 "frame chain: the game's swap interval went {} -> {} at vsync {}; the last {} "
+                 "frame chain: the game's swap interval went {} -> {} at vsync {}, after {} frames "
+                 "in {} vsyncs; the last {} "
                  "vsyncs: {} lost, waited {:.1f} ms for the GPU thread ({} waits cut), {} late "
                  "composites, present frame waits free {:.1f} / render {:.1f} / copy {:.1f} ms, "
                  "pipeline stalls {:.1f} ms, game waited {:.1f} ms for a framebuffer",
-                 m_game_swap_interval, *game_swap_interval, m_frame_number, HISTORY_VSYNCS,
+                 m_game_swap_interval, *game_swap_interval, m_frame_number, m_game_frames,
+                 m_frame_number - m_interval_since, HISTORY_VSYNCS,
                  delta(0), ms(1), delta(8), delta(2), ms(3), ms(4), ms(5), ms(6), ms(7));
+        m_game_frames = 0;
+        m_interval_since = m_frame_number;
     }
     if (game_swap_interval) {
         m_game_swap_interval = *game_swap_interval;
         VideoCore::Perf::guest_swap_interval.store(*game_swap_interval, std::memory_order_relaxed);
+    }
+    if (m_game_swap_interval != 0) {
+        Common::game_age_vsyncs.fetch_add(1, std::memory_order_relaxed);
     }
     slot = now;
 }
@@ -303,6 +311,7 @@ bool HardwareComposer::TryAcquireFramebufferLocked(Layer& layer, Framebuffer& fr
                                         static_cast<u32>(swap_interval))
             ? swap_interval - 1
             : swap_interval;
+    if (!layer.is_overlay) ++m_game_frames;
     framebuffer.pacing_interval = pacing_interval;
     framebuffer.release_frame_number = m_frame_number + pacing_interval;
     framebuffer.last_acquire_frame = m_frame_number;
