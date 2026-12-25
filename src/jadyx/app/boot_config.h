@@ -568,6 +568,8 @@ struct BootConfig {
     /// "cheat_restore=1": when the cheat list changes, the game's code gets its own bytes back
     /// where cheats wrote it (Core::Memory::SetCheatRestore).
     bool cheat_restore{};
+    /// "cheat_write_same=1": cheats write even what is there already (SetCheatWriteSame).
+    bool cheat_write_same{};
     /// "cheat_start_s=N" (0-300): seconds after the game's first frame the cheats begin
     /// (Core::Memory::SetCheatStart).
     u32 cheat_start_s{};

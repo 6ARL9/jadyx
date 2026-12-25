@@ -37,6 +37,11 @@ public:
     /// Write multiple values to the register identified by method.
     virtual void CallMultiMethod(Core::System& system, u32 method, const u32* base_start, u32 amount, u32 methods_pending) = 0;
 
+    /// The rest of the segment was dropped: a call still waiting for its last words gets none.
+    virtual void AbandonCall() {
+        method_sink.clear();
+    }
+
     void ConsumeSink(Core::System& system) {
         if (!method_sink.empty()) {
             ConsumeSinkImpl(system);

@@ -9,6 +9,7 @@
 #include <array>
 #include <condition_variable>
 #include <span>
+#include <utility>
 #include <vector>
 #include <boost/container/small_vector.hpp>
 #include <queue>
@@ -16,6 +17,7 @@
 #include "common/bit_field.h"
 #include "common/common_types.h"
 #include "common/scratch_buffer.h"
+#include "video_core/command_trace.h"
 #include "video_core/engines/engine_interface.h"
 #include "video_core/engines/puller.h"
 
@@ -146,6 +148,17 @@ private:
     void ProcessCommands(std::span<const CommandHeader> commands);
     /// Logs a segment that holds something other than commands and leaves the parser clean.
     void DropBadSegment(std::span<const CommandHeader> commands, size_t index);
+    /// The engine of the current method found a value no command list writes.
+    [[nodiscard]] bool TakeBadCommand() {
+        auto* const engine = subchannels[dma_state.subchannel];
+        return engine != nullptr && std::exchange(engine->bad_command, false);
+    }
+    /// The current method is for an engine and its subchannel has none: no game asks for that, the
+    /// word taken for a command was something else.
+    [[nodiscard]] bool WithoutEngine() const {
+        return dma_state.method >= non_puller_methods &&
+               subchannels[dma_state.subchannel] == nullptr;
+    }
 
     void SetState(const CommandHeader& command_header);
 
@@ -181,6 +194,7 @@ public:
     Control::ChannelState& channel_state;
 
     DmaState dma_state{};
+    CommandTrace::Recent recent_segments; ///< For DropBadSegment.
     std::array<Engines::EngineInterface*, max_subchannels> subchannels{};
     std::array<Engines::EngineTypes, max_subchannels> subchannel_type;
 

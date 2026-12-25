@@ -240,6 +240,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     Common::Windows::SetCpuPin(config.cpu_pin);
     Common::Windows::SetCpuPinFollow(config.cpu_pin_follow);
     Core::Memory::SetCheatRestore(config.cheat_restore);
+    Core::Memory::SetCheatWriteSame(config.cheat_write_same);
     Core::Memory::SetCheatStart(config.cheat_start_s);
     VideoCore::SetReadImagesKept(config.read_images_kept);
     VideoCore::SetReadImageKeptBytes(u64{config.read_images_kept_kib} * 1024);

@@ -6,6 +6,11 @@
 
 #include <cstring>
 #include <locale>
+#include <string>
+#include <string_view>
+
+#include <fmt/format.h>
+
 #include "common/game_age.h"
 #include "common/hex_util.h"
 #include "common/swap.h"
@@ -27,11 +32,16 @@ namespace Core::Memory {
 namespace {
 constexpr auto CHEAT_ENGINE_NS = std::chrono::nanoseconds{1000000000 / 12};
 std::atomic<bool> cheat_restore{false};
+std::atomic<bool> cheat_write_same{false};
 std::atomic<u64> cheat_start_vsyncs{0};
 } // Anonymous namespace
 
 void SetCheatStart(u32 seconds) {
     cheat_start_vsyncs.store(u64{seconds} * 60, std::memory_order_relaxed);
+}
+
+void SetCheatWriteSame(bool enabled) {
+    cheat_write_same.store(enabled, std::memory_order_relaxed);
 }
 
 void SetCheatRestore(bool enabled) {
@@ -95,10 +105,16 @@ void StandardVmCallbacks::MemoryWriteUnsafe(VAddr address, const void* data, u64
         return;
     }
 
-    if (size <= 8 && CheatRestore() && IsCodeAddress(address)) {
+    if (size <= 8) {
         u8 current[8]{};
-        process->GetMemory().ReadBlock(address, current, size);
-        writes.BeforeWrite(address, current, data, size);
+        if (process->GetMemory().ReadBlock(address, current, size) &&
+            std::memcmp(current, data, size) == 0 &&
+            !cheat_write_same.load(std::memory_order_relaxed)) {
+            return;
+        }
+        if (CheatRestore() && IsCodeAddress(address)) {
+            writes.BeforeWrite(address, current, data, size);
+        }
     }
     if (process->GetMemory().WriteBlock(address, data, size)) {
         Core::InvalidateInstructionCacheRange(process, address, size);
@@ -286,6 +302,15 @@ void CheatEngine::FrameCallback(std::chrono::nanoseconds ns_late) {
             LOG_ERROR(CheatEngine, "Enabled cheats need {} opcodes, more than the VM holds ({})",
                       EnabledOpcodeCount(cheats), DmntCheatVm::MaximumProgramOpcodeCount);
         }
+        std::string names;
+        for (const CheatEntry& cheat : cheats) {
+            if (cheat.enabled && cheat.definition.num_opcodes != 0) {
+                const auto& name = cheat.definition.readable_name;
+                names += fmt::format("{}\"{}\"", names.empty() ? "" : ", ",
+                                     std::string_view{name.data(), strnlen(name.data(), name.size())});
+            }
+        }
+        LOG_INFO(CheatEngine, "Cheats running: {}", names.empty() ? "none" : names);
     }
 
     if (vm.GetProgramSize() == 0) {

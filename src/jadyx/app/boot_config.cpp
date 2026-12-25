@@ -1319,6 +1319,12 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                           " s after the game's first frame");
                 continue;
             }
+            if (line == "cheat_write_same=0" || line == "cheat_write_same=1") {
+                config.cheat_write_same = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: cheats write what is there already "} +
+                          (config.cheat_write_same ? "on" : "off"));
+                continue;
+            }
             if (line == "cheat_restore=0" || line == "cheat_restore=1") {
                 config.cheat_restore = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: cheats turned off give the game's code its own "

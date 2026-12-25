@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <optional>
 #include <string>
@@ -165,39 +166,80 @@ void DmaPusher::DropBadSegment(std::span<const CommandHeader> commands, size_t i
     // sets registers from words that are something else.
     static std::atomic<u32> reported{};
     if (reported.fetch_add(1, std::memory_order_relaxed) < 8) {
-        const auto cpu_addr = memory_manager.GpuToCpuAddress(dma_state.dma_get);
-        std::string words;
-        const size_t first = index > 24 ? index - 24 : 0;
-        for (size_t i = first; i < std::min(commands.size(), index + 8); ++i) {
-            words += fmt::format("{}{:08x}", i == index ? " >" : " ", commands[i].argument);
-        }
-        std::string head;
-        for (size_t i = 0; i < std::min<size_t>(commands.size(), 12); ++i) {
-            head += fmt::format(" {:08x}", commands[i].argument);
+        const std::span<const u32> words{reinterpret_cast<const u32*>(commands.data()),
+                                         commands.size()};
+        const auto list = [&](size_t first, size_t last) {
+            std::string text;
+            for (size_t i = first; i < std::min(words.size(), last); ++i) {
+                text += fmt::format("{}{:08x}", i == index ? " >" : " ", words[i]);
+            }
+            return text;
+        };
+        const CommandTrace::Segment segment = recent_segments.Back(0);
+        std::array<u32, 24> headers{};
+        const size_t found =
+            CommandTrace::Headers(words, segment.pending.count, index + 1, headers);
+        std::string commands_read;
+        for (const u32 at : std::span{headers}.first(found)) {
+            commands_read += fmt::format(" {}:{:08x}", at, words[at]);
         }
         // Read once more from the guest: other words mean they changed while they were parsed.
-        std::string again;
-        for (size_t i = 0; i < std::min<size_t>(commands.size(), 12); ++i) {
-            again += fmt::format(" {:08x}",
-                                 memory_manager.Read<u32>(dma_state.dma_get + i * sizeof(u32)));
+        size_t changed = 0;
+        for (size_t i = 0; i < words.size(); ++i) {
+            changed += memory_manager.Read<u32>(dma_state.dma_get + i * sizeof(u32)) != words[i];
         }
-        LOG_CRITICAL(HW_GPU, "Damaged command segment dropped: gpu {:#x} cpu {:#x}, word {} of {}, "
-                     "method {:#x} count {} subchannel {}; around it:{}; its start:{}; read again:{}",
-                     dma_state.dma_get, cpu_addr.value_or(0), index, commands.size(),
-                     dma_state.method, dma_state.method_count, dma_state.subchannel, words, head,
-                     again);
+        std::string before;
+        for (size_t age = 1; age < CommandTrace::Recent::KEPT; ++age) {
+            const CommandTrace::Segment previous = recent_segments.Back(age);
+            before += fmt::format(" {:#x}+{} (first {:08x}, {} pending)", previous.address,
+                                  previous.words, previous.first, previous.pending.count);
+        }
+        LOG_CRITICAL(HW_GPU,
+                     "Damaged command segment dropped: gpu {:#x} cpu {:#x}, word {} of {}, method "
+                     "{:#x} count {} subchannel {}; it began with {} words pending of method {:#x} "
+                     "subchannel {}; {} words differ in memory now",
+                     dma_state.dma_get,
+                     memory_manager.GpuToCpuAddress(dma_state.dma_get).value_or(0), index,
+                     words.size(), dma_state.method, dma_state.method_count, dma_state.subchannel,
+                     segment.pending.count, segment.pending.method, segment.pending.subchannel,
+                     changed);
+        LOG_CRITICAL(HW_GPU, "Damaged command segment, commands read:{}", commands_read);
+        LOG_CRITICAL(HW_GPU, "Damaged command segment, around it:{}; its start:{}",
+                     list(index > 40 ? index - 40 : 0, index + 16), list(0, 16));
+        LOG_CRITICAL(HW_GPU, "Damaged command segment, the ones before:{}", before);
     }
     dma_state.method_count = 0;
+    for (auto* const engine : subchannels) {
+        if (engine) {
+            engine->AbandonCall();
+        }
+    }
 }
 
 void DmaPusher::ProcessCommands(std::span<const CommandHeader> commands) {
+    if (!commands.empty()) {
+        recent_segments.Note({.address = dma_state.dma_get,
+                              .words = static_cast<u32>(commands.size()),
+                              .first = commands.front().argument,
+                              .pending = {.method = dma_state.method,
+                                          .subchannel = dma_state.subchannel,
+                                          .count = dma_state.method_count}});
+    }
     for (size_t index = 0; index < commands.size();) {
+        if (dma_state.method_count && WithoutEngine()) [[unlikely]] {
+            DropBadSegment(commands, index);
+            return;
+        }
         // Data word of methods command
         if (dma_state.method_count && dma_state.non_incrementing) {
             auto const& command_header = commands[index]; //must ref (MUltiMethod re)
             dma_state.dma_word_offset = u32(index * sizeof(u32));
             const u32 max_write = u32(std::min<std::size_t>(index + dma_state.method_count, commands.size()) - index);
             CallMultiMethod(&command_header.argument, max_write);
+            if (TakeBadCommand()) [[unlikely]] {
+                DropBadSegment(commands, index);
+                return;
+            }
             dma_state.method_count -= max_write;
             dma_state.is_last_call = true;
             index += max_write;
@@ -214,9 +256,7 @@ void DmaPusher::ProcessCommands(std::span<const CommandHeader> commands) {
             dma_state.dma_word_offset = u32(index * sizeof(u32));
             dma_state.is_last_call = dma_state.method_count <= 1;
             CallMethod(command_header.argument);
-            if (auto* const engine = subchannels[dma_state.subchannel];
-                engine && engine->bad_command) [[unlikely]] {
-                engine->bad_command = false;
+            if (TakeBadCommand()) [[unlikely]] {
                 DropBadSegment(commands, index);
                 return;
             }
@@ -242,6 +282,10 @@ void DmaPusher::ProcessCommands(std::span<const CommandHeader> commands) {
                 dma_state.method = command_header.method;
                 dma_state.subchannel = command_header.subchannel;
                 dma_state.dma_word_offset = u64(-s64(dma_state.dma_get)); // negate to set address as 0
+                if (WithoutEngine()) [[unlikely]] {
+                    DropBadSegment(commands, index);
+                    return;
+                }
                 CallMethod(command_header.arg_count);
                 dma_state.non_incrementing = true;
                 dma_increment_once = false;

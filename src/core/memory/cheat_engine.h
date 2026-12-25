@@ -41,6 +41,13 @@ namespace Core::Memory {
 /// bytes again in the same tick.
 void SetCheatRestore(bool enabled);
 
+/// boot.cfg "cheat_write_same=1": write what the cheats ask for even where memory holds it already,
+/// as the console does. The list runs 12 times a second and a patched instruction is the same every
+/// time, but each write into the game's code stops every core and throws its translation away:
+/// three cheats of Tears of the Kingdom made that 100-200 times a second, for good. By default only
+/// the writes that change something are done.
+void SetCheatWriteSame(bool enabled);
+
 /// Seconds after the game's first frame the cheats begin to write (0: with the process, as the
 /// console's own cheat manager does). A cheat follows pointers from the game's data, and while a
 /// game sets itself up they lead anywhere: in Breath of the Wild one left on wrote its 999999 over
