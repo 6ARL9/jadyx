@@ -18,9 +18,10 @@
 /// comes a refresh late leaves the picture 17 ms further behind until the scene ends; two scenes
 /// that ran at 25 frames a second lost 3.5 s in 22 s.
 ///
-/// The lag is counted frame by frame and made up from both sides: a frame of the game stays on
-/// screen one refresh instead of two while the picture is behind, so the game may catch up, and the
-/// sound plays a little slower. Only a stall that everyone sees also stops the sound.
+/// The lag is counted frame by frame and the sound waits for the picture: for a few hundredths of a
+/// second by repeating pieces of itself (SoundStretch), for a stall everyone sees by stopping. It
+/// first made up 1 to 4 % of the time, by its speed: after a stall of 100 ms the voices were ahead
+/// of the lips for 3 to 10 seconds more, and in the heavier scenes there was always a last one.
 ///
 /// Scenes at 60 frames a second and recorded videos keep to the clock by themselves: nothing is
 /// touched there. Before, their sound was stopped at each stall too (3.2 s in the first 90 s of a
@@ -36,36 +37,49 @@ public:
         Silence, ///< None of them.
         FadeIn,  ///< The same, up from silence.
     };
+    struct Step {
+        Play play{Play::On};
+        s64 longer_ns{}; ///< Repeat up to this much of the sound just played; tell Longer().
+    };
 
     struct Totals {
         u64 holds;
         s64 held_ns;
         s64 slowed_ns;
+        u64 repeats;
+        s64 repeated_ns;
         u64 hurried; ///< frames shown for one refresh less
         s64 most_behind_ns;
+        s64 apart_ns; ///< how long the sound was heard more than APART_NS ahead
     };
 
     /// A new frame of the game goes to the screen, for `vsyncs` refreshes. True: one less, the
     /// picture is behind.
     [[nodiscard]] bool Frame(s64 now, u32 vsyncs) {
         std::scoped_lock lock{mutex};
+        const s64 took = now - last_frame;
+        const u32 before = last_vsyncs;
+        last_frame = now;
+        last_vsyncs = vsyncs;
+        repeats_waiting = 0;
         if (vsyncs != SCENE_VSYNCS || videos != 0) {
             in_scene = false;
             behind_ns = 0;
-            held_ns = 0;
             return false;
         }
         if (in_scene) {
-            const s64 took = now - last_frame;
             // Past the longest stall it was a load or the menu: what comes next starts together.
             behind_ns = took > LONGEST_STALL_NS
                             ? 0
-                            : std::clamp(behind_ns + took - held_ns - FRAME_NS, -FRAME_NS,
-                                         MOST_BEHIND_NS);
+                            : std::clamp(behind_ns + took - FRAME_NS, -FRAME_NS, MOST_BEHIND_NS);
+        } else {
+            // The scene's first frame is often its slowest, and its sound began with it.
+            const s64 late = took - static_cast<s64>(before) * FRAME_NS / 2;
+            behind_ns = before != 0 && took < FIRST_STALL_NS
+                            ? std::clamp<s64>(late, 0, FIRST_BEHIND_NS)
+                            : 0;
         }
         in_scene = true;
-        held_ns = 0;
-        last_frame = now;
         totals.most_behind_ns = std::max(totals.most_behind_ns, behind_ns);
         if (behind_ns < HURRY_NS) {
             return false;
@@ -75,18 +89,23 @@ public:
     }
 
     /// The output is about to fill a period of `length` nanoseconds.
-    Play Period(s64 now, s64 length) {
+    Step Period(s64 now, s64 length) {
         std::scoped_lock lock{mutex};
         const s64 waited = now - last_frame;
-        if (in_scene && waited > FRAME_NS + HOLD_AFTER_NS && waited < LONGEST_STALL_NS) {
+        const bool waiting = in_scene && waited < LONGEST_STALL_NS;
+        const s64 overdue = waiting ? std::max<s64>(waited - FRAME_NS, 0) : 0;
+        const s64 ahead = waiting ? behind_ns + overdue : 0; // the sound, of the picture
+        const bool stop = holding ? ahead > TOGETHER_NS || overdue > HOLD_AFTER_NS
+                                  : ahead > HOLD_BEHIND_NS || overdue > HOLD_AFTER_NS;
+        if (stop) {
             if (!holding) {
                 holding = true;
                 ++totals.holds;
-                return Play::FadeOut;
+                return {Play::FadeOut};
             }
-            held_ns += length;
+            behind_ns -= length;
             totals.held_ns += length;
-            return Play::Silence;
+            return {Play::Silence};
         }
         if (const double rate = RateLocked(); rate != 1.0) {
             const s64 slowed = static_cast<s64>(static_cast<double>(length) * (1.0 - rate));
@@ -95,9 +114,29 @@ public:
         }
         if (holding) {
             holding = false;
-            return Play::FadeIn;
+            return {Play::FadeIn};
         }
-        return Play::On;
+        if (ahead > APART_NS) {
+            totals.apart_ns += length;
+        }
+        if (rest != 0) {
+            --rest;
+            return {};
+        }
+        if (ahead <= REPEAT_FROM_NS || repeats_waiting == MOST_REPEATS_WAITING) {
+            return {};
+        }
+        return {Play::On, ahead - TOGETHER_NS / 2};
+    }
+
+    /// The output repeated this much, after Period() asked for it.
+    void Longer(s64 ns) {
+        std::scoped_lock lock{mutex};
+        behind_ns -= ns;
+        totals.repeated_ns += ns;
+        ++totals.repeats;
+        ++repeats_waiting;
+        rest = REST_PERIODS;
     }
 
     /// Game samples to play per output sample: 1 when it is not for the picture to say.
@@ -110,8 +149,9 @@ public:
     void Reset() {
         std::scoped_lock lock{mutex};
         behind_ns = 0;
-        held_ns = 0;
+        last_vsyncs = 0;
         videos = 0;
+        rest = 0;
         in_scene = false;
         totals = {};
     }
@@ -134,33 +174,44 @@ public:
     }
 
 private:
+    /// Only for the slow drift between the display's clock and the sound's: too little to hear.
     [[nodiscard]] double RateLocked() const {
-        return !in_scene                    ? 1.0
-               : behind_ns > VERY_BEHIND_NS ? 0.96
-               : behind_ns > MUCH_BEHIND_NS ? 0.98
-               : behind_ns > BEHIND_NS      ? 0.99
-               : behind_ns < -BEHIND_NS     ? 1.01
-                                            : 1.0;
+        return !in_scene || holding     ? 1.0
+               : behind_ns > BEHIND_NS  ? 0.99
+               : behind_ns < -BEHIND_NS ? 1.01
+                                        : 1.0;
     }
 
     static constexpr s64 MS = 1'000'000;
     static constexpr u32 SCENE_VSYNCS = 2;
     /// What a frame of such a scene stands for. A 59.94 Hz display shows it 0.03 ms longer.
     static constexpr s64 FRAME_NS = 33'333'333;
-    /// A frame shown for one refresh less makes up 16.7 ms.
-    static constexpr s64 HURRY_NS = 14 * MS;
+    /// A frame shown for one refresh less makes up 16.7 ms, and is seen: only past a stall.
+    static constexpr s64 HURRY_NS = 45 * MS;
     /// How late a frame is when the sound stops: shorter gaps would be heard more than the lag.
-    static constexpr s64 HOLD_AFTER_NS = 100 * MS;
+    static constexpr s64 HOLD_AFTER_NS = 80 * MS;
+    /// So far behind, the sound stops too, until they are together: repeating would take longer.
+    static constexpr s64 HOLD_BEHIND_NS = 250 * MS;
     static constexpr s64 LONGEST_STALL_NS = 1500 * MS;
     static constexpr s64 MOST_BEHIND_NS = 3000 * MS;
-    static constexpr s64 VERY_BEHIND_NS = 200 * MS;
-    static constexpr s64 MUCH_BEHIND_NS = 60 * MS;
-    static constexpr s64 BEHIND_NS = 8 * MS;
+    static constexpr s64 FIRST_STALL_NS = 500 * MS;
+    static constexpr s64 FIRST_BEHIND_NS = 150 * MS;
+    /// Sound this much ahead of the picture begins to be noticed (ITU-R BT.1359: 45 ms).
+    static constexpr s64 APART_NS = 45 * MS;
+    static constexpr s64 REPEAT_FROM_NS = 20 * MS;
+    static constexpr s64 TOGETHER_NS = 10 * MS;
+    static constexpr s64 BEHIND_NS = 6 * MS;
+    /// Periods played as they are between two repeats.
+    static constexpr u32 REST_PERIODS = 1;
+    /// Repeats while one frame is awaited: more of the same sound would buzz.
+    static constexpr u32 MOST_REPEATS_WAITING = 2;
 
     std::mutex mutex;
     s64 last_frame{};
-    s64 behind_ns{}; ///< How far the picture is behind the sound.
-    s64 held_ns{};   ///< The sound was stopped this long since the last frame.
+    u32 last_vsyncs{};
+    s64 behind_ns{}; ///< How far the picture was behind the sound when its last frame came.
+    u32 rest{};
+    u32 repeats_waiting{};
     int videos{};
     bool in_scene{};
     bool holding{};

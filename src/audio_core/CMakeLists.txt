@@ -234,6 +234,7 @@ target_link_libraries(audio_core PUBLIC common core Opus::opus)
 
 if (CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
     target_sources(audio_core PRIVATE
+        sink/sound_stretch.h
         sink/spatial_sink.cpp
         sink/spatial_sink.h
         sink/xaudio2_sink.cpp
