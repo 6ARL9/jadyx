@@ -8,6 +8,7 @@
 
 #include "common/display_clock.h"
 #include "common/frame_lag.h"
+#include "common/game_age.h"
 #include "common/logging.h"
 #include "video_core/frame_pipeline.h"
 #include "video_core/frame_trace.h"
@@ -268,6 +269,9 @@ void HardwareComposer::TrackFrameChainLocked(std::optional<s32> game_swap_interv
     if (game_swap_interval) {
         m_game_swap_interval = *game_swap_interval;
         VideoCore::Perf::guest_swap_interval.store(*game_swap_interval, std::memory_order_relaxed);
+    }
+    if (m_game_swap_interval != 0) {
+        Common::game_age_vsyncs.fetch_add(1, std::memory_order_relaxed);
     }
     slot = now;
 }

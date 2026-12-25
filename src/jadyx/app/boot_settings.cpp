@@ -18,6 +18,7 @@
 #include "common/thread.h"
 #include "common/display_clock.h"
 #include "common/frame_lag.h"
+#include "common/game_age.h"
 #include "audio_core/sink/sink.h"
 #include "video_core/present_diag.h"
 #include "video_core/textures/workers.h"
@@ -239,6 +240,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     Common::Windows::SetCpuPin(config.cpu_pin);
     Common::Windows::SetCpuPinFollow(config.cpu_pin_follow);
     Core::Memory::SetCheatRestore(config.cheat_restore);
+    Core::Memory::SetCheatStart(config.cheat_start_s);
     VideoCore::SetReadImagesKept(config.read_images_kept);
     VideoCore::SetReadImageKeptBytes(u64{config.read_images_kept_kib} * 1024);
     VideoCore::SetGuestLockFirst(config.guest_lock_first);
@@ -548,6 +550,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     Common::DisplayClock::audio_follow.store(config.audio_follow_display,
                                              std::memory_order_relaxed);
     Common::frame_lag.Reset();
+    Common::game_age_vsyncs.store(0, std::memory_order_relaxed);
     Common::audio_waits_for_frames.store(config.audio_wait_frames, std::memory_order_relaxed);
     AudioCore::Sink::recover_output.store(config.audio_recover, std::memory_order_relaxed);
     Tegra::Texture::SetSharedImageTasks(config.image_tasks_shared);

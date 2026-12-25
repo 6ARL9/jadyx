@@ -40,6 +40,12 @@ namespace Core::Memory {
 /// stay: those are game state (health, money) the player keeps. The cheats still on write their
 /// bytes again in the same tick.
 void SetCheatRestore(bool enabled);
+
+/// Seconds after the game's first frame the cheats begin to write (0: with the process, as the
+/// console's own cheat manager does). A cheat follows pointers from the game's data, and while a
+/// game sets itself up they lead anywhere: in Breath of the Wild one left on wrote its 999999 over
+/// an object's table of functions 7 seconds in, and the game never drew a frame again.
+void SetCheatStart(u32 seconds);
 [[nodiscard]] bool CheatRestore();
 
 /// The game's own bytes under what the cheats wrote. Timing thread only (the VM's).

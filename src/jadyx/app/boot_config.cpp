@@ -1247,6 +1247,14 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                           (config.read_images_kept ? "on" : "off"));
                 continue;
             }
+            if (line.starts_with("cheat_start_s=")) {
+                const unsigned long parsed =
+                    std::strtoul(line.substr(line.find('=') + 1).c_str(), nullptr, 10);
+                config.cheat_start_s = static_cast<u32>((std::min)(parsed, 300UL));
+                WriteDiag("boot.cfg: cheats begin " + std::to_string(config.cheat_start_s) +
+                          " s after the game's first frame");
+                continue;
+            }
             if (line == "cheat_restore=0" || line == "cheat_restore=1") {
                 config.cheat_restore = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: cheats turned off give the game's code its own "

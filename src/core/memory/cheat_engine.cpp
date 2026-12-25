@@ -6,6 +6,7 @@
 
 #include <cstring>
 #include <locale>
+#include "common/game_age.h"
 #include "common/hex_util.h"
 #include "common/swap.h"
 #include "core/arm/debug.h"
@@ -26,7 +27,12 @@ namespace Core::Memory {
 namespace {
 constexpr auto CHEAT_ENGINE_NS = std::chrono::nanoseconds{1000000000 / 12};
 std::atomic<bool> cheat_restore{false};
+std::atomic<u64> cheat_start_vsyncs{0};
 } // Anonymous namespace
+
+void SetCheatStart(u32 seconds) {
+    cheat_start_vsyncs.store(u64{seconds} * 60, std::memory_order_relaxed);
+}
 
 void SetCheatRestore(bool enabled) {
     cheat_restore.store(enabled, std::memory_order_relaxed);
@@ -259,6 +265,10 @@ void CheatEngine::FrameCallback(std::chrono::nanoseconds ns_late) {
     // Shutdown resumes core timing while it tears services down; the VM must not run then.
     if (system.IsShuttingDown()) {
         return;
+    }
+    if (Common::game_age_vsyncs.load(std::memory_order_relaxed) <
+        cheat_start_vsyncs.load(std::memory_order_relaxed)) {
+        return; // A list that changes meanwhile stays pending.
     }
     if (is_pending_reload.exchange(false)) {
         if (!writes.Empty()) {
