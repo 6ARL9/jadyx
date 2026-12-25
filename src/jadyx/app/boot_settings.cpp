@@ -510,6 +510,8 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     D3D12::SetTextureLodBias(config.texture_lod_bias);
     D3D12::SetLargeTextureKeep(config.texture_large_keep_s);
     D3D12::SetTextureAgeByTime(config.texture_age_by_time);
+    D3D12::SetTextureIdleSeconds(config.texture_idle_s);
+    D3D12::SetSystemTrimFreeMib(config.system_trim_free_mib);
     D3D12::SetFrameGenMode(config.frame_gen.value_or(global_graphics.frame_gen ? D3D12::FrameGenMode::Auto
                                                                                 : D3D12::FrameGenMode::Off));
     D3D12::SetMemoryImportProbe(config.memory_import_probe);

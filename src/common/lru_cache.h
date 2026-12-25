@@ -85,6 +85,23 @@ public:
         }
     }
 
+    /// The same from the first item touched at `from` or later, oldest first, telling `func` when
+    /// each was: the way to go on where an earlier walk stopped. `func` returns true to stop.
+    template <typename Func>
+    void ForEachItemFrom(TickType from, TickType tick, Func&& func) {
+        Item* iterator = first_item;
+        while (iterator && static_cast<s64>(iterator->tick) - static_cast<s64>(from) < 0) {
+            iterator = iterator->next;
+        }
+        while (iterator && static_cast<s64>(tick) - static_cast<s64>(iterator->tick) >= 0) {
+            Item* next = iterator->next;
+            if (func(iterator->obj, iterator->tick)) {
+                return;
+            }
+            iterator = next;
+        }
+    }
+
 private:
     size_t Build() {
         if (free_items.empty()) {

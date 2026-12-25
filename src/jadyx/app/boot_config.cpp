@@ -578,6 +578,21 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                           " first");
                 continue;
             }
+            if (line.starts_with("texture_idle_s=") || line.starts_with("system_trim_free_mib=")) {
+                const bool idle = line.starts_with("texture_idle_s=");
+                const std::string_view value = std::string_view{line}.substr(line.find('=') + 1);
+                u32 parsed{};
+                const auto result =
+                    std::from_chars(value.data(), value.data() + value.size(), parsed);
+                if (result.ec == std::errc{} && result.ptr == value.data() + value.size() &&
+                    parsed <= (idle ? 3600U : 640U)) {
+                    (idle ? config.texture_idle_s : config.system_trim_free_mib) = parsed;
+                    WriteDiag("boot.cfg: " + line);
+                } else {
+                    WriteDiag("boot.cfg: IGNORED out of range " + line);
+                }
+                continue;
+            }
             if (line == "texture_age_by_time=0" || line == "texture_age_by_time=1") {
                 config.texture_age_by_time = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: idle textures kept for as many "} +

@@ -569,6 +569,7 @@ void TextureCacheRuntime::CompleteGcDownload(Image& image) {
     image.gc_readback.reset();
 }
 void TextureCacheRuntime::TickFrame() {
+    ++gc_frame;
     staging.TickFrame();
     color_feedback_frame_bytes = 0;
     {
@@ -692,6 +693,10 @@ std::optional<VideoCommon::TextureGcPolicy> TextureCacheRuntime::GetTextureGcPol
     if (level == CachePressure::Normal) {
         // Neither short of memory nor over the cap: nothing hurries.
         if (!over_texture_cap) {
+            if (const u32 idle = texture_idle_s.load(std::memory_order_relaxed); idle != 0) {
+                return IdleTexturePolicy(idle, frame_time.Microseconds(), pressure_snapshot,
+                                         gc_frame);
+            }
             return CachePressureController::Policy(level, second_pass);
         }
         level = CachePressure::Pressure;

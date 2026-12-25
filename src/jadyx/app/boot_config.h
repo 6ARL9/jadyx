@@ -728,6 +728,12 @@ struct BootConfig {
     /// "texture_age_by_time=1": short of memory, how long an unused texture stays counts in time
     /// and not in frames once a game runs under 30 fps (D3D12::SetTextureAgeByTime).
     bool texture_age_by_time{};
+    /// "texture_idle_s=N" (30-3600, 0 off): clean textures nobody used for N seconds go before
+    /// anything is short (D3D12::SetTextureIdleSeconds).
+    u32 texture_idle_s{};
+    /// "system_trim_free_mib=N" (0-640): free app memory at which the system empties the working
+    /// set; the textures give way before it (D3D12::SetSystemTrimFreeMib).
+    u32 system_trim_free_mib{};
     /// "provoking_by_index=1": flat inputs of the last vertex of each triangle through the order of
     /// the indices, instead of a generated geometry stage (D3D12::SetProvokingByIndex).
     bool provoking_by_index{};

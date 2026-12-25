@@ -40,6 +40,9 @@ constexpr u64 ALIGNMENT = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
 constexpr u64 LOW_FREE = 16_MiB;
 /// An empty heap is released after staying empty this many frames (one is kept).
 constexpr u64 EMPTY_FRAMES = 600;
+/// With less app memory free than this, sooner.
+constexpr u64 LEAN_FREE = 768_MiB;
+constexpr u64 LEAN_EMPTY_FRAMES = 120;
 constexpr u64 TRIM_EVERY = 60;
 
 /// Identifies the range token in a placed buffer's private data.
@@ -377,6 +380,9 @@ void BufferHeapPool::TickFrame() {
     const auto memory = device.QueryCacheMemoryPressure();
     // Short of memory: no empty heap is kept.
     const bool short_of_memory = !CanGrow(memory, 2 * HEAP_SIZE);
+    const u64 empty_frames = memory.app_limit != 0 && memory.AppFree() < LEAN_FREE
+                                 ? LEAN_EMPTY_FRAMES
+                                 : EMPTY_FRAMES;
     std::scoped_lock lock{state->mutex};
     bool kept = false;
     for (auto& block : state->blocks) {
@@ -386,7 +392,7 @@ void BufferHeapPool::TickFrame() {
             kept = true;
             continue;
         }
-        if (!short_of_memory && frame - block.empty_since < EMPTY_FRAMES) continue;
+        if (!short_of_memory && frame - block.empty_since < empty_frames) continue;
         block.heap.Reset();
         block.free_ranges.clear();
         block.spare = false;

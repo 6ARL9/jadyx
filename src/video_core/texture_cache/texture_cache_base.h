@@ -41,6 +41,7 @@
 #include "video_core/present_diag.h"
 #include "video_core/surface.h"
 #include "video_core/texture_cache/descriptor_table.h"
+#include "video_core/texture_cache/gc_walk.h"
 #include "video_core/texture_cache/image_base.h"
 #include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/image_view_base.h"
@@ -806,6 +807,10 @@ private:
     std::array<u64, 4> diag_gc{};
     /// Readbacks per frame the sparse heap pass may start for render targets it evicts.
     static constexpr size_t SPARSE_GC_DOWNLOADS = 2;
+    /// Where each walk of the texture GC goes on in the next frame.
+    GcWalk gc_sparse_walk;
+    GcWalk gc_walk;
+    GcWalk gc_aggressive_walk;
     u64 diag_sparse_evicted = 0;
     /// An image the GC evicted that the guest asks for again soon after is a reload: its
     /// upload is paid twice. Counts and bytes measure what a smarter eviction order could save.

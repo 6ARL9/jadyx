@@ -397,6 +397,7 @@ private:
     CacheMemorySnapshot pressure_snapshot{};
     bool pressure_sampled{};
     FrameTimeAverage frame_time;
+    u64 gc_frame{}; ///< frames so far, for the idle policy's turns
     std::chrono::steady_clock::time_point last_tick{};
     bool over_texture_cap{}; ///< texture heaps above texture_cap, sampled each frame
     u64 texture_cap{}; ///< this frame's cap: texture_memory_cap grown into the headroom

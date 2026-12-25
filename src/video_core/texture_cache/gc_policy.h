@@ -12,5 +12,9 @@ struct TextureGcPolicy {
     std::size_t iterations{};
     u64 time_budget_us{}; // zero = emergency/unbounded; preserves allocation recovery
     std::size_t max_downloads{};
+    /// Whether an image the GC visits and keeps uses up an iteration while nothing hurries. The
+    /// oldest images are often render targets, always kept then: with 4 iterations a frame the
+    /// walk saw the same 4 for a session of 2 h 48 min and evicted none of the textures behind.
+    bool count_kept{true};
 };
 }

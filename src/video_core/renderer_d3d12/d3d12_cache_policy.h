@@ -23,6 +23,15 @@ inline std::atomic<u32> texture_pressure_mib{768};
 inline void SetTexturePressureMib(u32 mib) {
     texture_pressure_mib.store(std::clamp<u32>(mib, 448, 1536), std::memory_order_relaxed);
 }
+/// Free app memory (MiB) at which the system starts to empty the app's working set (0: unknown; boot.cfg
+/// "system_trim_free_mib=N"). In 14 sessions of 3 games it took 150 to 1000 MiB away at once, over and
+/// over, whenever the app had less than about 320 MiB of its 5120 left, and hardly ever with more:
+/// each time the game then waited for tens of thousands of page faults, half a second and more.
+/// The Critical and Emergency levels move up with it, so the textures give way before.
+inline std::atomic<u32> system_trim_free_mib{0};
+inline void SetSystemTrimFreeMib(u32 mib) {
+    system_trim_free_mib.store(std::min<u32>(mib, 640), std::memory_order_relaxed);
+}
 /// GPU-thread-owned controller. Keep app and GPU domains separate; apply the worse pressure.
 /// Missing queries retain the preceding level instead of silently relaxing an emergency.
 class CachePressureController {
@@ -34,12 +43,16 @@ public:
             // ten seconds and exhausted 410 MiB of headroom before the old 256 MiB critical level
             // could evict the previous area's textures. Each level now starts 50% earlier.
             const u64 free = s.AppFree();
-            const u64 pressure = texture_pressure_mib.load(std::memory_order_relaxed) * MiB;
-            auto next = free <= 192*MiB ? CachePressure::Emergency :
-                        free <= 384*MiB ? CachePressure::Critical :
+            const u64 trim = system_trim_free_mib.load(std::memory_order_relaxed) * MiB;
+            const u64 emergency = std::max(192*MiB, trim);
+            const u64 critical = std::max(384*MiB, trim + 128*MiB);
+            const u64 pressure =
+                std::max(texture_pressure_mib.load(std::memory_order_relaxed) * MiB, critical);
+            auto next = free <= emergency ? CachePressure::Emergency :
+                        free <= critical ? CachePressure::Critical :
                         free <= pressure ? CachePressure::Pressure : CachePressure::Normal;
-            const u64 exit = app == CachePressure::Emergency ? 256*MiB :
-                             app == CachePressure::Critical ? 512*MiB : pressure + 128*MiB;
+            const u64 exit = app == CachePressure::Emergency ? emergency + 64*MiB :
+                             app == CachePressure::Critical ? critical + 128*MiB : pressure + 128*MiB;
             if (next >= app || free >= exit) app = next;
         }
         if (s.gpu_budget) {
@@ -106,6 +119,30 @@ inline void SetTextureAgeByTime(bool enabled) {
     }
     policy.iterations = static_cast<std::size_t>(policy.iterations * frame_us / REFERENCE_US);
     policy.time_budget_us = policy.time_budget_us * frame_us / REFERENCE_US;
+    return policy;
+}
+/// boot.cfg "texture_idle_s=N": clean textures nobody used for N seconds go although nothing is
+/// short yet, a few at a time. Free memory never stays free: the guest's went to disk to keep some,
+/// the textures grew into it, and in a session of Breath of the Wild they went from 770 to 1440
+/// MiB while the game's own memory in RAM went from 1765 to 800. 0: only under pressure.
+inline std::atomic<u32> texture_idle_s{0};
+inline void SetTextureIdleSeconds(u32 seconds) {
+    texture_idle_s.store(seconds == 0 ? 0 : std::clamp<u32>(seconds, 30, 3600),
+                         std::memory_order_relaxed);
+}
+/// The policy for that, one frame of every IDLE_EVERY. With this much free there is no use for the memory.
+constexpr u64 IDLE_PLENTY = 1280ULL * 1024 * 1024;
+constexpr u64 IDLE_EVERY = 8;
+[[nodiscard]] constexpr VideoCommon::TextureGcPolicy IdleTexturePolicy(u32 seconds, u64 frame_us,
+                                                                      const CacheMemorySnapshot& s,
+                                                                      u64 frame) {
+    // Before the first measure, as at 30 fps. Limits as for one long frame or a menu at 120.
+    frame_us = frame_us == 0 ? 33'334 : std::clamp<u64>(frame_us, 8'000, 250'000);
+    VideoCommon::TextureGcPolicy policy{false, false, u64{seconds} * 1'000'000 / frame_us, 4, 600, 0};
+    policy.count_kept = false;
+    if (frame % IDLE_EVERY != 0 || (s.app_limit != 0 && s.AppFree() > IDLE_PLENTY)) {
+        policy.iterations = 0;
+    }
     return policy;
 }
 /// The frame time PolicyForFrameTime follows: a slow average, so that one long frame (a load, a

@@ -33,6 +33,7 @@
 #include "video_core/texture_cache/blit_coverage.h"
 #include "video_core/texture_cache/formatter.h"
 #include "video_core/texture_cache/gc_policy.h"
+#include "video_core/texture_cache/gc_walk.h"
 #include "video_core/texture_cache/image_view_base.h"
 #include "video_core/texture_cache/samples_helper.h"
 #include "video_core/texture_cache/texture_cache_base.h"
@@ -177,7 +178,7 @@ void TextureCache<P>::RunGarbageCollector() {
     u64 time_budget_us = 0;
     bool backend_policy = false;
     bool sparse_only = false;
-    auto gc_start = std::chrono::steady_clock::time_point{};
+    bool count_kept = true;
     const auto Configure = [&](bool allow_aggressive) {
         high_priority_mode = total_used_memory >= expected_memory;
         aggressive_mode = allow_aggressive && total_used_memory >= critical_memory;
@@ -191,53 +192,50 @@ void TextureCache<P>::RunGarbageCollector() {
                 ticks_to_destroy = policy->min_age;
                 num_iterations = policy->iterations;
                 time_budget_us = policy->time_budget_us;
-                if (time_budget_us != 0 && gc_start == std::chrono::steady_clock::time_point{})
-                    gc_start = std::chrono::steady_clock::now();
                 downloads_left = policy->max_downloads;
+                // Under pressure with a time budget, the images kept do not use up the iterations
+                // either (TextureGcPolicy::count_kept).
+                count_kept = time_budget_us == 0 || (!high_priority_mode && policy->count_kept);
             }
         }
     };
+    using VideoCommon::GcVisit;
     const auto Cleanup = [this, &num_iterations, &high_priority_mode, &aggressive_mode,
-                          &downloads_left, &time_budget_us, &backend_policy, &gc_start,
+                          &downloads_left, &backend_policy, &count_kept,
                           &sparse_only](ImageId image_id) {
-        if (num_iterations == 0 || (time_budget_us != 0 &&
-            std::chrono::steady_clock::now() - gc_start >= std::chrono::microseconds{time_budget_us})) {
-            return true;
+        if (num_iterations == 0) {
+            return GcVisit::Stop;
         }
         if constexpr (requires(const Image& image) { runtime.InSparseHeap(image); }) {
             if (sparse_only && !runtime.InSparseHeap(slot_images[image_id])) {
-                return false;
+                return GcVisit::Kept;
             }
         }
-        // Under pressure with a time budget, the images kept do not use up the iterations: the
-        // oldest entries are often render targets that stay, and counting them held the walk on
-        // the same few each frame, never reaching the clean textures behind them.
-        const bool count_kept = time_budget_us == 0 || !high_priority_mode;
         if (count_kept) --num_iterations;
         auto& image = slot_images[image_id];
         if (True(image.flags & ImageFlagBits::IsDecoding)) {
-            return false;
+            return GcVisit::Kept;
         }
         if (!aggressive_mode && image.gc_keep_until > frame_tick) {
             ++diag_reload_kept;
-            return false;
+            return GcVisit::Kept;
         }
         if (!aggressive_mode && image.guest_size_bytes >= LARGE_IMAGE_BYTES &&
             lru_cache.Tick(image.lru_index) +
                     gc_large_keep_frames.load(std::memory_order_relaxed) >
                 frame_tick) {
             ++diag_large_kept;
-            return false;
+            return GcVisit::Kept;
         }
         const bool must_download = IsDownloadable(image) && False(image.flags & ImageFlagBits::BadOverlap);
         if ((!aggressive_mode && True(image.flags & ImageFlagBits::CostlyLoad)) ||
             (!high_priority_mode && !sparse_only && must_download)) {
             ++diag_gc[must_download ? 2 : 3];
-            return false;
+            return GcVisit::Kept;
         }
         if (must_download && downloads_left == 0) {
             ++diag_gc[2];
-            return false;
+            return GcVisit::Kept;
         }
         if (!count_kept) --num_iterations;
         ++diag_gc[0];
@@ -255,7 +253,7 @@ void TextureCache<P>::RunGarbageCollector() {
                 runtime.CompleteGcDownload(image);
             }) {
                 typename P::AsyncBuffer map{};
-                if (!runtime.PrepareGcDownload(image, copies, map)) return false;
+                if (!runtime.PrepareGcDownload(image, copies, map)) return GcVisit::Kept;
                 {
                     const VideoCore::FrameTrace::ScopedSpan trace_swizzle{
                         VideoCore::FrameTrace::Event::TextureGcSwizzle, image.gpu_addr};
@@ -294,7 +292,7 @@ void TextureCache<P>::RunGarbageCollector() {
             num_iterations >>= 1;
             high_priority_mode = false;
         }
-        return false;
+        return GcVisit::Evicted;
     };
     Configure(false);
     if constexpr (requires { runtime.HasSparseHeaps(); }) {
@@ -305,7 +303,7 @@ void TextureCache<P>::RunGarbageCollector() {
             const size_t downloads = downloads_left;
             sparse_only = true;
             downloads_left = SPARSE_GC_DOWNLOADS;
-            lru_cache.ForEachItemBelow(frame_tick - ticks_to_destroy, Cleanup);
+            gc_sparse_walk.Run(lru_cache, frame_tick - ticks_to_destroy, time_budget_us / 4, Cleanup);
             sparse_only = false;
             num_iterations = iterations;
             downloads_left = downloads;
@@ -314,12 +312,13 @@ void TextureCache<P>::RunGarbageCollector() {
     if constexpr (requires(Image& image) { runtime.RelocateImage(image); }) {
         CompactSparseHeaps();
     }
-    if (frame_tick >= ticks_to_destroy)
-        lru_cache.ForEachItemBelow(frame_tick - ticks_to_destroy, Cleanup);
+    // Each walk has a time of its own: sharing one, the first took it all and the others none.
+    if (num_iterations != 0 && frame_tick >= ticks_to_destroy)
+        gc_walk.Run(lru_cache, frame_tick - ticks_to_destroy, time_budget_us / 2, Cleanup);
     if (backend_policy || total_used_memory >= critical_memory) {
         Configure(true);
         if (aggressive_mode && frame_tick >= ticks_to_destroy)
-            lru_cache.ForEachItemBelow(frame_tick - ticks_to_destroy, Cleanup);
+            gc_aggressive_walk.Run(lru_cache, frame_tick - ticks_to_destroy, time_budget_us, Cleanup);
     }
 }
 

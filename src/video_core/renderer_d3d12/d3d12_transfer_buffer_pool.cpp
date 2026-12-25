@@ -176,6 +176,9 @@ void TransferBufferPool::TrimStale(bool emergency) {
     } else {
         TrimUnusedSince(oldest, MAX_POOLED_BYTES);
     }
+    // Only Trim did this, and short of memory TrimStale is called instead: Tears of the Kingdom
+    // kept 7 heaps, 224 MiB, for 1 to 5 MiB of buffers for as long as it was short of memory.
+    heaps.TickFrame();
 }
 
 void TransferBufferPool::TrimUnusedSince(u64 tick, u64 budget) {
