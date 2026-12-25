@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include "common/cpu_features.h"
 #include "common/cpu_wait.h"
 #include "common/logging.h"
@@ -105,6 +106,11 @@ void CoreTiming::Initialize(std::function<void()>&& on_thread_init_) {
     checkpoint_clock_origin = 0;
     guest_clock.SetPercent(0, 100);
     guest_clock.Reset();
+    {
+        std::scoped_lock lock{guest_frames.mutex};
+        guest_frames.help = {};
+        guest_frames.last_interval = 0;
+    }
     checkpoint_gpu_origin = 0;
     checkpoint_resume_pending = false;
     on_thread_init = std::move(on_thread_init_);
@@ -293,11 +299,52 @@ u64 CoreTiming::RawClockTicks() const {
     return is_multicore ? Common::g_wall_clock.GetCNTPCT() - checkpoint_clock_origin : Common::WallClock::CPUTickToCNTPCT(cpu_ticks);
 }
 
+void CoreTiming::SetFrameRateHelp(const FrameRateHelp::Rules& rules) {
+    std::scoped_lock lock{guest_frames.mutex};
+    guest_frames.rules = rules;
+}
+
 void CoreTiming::SetGuestClockPercent(u32 percent) {
+    {
+        std::scoped_lock lock{guest_frames.mutex};
+        guest_frames.base_percent = percent;
+    }
     guest_clock.SetPercent(RawClockTicks(), percent);
 }
 
-void CoreTiming::OnGuestFrame(s32 swap_interval) {
+void CoreTiming::OnGuestFrame(s32 swap_interval, u64 drawing_idle_us, u64 game_wait_us) {
+    {
+        std::scoped_lock lock{guest_frames.mutex};
+        GuestFrames& frames = guest_frames;
+        const u64 raw = RawClockTicks();
+        const auto part = [&](u64 raw_us, u64 total, u64& last) {
+            const u64 other = total - std::exchange(last, total);
+            return static_cast<u32>(raw_us - (std::min)(other, raw_us));
+        };
+        const u64 frame_us = (raw - std::exchange(frames.last_raw, raw)) * 1000 /
+                             GuestClock::TICKS_PER_MS;
+        const u32 drawing_us = part(frame_us, drawing_idle_us, frames.last_drawing_idle_us);
+        const u32 game_us = part(frame_us, game_wait_us, frames.last_game_wait_us);
+        if (frames.rules.Enabled()) {
+            if (swap_interval != frames.last_interval && frames.last_interval != 0) {
+                LOG_INFO(Core_Timing,
+                         "Frame rate help: the game went from {} vsyncs a frame to {} after {} "
+                         "frames, {} of them helped; the longest stage takes {:.1f} ms; {} of {} "
+                         "frames helped so far",
+                         frames.last_interval, swap_interval, frames.help.Frames(),
+                         frames.help.Helped(), frames.help.WorkUs() / 1000.0,
+                         frames.helped_frames, frames.total_frames);
+            }
+            const u32 percent = frames.help.OnFrame(
+                frames.rules, frames.base_percent,
+                static_cast<u32>((std::max)(swap_interval, 0)),
+                static_cast<u32>((std::min)(frame_us, u64{1'000'000})), drawing_us, game_us);
+            ++frames.total_frames;
+            frames.helped_frames += percent != frames.base_percent;
+            guest_clock.SetPercent(raw, percent);
+        }
+        frames.last_interval = swap_interval;
+    }
     if (guest_clock.HasFrameBudget()) {
         const bool follows = guest_clock_follows_interval.load(std::memory_order_relaxed);
         guest_clock.OnFrame(RawClockTicks(),

@@ -21,6 +21,7 @@ add_library(core STATIC
     game_settings.h
     core_timing.cpp
     core_timing.h
+    frame_rate_help.h
     guest_clock.h
     cpu_manager.cpp
     cpu_manager.h

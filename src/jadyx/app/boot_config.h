@@ -12,6 +12,7 @@
 #include "common/wake_flag.h"
 #include "common/windows/cpu_pin.h"
 #include "core/file_sys/actor_distance.h"
+#include "core/frame_rate_help.h"
 #include "core/hle/kernel/core_lending.h"
 #include "jadyx/app/boot_renderer_decls.h"
 #include "jadyx/input/uwp_input.h"
@@ -496,6 +497,9 @@ struct BootConfig {
     /// "guest_clock_follow_interval=1": that budget goes by the frame rate the game asks for, so a
     /// game that chose 20 fps for a while can go back to 30 (CoreTiming::SetGuestClockFollowsInterval).
     bool guest_clock_follow_interval{};
+    /// "guest_clock_help=A,B" (50-100 each, 0 off): the counter's percent while a game that chose
+    /// 20 fps could do 30, and while its frames only just fit 30 (Core::Timing::FrameRateHelp).
+    Core::Timing::FrameRateHelp::Rules guest_clock_help{};
     /// "actor_distance=animals,enemies,objects": percents (100-300) of the distance at which Breath
     /// of the Wild shows each kind of actor (FileSys::ActorDistance).
     /// "actor_first_px=animals,enemies,objects": also so far that an actor is no taller than that

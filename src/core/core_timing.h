@@ -23,6 +23,7 @@
 #include "common/common_types.h"
 #include "common/thread.h"
 #include "common/cpu_features.h"
+#include "core/frame_rate_help.h"
 #include "core/guest_clock.h"
 
 namespace Core::Timing {
@@ -183,8 +184,13 @@ public:
         guest_clock_follows_interval.store(enabled, std::memory_order_relaxed);
     }
 
-    /// The guest queued a frame, to stay up for swap_interval vsyncs. Any thread.
-    void OnGuestFrame(s32 swap_interval);
+    /// How the counter helps a game with a dynamic vsync keep the faster rate (FrameRateHelp).
+    void SetFrameRateHelp(const FrameRateHelp::Rules& rules);
+
+    /// The guest queued a frame, to stay up for swap_interval vsyncs. The two totals only grow:
+    /// microseconds the thread that draws has had nothing to do, and the game has waited for a
+    /// free framebuffer. Any thread.
+    void OnGuestFrame(s32 swap_interval, u64 drawing_idle_us, u64 game_wait_us);
 
     /// Returns the current GPU tick value.
     u64 GetGPUTicks() const;
@@ -239,6 +245,18 @@ private:
     /// The guest's counter: it stays continuous when the percent changes and across a Pulse resume.
     GuestClock guest_clock;
     std::atomic<bool> guest_clock_follows_interval{};
+    struct GuestFrames {
+        std::mutex mutex;
+        FrameRateHelp help;
+        FrameRateHelp::Rules rules;
+        u32 base_percent{100};
+        u64 last_raw{};
+        u64 last_drawing_idle_us{};
+        u64 last_game_wait_us{};
+        s32 last_interval{};
+        u64 total_frames{};
+        u64 helped_frames{};
+    } guest_frames;
 
     [[nodiscard]] u64 RawClockTicks() const;
 };

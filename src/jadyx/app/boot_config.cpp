@@ -480,6 +480,29 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 }
                 continue;
             }
+            if (line.starts_with("guest_clock_help=")) {
+                const std::string_view value = std::string_view{line}.substr(17);
+                const char* const end = value.data() + value.size();
+                Core::Timing::FrameRateHelp::Rules rules{};
+                const auto first = std::from_chars(value.data(), end, rules.slower_percent);
+                const bool pair = first.ec == std::errc{} && first.ptr != end && *first.ptr == ',';
+                const auto second = pair ? std::from_chars(first.ptr + 1, end, rules.near_percent)
+                                         : first;
+                const auto sound = [](u32 percent) { return percent >= 40 && percent <= 100; };
+                if (value == "0") {
+                    config.guest_clock_help = {};
+                    WriteDiag("boot.cfg: guest clock helps no frame rate");
+                } else if (pair && second.ec == std::errc{} && second.ptr == end &&
+                           sound(rules.slower_percent) && sound(rules.near_percent)) {
+                    config.guest_clock_help = rules;
+                    WriteDiag("boot.cfg: guest clock at " + std::to_string(rules.slower_percent) +
+                              " % while a game at a slower rate could do better, " +
+                              std::to_string(rules.near_percent) + " % while it only just does");
+                } else {
+                    WriteDiag("boot.cfg: invalid guest_clock_help (0 or 40-100,40-100), ignored");
+                }
+                continue;
+            }
             if (line == "guest_clock_follow_interval=0" || line == "guest_clock_follow_interval=1") {
                 config.guest_clock_follow_interval = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: guest clock lateness forgotten when the game "

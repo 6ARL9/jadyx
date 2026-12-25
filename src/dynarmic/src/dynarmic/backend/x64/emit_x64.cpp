@@ -367,14 +367,13 @@ EmitX64::BlockDescriptor EmitX64::RegisterBlock(const IR::LocationDescriptor& de
 }
 
 void EmitX64::Patch(const IR::LocationDescriptor& target_desc, CodePtr target_code_ptr) {
-    const auto it = patch_information.find(target_desc);
-    if (it == patch_information.end()) {
+    if (!patch_information.Contains(target_desc.Value())) {
         return; // No incoming links: do not allocate four empty patch lists for this block.
     }
     const CodePtr save_code_ptr = code.getCurr();
-    for (const PatchSite site : it->second) {
-        ApplyPatch(site, target_desc, target_code_ptr);
-    }
+    patch_information.ForEach(target_desc.Value(), [&](std::uint64_t site) {
+        ApplyPatch(PatchSite{site}, target_desc, target_code_ptr);
+    });
     code.SetCodePtr(save_code_ptr);
 }
 
@@ -404,7 +403,7 @@ void EmitX64::AddPatchSite(const IR::LocationDescriptor& target_desc, PatchKind 
 }
 
 void EmitX64::AddPatchSite(const IR::LocationDescriptor& target_desc, PatchSite site) {
-    patch_information[target_desc].push_back(site);
+    patch_information.Add(target_desc.Value(), site.Bits());
 }
 
 void EmitX64::Unpatch(const IR::LocationDescriptor& target_desc) {
@@ -415,7 +414,7 @@ void EmitX64::ClearCache() {
     // Replaced rather than cleared: clear() keeps every bucket, tens of MiB a cache that has
     // compiled a large game, which a clear to give memory back would not return.
     block_descriptors = decltype(block_descriptors){};
-    patch_information = decltype(patch_information){};
+    patch_information.Clear();
 
     PerfMapClear();
 }

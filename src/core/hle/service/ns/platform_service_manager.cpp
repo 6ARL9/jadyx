@@ -8,6 +8,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <vector>
 #include <boost/container/static_vector.hpp>
 
@@ -85,25 +86,18 @@ struct IPlatformServiceManager::Impl {
     // Automatically populated based on shared_fonts dump or system archives.
     // 6 builtin fonts + extra 2 for whatever may come after
     boost::container::static_vector<FontRegion, 8> shared_font_regions;
-    /// Backing memory for the shared font data
-    std::array<u8, SHARED_FONT_MEM_SIZE> shared_font;
+    /// Set once the fonts are in the kernel's shared memory.
+    std::once_flag written;
 };
 
-/// Decrypted shared fonts, built once and shared by pl:s and pl:u: each copy is 17 MiB.
-std::shared_ptr<IPlatformServiceManager::Impl> IPlatformServiceManager::LoadSharedFonts(
-    Core::System& system) {
-    static std::mutex mutex;
-    static std::weak_ptr<Impl> loaded;
-    std::scoped_lock lock{mutex};
-    if (auto fonts = loaded.lock()) {
-        return fonts;
-    }
-    auto fonts = std::make_shared<Impl>();
+namespace {
+/// Calls visit(words) with each shared font, as the console stores it (big endian words).
+template <typename Visit>
+void ForEachSharedFont(Core::System& system, Visit&& visit) {
     auto& fsc = system.GetFileSystemController();
 
     // Attempt to load shared font data from disk
     const auto* nand = fsc.GetSystemNANDContents();
-    std::size_t offset = 0;
     // Rebuild shared fonts from data ncas or synthesize
     for (auto& font : SHARED_FONTS) {
         FileSys::VirtualFile romfs;
@@ -137,11 +131,30 @@ std::shared_ptr<IPlatformServiceManager::Impl> IPlatformServiceManager::LoadShar
         // We need to be BigEndian as u32s for the xor encryption
         std::transform(font_data_u32.begin(), font_data_u32.end(), font_data_u32.begin(),
                        Common::swap32);
-        // Font offset and size do not account for the header
-        const FontRegion region{u32(offset + 8), u32((font_data_u32.size() * sizeof(u32)) - 8)};
-        DecryptSharedFont(font_data_u32, fonts->shared_font, offset);
-        fonts->shared_font_regions.push_back(region);
+        visit(font_data_u32);
     }
+}
+} // Anonymous namespace
+
+/// Where each shared font goes, worked out once and shared by pl:s and pl:u. The fonts themselves
+/// are written when a game asks for them: a copy kept in case one did took 17 MiB in every game.
+std::shared_ptr<IPlatformServiceManager::Impl> IPlatformServiceManager::LoadSharedFonts(
+    Core::System& system) {
+    static std::mutex mutex;
+    static std::weak_ptr<Impl> loaded;
+    std::scoped_lock lock{mutex};
+    if (auto fonts = loaded.lock()) {
+        return fonts;
+    }
+    auto fonts = std::make_shared<Impl>();
+    std::size_t offset = 0;
+    ForEachSharedFont(system, [&](const std::vector<u32>& words) {
+        const std::size_t size = words.size() * sizeof(u32);
+        // Font offset and size do not account for the header
+        fonts->shared_font_regions.push_back(
+            {static_cast<u32>(offset + 8), static_cast<u32>(size - 8)});
+        offset += size;
+    });
     loaded = fonts;
     return fonts;
 }
@@ -199,7 +212,12 @@ Result IPlatformServiceManager::GetSharedMemoryAddressOffset(Out<u32> out_shared
 }
 
 void IPlatformServiceManager::PulseFillSharedFont() {
-    std::memcpy(kernel.GetFontSharedMem().GetPointer(), impl->shared_font.data(), impl->shared_font.size());
+    const std::span<u8> memory{kernel.GetFontSharedMem().GetPointer(), SHARED_FONT_MEM_SIZE};
+    std::memset(memory.data(), 0, memory.size());
+    std::size_t offset = 0;
+    ForEachSharedFont(system, [&](const std::vector<u32>& words) {
+        DecryptSharedFont(words, memory, offset);
+    });
 }
 
 Result IPlatformServiceManager::GetSharedMemoryNativeHandle(OutCopyHandle<Kernel::KSharedMemory> out_shared_memory_native_handle) {
@@ -207,7 +225,7 @@ Result IPlatformServiceManager::GetSharedMemoryNativeHandle(OutCopyHandle<Kernel
     LOG_DEBUG(Service_NS, "called");
 
     // Create shared font memory object
-    std::memcpy(kernel.GetFontSharedMem().GetPointer(), impl->shared_font.data(), impl->shared_font.size());
+    std::call_once(impl->written, [this] { PulseFillSharedFont(); });
 
     // FIXME: this shouldn't belong to the kernel
     *out_shared_memory_native_handle = &kernel.GetFontSharedMem();

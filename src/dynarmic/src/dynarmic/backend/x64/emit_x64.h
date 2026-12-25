@@ -24,6 +24,7 @@
 #include "dynarmic/backend/x64/xbyak.h"
 #include "dynarmic/mcl/bit.hpp"
 #include "dynarmic/backend/exception_handler.h"
+#include "dynarmic/backend/x64/link_table.h"
 #include "dynarmic/backend/x64/reg_alloc.h"
 #include "dynarmic/common/fp/fpcr.h"
 #include "dynarmic/ir/location_descriptor.h"
@@ -130,6 +131,9 @@ public:
             : bits{reinterpret_cast<std::uint64_t>(location)
                    | (static_cast<std::uint64_t>(stub_offset) << STUB_SHIFT)
                    | (static_cast<std::uint64_t>(kind) << KIND_SHIFT)} {}
+        explicit PatchSite(std::uint64_t bits_) noexcept
+            : bits{bits_} {}
+        [[nodiscard]] std::uint64_t Bits() const noexcept { return bits; }
         [[nodiscard]] PatchKind Kind() const noexcept { return static_cast<PatchKind>(bits >> KIND_SHIFT); }
         [[nodiscard]] CodePtr Location() const noexcept {
             return reinterpret_cast<CodePtr>(bits & ((std::uint64_t{1} << STUB_SHIFT) - 1));
@@ -144,8 +148,6 @@ public:
         std::uint64_t bits;
     };
     static_assert(sizeof(PatchSite) == sizeof(std::uint64_t));
-    /// Most blocks are linked from one site, so one is inline.
-    using PatchInformation = boost::container::small_vector<PatchSite, 1>;
     void AddPatchSite(const IR::LocationDescriptor& target_desc, PatchKind kind);
     void AddPatchSite(const IR::LocationDescriptor& target_desc, PatchSite site);
     /// Points every site linked to `target_desc` at `target_code_ptr`, or unlinks them (nullptr).
@@ -162,7 +164,7 @@ public:
     BlockOfCode& code;
     ExceptionHandler exception_handler;
     ::Common::unordered_map<IR::LocationDescriptor, BlockDescriptor> block_descriptors;
-    ::Common::unordered_map<IR::LocationDescriptor, PatchInformation> patch_information;
+    LinkTable patch_information;  ///< Sites by the block they lead to.
 
     // We need materialized protected members
     friend class A64EmitX64;

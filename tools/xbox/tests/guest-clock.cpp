@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Guest clock gate: the counter never goes back, keeps its percent, hides one late frame and not
 // a run of them, and catches no reader with a slot half written.
+#include "core/frame_rate_help.h"
 #include "core/guest_clock.h"
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -102,6 +104,56 @@ int main() try {
         Expect(!clock.OnFrame(now, 3), "a lower rate forgets nothing");
     }
     {
+        // A game that measures its longest stage by the counter: three frames over 31 ms and it
+        // asks for 3 vsyncs, thirty under 22 and it asks for 2. Seconds of 60 at the slower rate.
+        using Core::Timing::FrameRateHelp;
+        struct Result { double slow; double felt; u32 falls; };
+        const auto play = [](FrameRateHelp::Rules rules, auto&& work_ms) {
+            FrameRateHelp help;
+            u32 interval = 2, late = 0, quick = 0, percent = 90, falls = 0;
+            double now = 0.0, slow = 0.0, felt = 0.0;
+            while (now < 60'000.0) {
+                const double work = work_ms(now);
+                const double frame = (std::max)(work, interval * 1000.0 / 60.0);
+                const double measured = work * percent / 100.0;
+                now += frame;
+                slow += interval == 3 ? frame : 0.0;
+                felt += interval * 1000.0 / 60.0; // the game's own time goes on by this
+                late = measured > 31.0 ? late + 1 : 0;
+                quick = measured < 22.0 ? quick + 1 : 0;
+                if (interval == 2 && late >= 3) { interval = 3; late = quick = 0; ++falls; }
+                if (interval == 3 && quick >= 30) { interval = 2; late = quick = 0; }
+                percent = help.OnFrame(rules, 90, interval, static_cast<u32>(frame * 1000),
+                                       static_cast<u32>(work * 1000), 5000);
+            }
+            return Result{slow / 1000.0, felt / now, falls};
+        };
+        constexpr FrameRateHelp::Rules help{.slower_percent = 50, .near_percent = 75};
+        // A heavy second in the tenth, then work that fits but does not read as short.
+        const auto stuck = [](double now) { return now > 10'000 && now < 11'000 ? 48.0 : 30.0; };
+        Expect(play({}, stuck).slow > 45.0, "without help it stays at 20 fps for good");
+        const Result freed = play(help, stuck);
+        Expect(freed.slow < 4.0 && freed.falls < 4, "with it, back in seconds");
+        // 45 ms of work fit nowhere: the game is told so and keeps its pace.
+        const auto heavy = [](double now) { return now < 5'000 ? 25.0 : 45.0; };
+        const Result still = play(help, heavy);
+        Expect(still.slow > 50.0 && still.felt > 0.98, "too much work is not hidden");
+        Expect(play(help, [](double) { return 20.0; }).falls == 0, "light work changes nothing");
+        // It falls whatever it reads: left alone for longer each time.
+        FrameRateHelp stubborn;
+        u32 helped = 0;
+        for (u32 i = 0; i < 200; ++i) stubborn.OnFrame(help, 90, 2, 33'333, 30'000, 5000);
+        for (u32 i = 0; i < 6000; ++i) {
+            const u32 interval = i % 40 < 35 ? 3 : 2;
+            helped += stubborn.OnFrame(help, 90, interval, interval * 16'667, 30'000, 5000) == 50;
+        }
+        Expect(helped < 200, "a game that keeps falling is left alone");
+        FrameRateHelp steady;
+        for (u32 i = 0; i < 2000; ++i)
+            Expect(steady.OnFrame(help, 90, 3, 50'000, 20'000, 5000) == 90, "20 fps of its own");
+        Expect(FrameRateHelp{}.OnFrame({}, 85, 2, 33'000, 1, 1) == 85, "off");
+    }
+    {
         GuestClock clock;
         clock.Reset(700 * MS, 300 * MS);
         Expect(clock.Scale(710 * MS) == 310 * MS, "rebased");
@@ -131,6 +183,7 @@ int main() try {
         Expect(!bad, "a reader saw a torn clock");
     }
     std::cout << "PASS guest clock: percent, one late frame, sustained lateness, back to 30 fps, "
+                 "help to get there, "
                  "loading, rebase, concurrent readers\n";
     return 0;
 } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

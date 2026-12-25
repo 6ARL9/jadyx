@@ -269,6 +269,9 @@ void Owner::Warm(const Progress& progress, std::size_t code_budget) {
 
 void Owner::ReleaseLoaded() {
     auto& p = profile;
+    if (p.loaded.empty()) {
+        p.catalog.reset(); // A core without a profile held the whole index: 24 MiB for a large game.
+    }
     if (p.released || p.loaded.empty()) {
         return;
     }

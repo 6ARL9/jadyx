@@ -154,6 +154,7 @@ void ApplyGameGraphics(Core::System& system, const BootConfig& config, const Gam
     system.CoreTiming().SetGuestClockPercent(clock_percent);
     system.CoreTiming().SetGuestClockFrameBudget(config.guest_clock_frame_ms);
     system.CoreTiming().SetGuestClockFollowsInterval(config.guest_clock_follow_interval);
+    system.CoreTiming().SetFrameRateHelp(config.guest_clock_help);
     VideoCore::SetTinyReadsExact(config.tiny_reads_exact);
     const bool exact_gpu_reads = config.exact_gpu_reads.value_or(game.exact_gpu_reads);
     VideoCore::SetExactGpuReads(exact_gpu_reads);

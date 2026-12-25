@@ -571,7 +571,9 @@ Status BufferQueueProducer::QueueBuffer(s32 slot, const QueueBufferInput& input,
         core->buffer_has_been_queued = true;
         core->SignalDequeueCondition();
         VideoCore::Perf::Add(VideoCore::Perf::Counter::GuestFramesQueued, 1);
-        service_context.kernel.System().CoreTiming().OnGuestFrame(swap_interval);
+        service_context.kernel.System().CoreTiming().OnGuestFrame(
+            swap_interval, VideoCore::Perf::ReadCounter(VideoCore::Perf::Counter::GpuThreadIdleUs),
+            VideoCore::Perf::ReadCounter(VideoCore::Perf::Counter::GuestDequeueWaitUs));
         // A core skips the flush check of reads inside the area its last one checked. Once a frame
         // it checks again: the GPU may have written there since, for a game that reads nothing
         // else in between.
