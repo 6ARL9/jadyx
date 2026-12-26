@@ -183,9 +183,10 @@ std::atomic<bool> image_recycle{false};
 
 constexpr u64 RECYCLED_IMAGE_BYTES = 48ULL << 20;
 constexpr u64 RECYCLED_IMAGE_MAX = 4ULL << 20;
-/// Over the texture cap or short of memory: only small ones (render targets of effects).
-constexpr u64 RECYCLED_SMALL_BYTES = 8ULL << 20;
-constexpr u64 RECYCLED_SMALL_MAX = 256ULL << 10;
+/// Over the texture cap or short of memory: only small ones (render targets of effects, and the
+/// 260x260 pieces of ground of Tears of the Kingdom, 576 KiB each and dozens a second).
+constexpr u64 RECYCLED_SMALL_BYTES = 24ULL << 20;
+constexpr u64 RECYCLED_SMALL_MAX = 704ULL << 10;
 constexpr size_t RECYCLED_IMAGE_ENTRIES = 1024;
 constexpr u64 RECYCLED_IMAGE_FRAMES = 300;
 
@@ -591,12 +592,13 @@ void TextureCacheRuntime::TickFrame() {
             last_census = now;
             LOG_INFO(Render, "D3D12: {}", texture_allocator.Report());
             LOG_INFO(Render, "D3D12: texture memory: pressure {}, over cap {}, cap {} MiB, "
-                     "app {}/{} MiB, gpu {}/{} MiB, frames {} ms apart",
+                     "app {}/{} MiB, gpu {}/{} MiB, frames {} ms apart, unused ones go after {} ms",
                      static_cast<int>(pressure_level), over_texture_cap,
                      texture_cap / 1_MiB,
                      pressure_snapshot.app_used / 1_MiB, pressure_snapshot.app_limit / 1_MiB,
                      pressure_snapshot.gpu_used / 1_MiB, pressure_snapshot.gpu_budget / 1_MiB,
-                     frame_time.Microseconds() / 1000);
+                     frame_time.Microseconds() / 1000,
+                     unused_frames * frame_time.Microseconds() / 1000);
             LOG_INFO(Render, "D3D12: {}", texture_allocator.Census(6));
         }
     }
@@ -667,6 +669,9 @@ void TextureCacheRuntime::TickFrame() {
     pressure_sampled = false;
 }
 std::optional<VideoCommon::TextureGcPolicy> TextureCacheRuntime::GetTextureGcPolicy(bool second_pass) {
+    if (!second_pass) {
+        unused_frames = 0;
+    }
     if (!second_pass && !pressure_sampled) {
         pressure_sampled = true;
         pressure_snapshot = device.QueryCacheMemoryPressure();
@@ -688,10 +693,23 @@ std::optional<VideoCommon::TextureGcPolicy> TextureCacheRuntime::GetTextureGcPol
     // Over the texture cap the clean textures nobody sampled for a while go before the app runs
     // short: they decode again from guest memory when used, and render targets are kept.
     CachePressure level = pressure_level;
-    const auto for_frame_time = [this](const VideoCommon::TextureGcPolicy& policy) {
-        return texture_age_by_time.load(std::memory_order_relaxed)
-                   ? PolicyForFrameTime(policy, frame_time.Microseconds())
-                   : policy;
+    const auto for_frame_time = [this](VideoCommon::TextureGcPolicy policy) {
+        if (texture_age_by_time.load(std::memory_order_relaxed)) {
+            policy = PolicyForFrameTime(policy, frame_time.Microseconds());
+        }
+        // An Emergency, or a GPU budget that runs out, takes what it can at once.
+        if (texture_evict_by_need.load(std::memory_order_relaxed) &&
+            pressure_level < CachePressure::Emergency && pressure_snapshot.app_limit != 0 &&
+            (pressure_snapshot.gpu_budget == 0 ||
+             pressure_snapshot.gpu_used < pressure_snapshot.gpu_budget / 5 * 4)) {
+            const u64 line = texture_memory_line.load(std::memory_order_relaxed);
+            policy = PolicyForNeed(
+                policy, pressure_snapshot.AppFree(),
+                line != 0 ? line : u64{texture_pressure_mib.load(std::memory_order_relaxed)} << 20,
+                frame_time.Microseconds());
+        }
+        unused_frames = policy.min_age;
+        return policy;
     };
     // Yielding to the guest: below Critical the yield's shorter age applies, over the cap or not.
     if (level < CachePressure::Critical && texture_yield.load(std::memory_order_relaxed)) {

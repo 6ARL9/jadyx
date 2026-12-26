@@ -400,6 +400,7 @@ private:
     u64 gc_frame{}; ///< frames so far, for the idle policy's turns
     std::chrono::steady_clock::time_point last_tick{};
     bool over_texture_cap{}; ///< texture heaps above texture_cap, sampled each frame
+    u64 unused_frames{};     ///< without use until the last pass dropped one; 0 with memory to spare
     u64 texture_cap{}; ///< this frame's cap: texture_memory_cap grown into the headroom
     std::vector<bool> sparse_heaps; ///< by heap index, refreshed each GC frame over the cap
     bool has_sparse_heaps{};

@@ -124,5 +124,20 @@ int main() {
         for (int i = 0; i < 80; ++i) time.Frame(140'000);
         assert(time.Microseconds() > 135'000);
     }
+    // By need: 30 s with nothing missing, half for each 64 MiB, and never sooner than the policy.
+    static_assert(UnusedTimeForNeed(0) == 30'000'000 && UnusedTimeForNeed(32*MiB) == 22'500'000);
+    static_assert(UnusedTimeForNeed(64*MiB) == 15'000'000 && UnusedTimeForNeed(128*MiB) == 7'500'000);
+    for (u64 missing = 0; missing < 700; ++missing) {
+        assert(UnusedTimeForNeed((missing + 1)*MiB) <= UnusedTimeForNeed(missing*MiB));
+        assert(UnusedTimeForNeed((missing + 1)*MiB) * 100 >= UnusedTimeForNeed(missing*MiB) * 97);
+    }
+    {
+        const auto critical = CachePressureController::Policy(CachePressure::Critical, true);
+        const auto calm = PolicyForNeed(critical, 600*MiB, 576*MiB, 50'000);
+        assert(calm.min_age == 600 && calm.iterations == critical.iterations);
+        assert(PolicyForNeed(critical, 480*MiB, 576*MiB, 50'000).min_age == 225);
+        assert(PolicyForNeed(critical, 100*MiB, 576*MiB, 33'334).min_age == critical.min_age);
+        assert(PolicyForNeed(critical, 0, 576*MiB, 0).min_age == critical.min_age);
+    }
     std::cout << "PASS: independent domains, app/GPU budget exhaustion, hysteresis, query failure, overflow, emergency recovery policy, headroom texture cap and ages by time\n";
 }

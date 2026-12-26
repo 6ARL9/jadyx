@@ -638,6 +638,13 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                                                       : "frames whatever the speed"));
                 continue;
             }
+            if (line == "texture_evict_by_need=0" || line == "texture_evict_by_need=1") {
+                config.texture_evict_by_need = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: short of memory, unused textures go "} +
+                          (config.texture_evict_by_need ? "sooner the more is missing"
+                                                        : "after two seconds"));
+                continue;
+            }
             if (line.starts_with("texture_large_keep_s=")) {
                 config.texture_large_keep_s = (std::min)(
                     static_cast<u32>(std::strtoul(line.c_str() + 21, nullptr, 10)), 600u);

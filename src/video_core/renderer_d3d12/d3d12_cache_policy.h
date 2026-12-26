@@ -134,6 +134,31 @@ inline void SetTextureAgeByTime(bool enabled) {
     policy.time_budget_us = policy.time_budget_us * frame_us / REFERENCE_US;
     return policy;
 }
+/// boot.cfg "texture_evict_by_need=1": short of memory, how long a texture must have gone unused to be
+/// dropped follows how much is missing: 30 seconds with nothing missing, half of that for each
+/// 64 MiB. The policies above drop everything unused for two seconds for as long as the shortage
+/// lasts, and it lasts: a game that fills the console never leaves it, and what goes does not come
+/// back to the app while its block holds others. In Tears of the Kingdom, 36 minutes: 3900 textures a
+/// minute dropped, 2400 of them read again within 30 seconds (540 MiB), 218 MiB empty in the blocks.
+inline std::atomic<bool> texture_evict_by_need{false};
+inline void SetTextureEvictByNeed(bool enabled) {
+    texture_evict_by_need.store(enabled, std::memory_order_relaxed);
+}
+[[nodiscard]] constexpr u64 UnusedTimeForNeed(u64 missing_bytes) {
+    constexpr u64 LONGEST_US = 30'000'000;
+    constexpr u64 HALVES_EVERY = 64ULL * 1024 * 1024;
+    missing_bytes = std::min(missing_bytes, HALVES_EVERY * 8);
+    const u64 longest = LONGEST_US >> (missing_bytes / HALVES_EVERY);
+    return longest - longest / 2 * (missing_bytes % HALVES_EVERY) / HALVES_EVERY;
+}
+/// `policy` with the age for `free` bytes when `wanted` should be; never a shorter one than it had.
+[[nodiscard]] constexpr VideoCommon::TextureGcPolicy PolicyForNeed(
+    VideoCommon::TextureGcPolicy policy, u64 free, u64 wanted, u64 frame_us) {
+    frame_us = frame_us == 0 ? 33'334 : std::clamp<u64>(frame_us, 8'000, 250'000);
+    policy.min_age = std::max(policy.min_age,
+                              UnusedTimeForNeed(wanted > free ? wanted - free : 0) / frame_us);
+    return policy;
+}
 /// boot.cfg "texture_idle_s=N": clean textures nobody used for N seconds go although nothing is
 /// short yet, a few at a time. Free memory never stays free: the guest's went to disk to keep some,
 /// the textures grew into it, and in a session of Breath of the Wild they went from 770 to 1440

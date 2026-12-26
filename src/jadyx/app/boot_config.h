@@ -756,6 +756,9 @@ struct BootConfig {
     /// "texture_age_by_time=1": short of memory, how long an unused texture stays counts in time
     /// and not in frames once a game runs under 30 fps (D3D12::SetTextureAgeByTime).
     bool texture_age_by_time{};
+    /// "texture_evict_by_need=1": short of memory, that time follows how much is missing
+    /// (D3D12::SetTextureEvictByNeed).
+    bool texture_evict_by_need{};
     /// "texture_idle_s=N" (30-3600, 0 off): clean textures nobody used for N seconds go before
     /// anything is short (D3D12::SetTextureIdleSeconds).
     u32 texture_idle_s{};
