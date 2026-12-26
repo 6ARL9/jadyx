@@ -26,7 +26,9 @@ constexpr u32 STACK_REPORTS[] = {0, 2};
 /// A check this late means the process was suspended (the console's dashboard): not a freeze.
 constexpr u64 SUSPENDED_GAP_MS = 3000;
 
-void WriteStacks() {
+} // namespace
+
+void WriteThreadStacks() {
     using Common::SamplingProfiler::CaptureStacks;
     for (const auto& stack : CaptureStacks()) {
         std::vector<void*> frames(stack.frames.size());
@@ -41,8 +43,6 @@ void WriteStacks() {
         WriteDiag(line);
     }
 }
-
-} // namespace
 
 FreezeWatch::FreezeWatch(GuestProbe guest_probe_, u32 probe_every_s_)
     : guest_probe{std::move(guest_probe_)}, probe_every_s{probe_every_s_},
@@ -136,7 +136,7 @@ void FreezeWatch::Check(u64 now_ms, bool paused) {
     WriteDiag(fmt::format("freeze: no game frame for {} s | busy: {} | {}", stalled_s,
                           work.empty() ? "nothing tracked" : work, MemoryReport()));
     if (std::ranges::find(STACK_REPORTS, reports) != std::end(STACK_REPORTS)) {
-        WriteStacks();
+        WriteThreadStacks();
         StartGuestProbe(fmt::format("freeze guest probe at {} s", stalled_s), 3);
     }
     ++reports;

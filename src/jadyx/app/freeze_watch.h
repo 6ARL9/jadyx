@@ -19,6 +19,9 @@
 
 namespace Jadyx {
 
+/// Every named thread's stack, to the diag.
+void WriteThreadStacks();
+
 class FreezeWatch {
 public:
     static constexpr u64 FIRST_REPORT_S = 5;

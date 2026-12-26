@@ -36,6 +36,7 @@
 #include "jadyx/app/boot_renderer_decls.h"
 #include "jadyx/app/boot_settings.h"
 #include "jadyx/app/boot_state.h"
+#include "jadyx/app/hang_guard.h"
 #include "jadyx/app/session_menu.h"
 #include "jadyx/memory_edit/jme_guest_memory.h"
 #include "jadyx/amiibo/amiibo_store.h"
@@ -186,6 +187,8 @@ void SessionMenu::KeyboardPress(std::optional<KeyboardReply> reply) {
 }
 
 void SessionMenu::Open() {
+    // With a hung game the cores do not stop, or the thread that draws does not answer.
+    const HangGuard guard{"opening the menu", std::chrono::seconds{20}};
     // In a room, or playing on Nextendo, the others keep playing: the game must not stop.
     live = Online::InRoom() || Network::Nextendo::PlayingOnNextendo();
     if (!live) PauseGuest();

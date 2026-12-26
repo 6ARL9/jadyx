@@ -20,6 +20,8 @@ add_executable(jadyx WIN32
     app/boot_state.h
     app/freeze_watch.cpp
     app/freeze_watch.h
+    app/hang_guard.cpp
+    app/hang_guard.h
     app/headless_emu_window.h
     app/link_launch.cpp
     app/link_launch.h

@@ -79,6 +79,7 @@
 #include "jadyx/app/boot_settings.h"
 #include "jadyx/app/boot_state.h"
 #include "jadyx/app/freeze_watch.h"
+#include "jadyx/app/hang_guard.h"
 #include "jadyx/app/headless_emu_window.h"
 #include "jadyx/app/prewarm_budget.h"
 #include "jadyx/app/session_memory.h"
@@ -240,6 +241,7 @@ int GameSession::Run() {
 
 // Stops what runs over the System, then the guest. Every way out of a session that got this far.
 void GameSession::Shutdown() {
+    const HangGuard guard{"closing the game", std::chrono::seconds{60}};
     if (std::exchange(nextendo_playing, false)) Network::Nextendo::GameEnded();
     memory.reset();
     freeze_watch.reset();
