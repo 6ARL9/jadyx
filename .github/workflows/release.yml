@@ -24,6 +24,7 @@ on:
         default: false
 
 permissions:
+  actions: read
   contents: read
 
 # One release at a time; a release never cancels another.

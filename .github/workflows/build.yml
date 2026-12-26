@@ -38,6 +38,7 @@ on:
         required: false
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -191,6 +192,34 @@ jobs:
       - uses: mozilla-actions/sccache-action@v0.0.11
         with:
           disable_annotations: true
+
+      # What a measuring build counted (profile_sweep.h, unpacked by tools/xbox/pgo-unpack.py) is on
+      # the branch pgo-data: profile.zip with the .pgc files, and in run.txt the run that built it,
+      # whose jadyx.pgd they are merged into. Each game weighs the same however long it was played.
+      - name: Profile of the emulator at work
+        if: inputs.pgo == 'use'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          git fetch --depth 1 origin pgo-data
+          $data = Join-Path $env:RUNNER_TEMP "pgo-data"
+          git worktree add $data FETCH_HEAD
+          $bin = Join-Path $env:GITHUB_WORKSPACE "build-uwp\bin"
+          New-Item -ItemType Directory -Force $bin | Out-Null
+          gh run download (Get-Content "$data\run.txt").Trim() -n jadyx-pgd -D $bin
+          if ($LASTEXITCODE -ne 0) { throw "no jadyx.pgd" }
+          Expand-Archive "$data\profile.zip" "$env:RUNNER_TEMP\pgc"
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $tools = Get-ChildItem "$vs\VC\Tools\MSVC" -Directory -Filter "$env:JADYX_VCVARS_VER.*" | Select-Object -First 1
+          $env:PATH = "$($tools.FullName)\bin\Hostx64\x64;$env:PATH"
+          foreach ($line in Get-Content "$data\weights.txt") {
+              $weight, $file = $line.Trim() -split "\s+", 2
+              pgomgr "/merge:$weight" "$env:RUNNER_TEMP\pgc\$file" "$bin\jadyx.pgd"
+              if ($LASTEXITCODE -ne 0) { throw "could not merge $file" }
+          }
+          pgomgr /summary "$bin\jadyx.pgd" | Select-Object -First 60
 
       # USE_CCACHE (externals/cmake-modules/UseCcache.cmake) makes sccache the compiler launcher, and
       # openssl-cmake writes it into OpenSSL's makefile. CCACHE_BINARY stays a bare name, found on the
