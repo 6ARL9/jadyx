@@ -208,11 +208,11 @@ jobs:
 
       - name: Build
         shell: cmd
-        run: tools\xbox\build-env.bat cmake --build --preset uwp-x64 --target jadyx
+        run: tools\xbox\build-env.bat cmake --build --preset uwp-x64 --target dynarmic common
 
-      - name: Test updater policy, HTTP and recovery
+      - name: Test JIT translation
         shell: pwsh
-        run: tools/xbox/tests/run-updater-gates.ps1
+        run: tools/xbox/tests/run-jit-page-reuse.ps1
 
       - name: Compiler cache stats
         if: always()
