@@ -69,7 +69,7 @@ int main() {
         for (; cache.Left() != 0; ++frames) {
             assert(frames < 260);
             int iterations = 4;
-            walk.Run(cache.lru, 5000, 0, [&](size_t id) {
+            walk.Run(cache.lru, 5000, 0, 15, [&](size_t id) {
                 if (iterations == 0) return GcVisit::Stop;
                 if (cache.images[id].stays) return GcVisit::Kept;
                 --iterations;
@@ -91,7 +91,7 @@ int main() {
             assert(frames < 400);
             size_t looked = 0;
             const auto start = std::chrono::steady_clock::now();
-            walk.Run(cache.lru, 10000, 300, [&](size_t id) {
+            walk.Run(cache.lru, 10000, 300, 15, [&](size_t id) {
                 ++looked;
                 Spin(std::chrono::nanoseconds{300});
                 if (cache.images[id].stays) return GcVisit::Kept;
@@ -116,17 +116,42 @@ int main() {
                 return GcVisit::Kept;
             };
         };
-        walk.Run(cache.lru, 1000, 0, look(10)); // 0 to 9; goes on at 10
+        walk.Run(cache.lru, 1000, 0, 15, look(10)); // 0 to 9; goes on at 10
         cache.lru.Touch(cache.images[10].lru, 2000);
         cache.lru.Touch(cache.images[11].lru, 2000);
-        walk.Run(cache.lru, 1000, 0, look(3)); // 12 to 14
+        walk.Run(cache.lru, 1000, 0, 15, look(3)); // 12 to 14
         assert(seen.size() == 13 && seen[9] == 9 && seen[10] == 12 && seen[12] == 14);
         seen.clear();
-        walk.Run(cache.lru, 1000, 0, look(1000)); // the rest, 15 to 99, not 10 and 11
+        walk.Run(cache.lru, 1000, 0, 15, look(1000)); // the rest, 15 to 99, not 10 and 11
         assert(seen.size() == 85 && seen.front() == 15 && seen.back() == 99);
         seen.clear();
-        walk.Run(cache.lru, 1000, 0, look(1)); // and from the oldest again
+        walk.Run(cache.lru, 1000, 0, 15, look(1)); // and from the oldest again
         assert(seen.size() == 1 && seen[0] == 0);
+    }
+    {
+        // A round that evicts nothing is followed by a rest; one with a few evictions by a shorter
+        // one; one with many by none. Without a time limit there is no rest at all.
+        Cache cache;
+        for (u64 i = 0; i < 1000; ++i) cache.Add(1 + i, true);
+        const auto frames_until_next = [&cache](u64 budget, int evictions) {
+            GcWalk walk;
+            const auto round = [&](int evict) {
+                size_t looked = 0;
+                walk.Run(cache.lru, 5000, budget, 15, [&](size_t) {
+                    ++looked;
+                    return evict-- > 0 ? GcVisit::Evicted : GcVisit::Kept;
+                });
+                return looked;
+            };
+            assert(round(evictions) == 1000);
+            int frames = 0;
+            while (round(0) == 0) ++frames;
+            return frames;
+        };
+        assert(frames_until_next(1'000'000, 0) == 15);
+        assert(frames_until_next(1'000'000, 5) == 5);
+        assert(frames_until_next(1'000'000, 100) == 0);
+        assert(frames_until_next(0, 0) == 0);
     }
     {
         using namespace D3D12;

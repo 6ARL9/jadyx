@@ -958,10 +958,12 @@ void RendererD3D12::ReportPerfWindow(u32 frames, double total_ms) {
         LOG_INFO(Render,
                  "Page faults over the window: {} | while creating resources {}, cache GC {}, "
                  "texture uploads {}, buffer uploads {} | working set {:.0f} MiB ({:+.1f}), "
-                 "private commit {:.0f} MiB ({:+.1f})",
+                 "private commit {:.0f} MiB ({:+.1f}) | cache GC {:.2f} ms a frame",
                  d.page_faults, get(Counter::ResourceCreateFaults), get(Counter::CacheGcFaults),
                  texture_faults, get(Counter::BufferUploadFaults), mib(d.working_set),
-                 mib(d.working_set_change), mib(d.private_bytes), mib(d.private_change));
+                 mib(d.working_set_change), mib(d.private_bytes), mib(d.private_change),
+                 static_cast<double>(get(Counter::CacheGcUs)) / 1000.0 /
+                     (frames != 0 ? frames : 1));
         Common::StorageTrace::Flush();
     }
     if (const std::string threads = Common::Windows::NamedThreadCpuReport(16); !threads.empty()) {

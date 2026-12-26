@@ -810,6 +810,8 @@ private:
     std::array<u64, 4> diag_gc{};
     /// Readbacks per frame the sparse heap pass may start for render targets it evicts.
     static constexpr size_t SPARSE_GC_DOWNLOADS = 2;
+    /// Frames a walk of the texture GC rests for after a round with nothing to evict: half a second.
+    static constexpr u32 GC_REST_FRAMES = 15;
     /// Where each walk of the texture GC goes on in the next frame.
     GcWalk gc_sparse_walk;
     GcWalk gc_walk;

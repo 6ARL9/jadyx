@@ -306,7 +306,8 @@ void TextureCache<P>::RunGarbageCollector() {
             const size_t downloads = downloads_left;
             sparse_only = true;
             downloads_left = SPARSE_GC_DOWNLOADS;
-            gc_sparse_walk.Run(lru_cache, frame_tick - ticks_to_destroy, time_budget_us / 4, Cleanup);
+            gc_sparse_walk.Run(lru_cache, frame_tick - ticks_to_destroy, time_budget_us / 4,
+                               GC_REST_FRAMES, Cleanup);
             sparse_only = false;
             num_iterations = iterations;
             downloads_left = downloads;
@@ -317,11 +318,13 @@ void TextureCache<P>::RunGarbageCollector() {
     }
     // Each walk has a time of its own: sharing one, the first took it all and the others none.
     if (num_iterations != 0 && frame_tick >= ticks_to_destroy)
-        gc_walk.Run(lru_cache, frame_tick - ticks_to_destroy, time_budget_us / 2, Cleanup);
+        gc_walk.Run(lru_cache, frame_tick - ticks_to_destroy, time_budget_us / 2, GC_REST_FRAMES,
+                    Cleanup);
     if (backend_policy || total_used_memory >= critical_memory) {
         Configure(true);
         if (aggressive_mode && frame_tick >= ticks_to_destroy)
-            gc_aggressive_walk.Run(lru_cache, frame_tick - ticks_to_destroy, time_budget_us, Cleanup);
+            gc_aggressive_walk.Run(lru_cache, frame_tick - ticks_to_destroy, time_budget_us,
+                                   GC_REST_FRAMES / 2, Cleanup);
     }
 }
 

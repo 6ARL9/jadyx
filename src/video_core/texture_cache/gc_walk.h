@@ -19,12 +19,21 @@ enum class GcVisit : u8 {
 /// Breath of the Wild filled its memory for that reason: over the cap, with 6000 to 8500 images,
 /// the walk for the emptier heaps used the frame's whole millisecond, and in the 8 minutes the game
 /// was shortest of memory the walks after it looked at nothing.
+///
+/// A round over all of them that found nothing to evict, or next to nothing, will not find more in
+/// the next frame: the walk rests for a while. The same game spent up to 1.7 ms of each frame's
+/// drawing on looking again at images it had just decided to keep.
 class GcWalk {
 public:
     /// `visit(id)` for the images last used at `below` or before, for `budget_us` microseconds (0:
-    /// no limit).
+    /// no limit, nor any rest). `rest`: frames until the next round after one that evicted nothing.
     template <class Lru, class Visit>
-    void Run(Lru& images, u64 below, u64 budget_us, Visit&& visit) {
+    void Run(Lru& images, u64 below, u64 budget_us, u32 rest, Visit&& visit) {
+        if (budget_us != 0 && resting != 0) {
+            --resting;
+            return;
+        }
+        resting = 0;
         const auto start = std::chrono::steady_clock::now();
         u64 at = resume;
         u32 kept_at = 0; ///< Images of tick `at` seen and kept, in this round.
@@ -53,9 +62,11 @@ public:
             case GcVisit::Kept:
                 ++kept_at;
                 ++looked;
+                ++round_kept;
                 return false;
             case GcVisit::Evicted:
                 looked = CLOCK_EVERY; // took far longer than a look
+                ++round_evicted;
                 return false;
             case GcVisit::Stop:
                 break;
@@ -65,12 +76,23 @@ public:
         });
         resume = stopped ? at : 0;
         passed = stopped ? kept_at : 0;
+        if (!stopped) {
+            resting = round_evicted == 0                    ? rest
+                      : round_evicted * FEW_IN < round_kept ? rest / 3
+                                                            : 0;
+            round_kept = 0;
+            round_evicted = 0;
+        }
     }
 
 private:
     static constexpr u32 CLOCK_EVERY = 32;
+    static constexpr u32 FEW_IN = 64; ///< One evicted in so many kept is next to nothing.
     u64 resume{}; ///< The tick the next walk starts at,
     u32 passed{}; ///< past this many images of it.
+    u32 resting{}; ///< Frames left until the next round.
+    u32 round_kept{};
+    u32 round_evicted{};
 };
 
 } // namespace VideoCommon
