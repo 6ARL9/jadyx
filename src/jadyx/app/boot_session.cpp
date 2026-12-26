@@ -82,6 +82,7 @@
 #include "jadyx/app/hang_guard.h"
 #include "jadyx/app/headless_emu_window.h"
 #include "jadyx/app/prewarm_budget.h"
+#include "jadyx/app/profile_sweep.h"
 #include "jadyx/app/session_memory.h"
 #include "jadyx/app/session_menu.h"
 #include "jadyx/content/content_service.h"
@@ -241,6 +242,7 @@ int GameSession::Run() {
 
 // Stops what runs over the System, then the guest. Every way out of a session that got this far.
 void GameSession::Shutdown() {
+    ProfileSweep::End();
     const HangGuard guard{"closing the game", std::chrono::seconds{60}};
     if (std::exchange(nextendo_playing, false)) Network::Nextendo::GameEnded();
     memory.reset();
@@ -788,6 +790,7 @@ int GameSession::PlayLoop() {
     constexpr u32 NextendoNoticeTick = 400; // 8 s
     constexpr auto TICK = std::chrono::milliseconds(20);
     memory.emplace(system, config, program_id, prewarm_budget);
+    ProfileSweep::Begin(fmt::format("{:016X}", program_id));
     // Pulse: after a resume the presented frames are logged each second for 30 s, so a guest
     // that freezes shows when it stopped.
     u64 resume_frames = 0;

@@ -45,6 +45,7 @@
 #include "jadyx/app/boot_session.h"
 #include "jadyx/app/boot_state.h"
 #include "jadyx/app/link_launch.h"
+#include "jadyx/app/profile_sweep.h"
 #include "jadyx/app/user_data_seed.h"
 #include "jadyx/i18n/localization.h"
 #include "jadyx/input/keyboard_bindings.h"
@@ -544,6 +545,7 @@ struct BootView : implements<BootView, IFrameworkViewSource, IFrameworkView> {
 
     void Run() {
         WriteDiag("BootView::Run entered"); // also resolves + caches the diag path
+        ProfileSweep::Prepare();
         WriteDiag(MemoryReport());
         WriteDiag(StorageReport());
         InstallCrashHandlers();

@@ -103,6 +103,11 @@ unsigned long long ElapsedMs() {
     return GetTickCount64() - start;
 }
 
+std::filesystem::path LogFolder() {
+    std::scoped_lock lock{g_diag_mutex};
+    return std::filesystem::path{std::wstring{winrt::to_hstring(g_diag_path)}}.parent_path();
+}
+
 void WriteDiag(const std::string& msg) {
     const std::string line = "[jadyx] [+" + std::to_string(ElapsedMs()) + "ms] " + msg + "\n";
     OutputDebugStringA(line.c_str());

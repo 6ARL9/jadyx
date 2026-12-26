@@ -21,6 +21,10 @@ on:
         description: Link-time optimize the emulator's libraries (JADYX_HOST_LTO), as releases ship
         type: boolean
         default: false
+      pgo:
+        description: Profile-guided optimization (JADYX_PGO) with lto, instrument or use; empty for none
+        type: string
+        default: ""
     secrets:
       JADYX_PFX_BASE64:
         required: false
@@ -205,6 +209,7 @@ jobs:
           -DUSE_CCACHE=ON -DCCACHE_BINARY=sccache
           -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
           -DJADYX_HOST_LTO=${{ inputs.lto && 'ON' || 'OFF' }}
+          -DJADYX_PGO=${{ inputs.pgo }}
 
       - name: Build
         shell: cmd
@@ -258,6 +263,15 @@ jobs:
             build-uwp/bin/jadyx.exe
             build-uwp/bin/jadyx.pdb
             build-uwp/bin/*.dll
+
+      # The other half of a measuring build: what its counts are merged into.
+      - uses: actions/upload-artifact@v7
+        if: inputs.pgo == 'instrument'
+        with:
+          name: jadyx-pgd
+          retention-days: 30
+          if-no-files-found: error
+          path: build-uwp/bin/jadyx.pgd
 
   package:
     name: appx

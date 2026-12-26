@@ -6,6 +6,7 @@
 // written to them.
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 
 #include "common/common_types.h"
@@ -20,6 +21,8 @@ namespace Jadyx {
 /// Milliseconds since launch, the stamp on every line of these logs.
 unsigned long long ElapsedMs();
 void WriteDiag(const std::string& msg);
+/// Where these logs are, once the first line was written.
+std::filesystem::path LogFolder();
 void WritePulseLog(const std::string& msg); ///< jadyx_pulse.txt
 /// For the crash handlers: no WinRT, no lock, no allocation beyond what fopen needs.
 void WriteDiagRaw(const char* line, bool debugger_channel = true);
