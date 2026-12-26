@@ -85,7 +85,7 @@ bool Pack(const std::filesystem::path& from, const std::filesystem::path& to, u6
 /// With the mutex held. Every sweep starts the counts again from zero.
 void Write(State& state) {
     const auto start = std::chrono::steady_clock::now();
-    PgoAutoSweep((state.name + "_" + std::to_string(++state.number)).c_str());
+    PogoAutoSweepA((state.name + "_" + std::to_string(++state.number)).c_str());
     std::error_code error;
     u64 bytes = 0;
     u64 packed_bytes = 0;
