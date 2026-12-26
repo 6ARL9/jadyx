@@ -34,11 +34,14 @@ int wmain(int, wchar_t** argv) {
         std::printf("CreateProcess %lu\n", GetLastError());
         return 1;
     }
-    WaitForSingleObject(process.hProcess, 120000);
+    if (WaitForSingleObject(process.hProcess, 30000) != WAIT_OBJECT_0) TerminateProcess(process.hProcess, 0xDEAD);
+    WaitForSingleObject(process.hProcess, 5000);
     DWORD code{};
     GetExitCodeProcess(process.hProcess, &code);
     std::printf("exit code %lx\n", code);
     std::wstring list_files = std::wstring(L"dir /s \"") + folder + L"\"";
+    std::fflush(stdout);
     _wsystem(list_files.c_str());
+    _wsystem((std::wstring(L"type \"") + folder + L"\\log.txt\" & del /q \"" + folder + L"\\log.txt\" \"" + folder + L"\\Temp\\*.pgc\"").c_str());
     return 0;
 }

@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <thread>
 #include <pgobootrun.h>
 __declspec(noinline) int Step(int x, int kind) {
     switch (kind) {
@@ -11,22 +12,26 @@ __declspec(noinline) int Step(int x, int kind) {
     default: return x / 3;
     }
 }
+static int g_early = Step(3, 1); // counted before main
 int wmain(int argc, wchar_t** argv) {
     const std::wstring to = argc > 1 ? argv[1] : L".";
     FILE* log{};
     _wfopen_s(&log, (to + L"\\log.txt").c_str(), L"w");
     if (!log) return 3;
-    if (argc > 2) {
-        SetEnvironmentVariableW(L"VCPROFILE_PATH", to.c_str());
-        _wputenv_s(L"VCPROFILE_PATH", to.c_str());
-    }
+    const auto say = [&](const char* text, int value) { std::fprintf(log, "%s %d\n", text, value); std::fflush(log); };
+    say("main", g_early);
+    wchar_t path[600]{};
+    GetEnvironmentVariableW(L"VCPROFILE_PATH", path, 600);
+    std::fprintf(log, "path %ls\n", path); std::fflush(log);
     int x = 1;
-    for (int i = 0; i < 50000000; ++i) x = Step(x + i, i & 3);
+    for (int i = 0; i < 5000000; ++i) x = Step(x + i, i & 3);
+    say("worked", x);
+    std::thread other([&] { for (int i = 0; i < 20000000; ++i) x = Step(x + i, i & 1); });
     PgoAutoSweep("first");
-    for (int i = 0; i < 50000000; ++i) x = Step(x + i, i & 1);
+    say("first", 1);
+    other.join();
     PgoAutoSweep("second");
-    std::fprintf(log, "done %d\n", x);
+    say("second", 2);
     std::fclose(log);
-    // The app never returns from main: it is terminated.
     TerminateProcess(GetCurrentProcess(), 0);
 }
