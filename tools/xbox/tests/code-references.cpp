@@ -66,5 +66,12 @@ int main() {
     CHECK(Callers(image, 0x10, 0x1000, 0x800, 3) ==
           Functions{{0x100, 0x140}, {0x140, 0x180}, {0x200, 0x210}});
     CHECK(Callers(image, 0x10, 0x1000, 0x900, 3).empty());
+    // A pointer kept at 0x9638, made at 0x310 and read at 0x320; at 0x410 another one of its page.
+    put(0x300, 0x90000000 | (9 & 3) << 29 | (9 >> 2) << 5 | 21); // adrp x21, 0x9000
+    put(0x310, 0xF9000000 | 0x638 / 8 << 10 | 21 << 5 | 19);     // str x19, [x21, #0x638]
+    put(0x320, 0xF9400000 | 0x638 / 8 << 10 | 21 << 5 | 8);      // ldr x8, [x21, #0x638]
+    put(0x410, 0xF9000000 | 0x640 / 8 << 10 | 21 << 5 | 19);
+    put(0x420, 0xF9000000 | 0x638 / 8 << 10 | 20 << 5 | 19);     // of a page unknown
+    CHECK(Stores(image, 0x10, 0x1000, 0x9638) == std::vector<std::size_t>{0x310});
     std::puts("PASS");
 }

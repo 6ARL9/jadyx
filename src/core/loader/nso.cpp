@@ -5,6 +5,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cinttypes>
 #include <cstring>
 #include <mutex>
@@ -27,6 +29,7 @@
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_thread.h"
 #include "core/loader/code_references.h"
+#include "core/loader/distance_floor.h"
 #include "core/loader/nso.h"
 #include "core/memory.h"
 
@@ -131,6 +134,25 @@ void LogCodeReferences(const Kernel::CodeSet& codeset) {
             }
             continue;
         }
+        // "writers:0x<offset>+0x<bytes>": the code from shortly before each place that stores there.
+        if (constexpr std::string_view WRITERS = "writers:"; text.starts_with(WRITERS)) {
+            if (const auto of = CodeReferences::ParsePart(std::string_view{text}.substr(WRITERS.size()))) {
+                constexpr std::size_t BEFORE_WRITER = 0xE00;
+                const auto stores = CodeReferences::Stores(image, begin, end, of->first);
+                LOG_INFO(Loader, "Code references: {} stores at {:#x}", stores.size(), of->first);
+                std::size_t logged_to = 0;
+                for (const std::size_t at : stores) {
+                    const std::size_t from = (std::max)(logged_to, at >= begin + BEFORE_WRITER ? at - BEFORE_WRITER : begin);
+                    const std::size_t to = (std::min)(at + of->second, end);
+                    LOG_INFO(Loader, "Code references: one at {:#x}", at);
+                    if (to > from) {
+                        log_part(from, to - from);
+                        logged_to = to;
+                    }
+                }
+            }
+            continue;
+        }
         const auto found =
             CodeReferences::Find(image, begin, end, CodeReferences::FindText(image, text));
         LOG_INFO(Loader, "Code references: \"{}\": {} uses and calls", text, found.size());
@@ -144,7 +166,37 @@ void LogCodeReferences(const Kernel::CodeSet& codeset) {
         }
     }
 }
+
+std::atomic<f32> distance_floor{0.0f}; ///< SetDistanceFloor
+
+/// See distance_floor.h. `code_end`: of the program's code, before its last page is filled up.
+void ApplyDistanceFloor(Kernel::CodeSet& codeset, const NSOHeader& header, std::size_t code_end) {
+    const f32 floor = distance_floor.load(std::memory_order_relaxed);
+    constexpr std::array<u8, 16> GAME_BUILD{0x8E, 0x99, 0x78, 0xD5, 0x0B, 0xDD, 0x20, 0xB4,
+                                            0xC8, 0x39, 0x5A, 0x10, 0x6C, 0x27, 0xFF, 0xDE};
+    if (floor <= 0.0f) {
+        return;
+    }
+    if (!std::equal(GAME_BUILD.begin(), GAME_BUILD.end(), header.build_id.begin())) {
+        LOG_WARNING(Loader, "Distance floor: this is not the version of the game it knows; left off");
+        return;
+    }
+    const auto& code = codeset.CodeSegment();
+    const std::size_t room = code.offset + code.size - code_end;
+    const auto result = DistanceFloor::Apply({codeset.memory.data(), codeset.memory.size()}, code.offset, code_end, room,
+                                             DistanceFloor::GAME_1_6_0, floor);
+    std::string places;
+    for (const std::size_t at : result.at) {
+        places += fmt::format(" {:#x}", at);
+    }
+    LOG_INFO(Loader, "Distance floor: {} from {} of {} reads of the game's factor, {} bytes of room:{}",
+             floor, result.patched, result.reads, room, places);
+}
 } // Anonymous namespace
+
+void SetDistanceFloor(f32 floor) {
+    distance_floor.store(floor, std::memory_order_relaxed);
+}
 
 void SetCodeReferences(std::string texts) {
     const std::scoped_lock lock{code_references_mutex};
@@ -346,6 +398,8 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
 
     if (name == "main" && load_into_process) {
         LogCodeReferences(codeset);
+        ApplyDistanceFloor(codeset, nso_header,
+                           module_start + nso_header.segments[0].location + nso_header.segments[0].size);
     }
 
     // Load codeset for current process

@@ -1086,9 +1086,10 @@ void RendererD3D12::ReportPerfWindow(u32 frames, double total_ms) {
         const u64 latency_us = VideoCore::Perf::Get(delta, Counter::OcclusionResultLatencyUs);
         LOG_INFO(Render,
                  "D3D12 occlusion results: {} written to the guest, {} with no samples; "
-                 "{:.2f} ms on average from the report to the write",
+                 "{:.2f} ms on average from the report to the write; {} tests always visible",
                  results, VideoCore::Perf::Get(delta, Counter::OcclusionResultsZero),
-                 results != 0 ? static_cast<double>(latency_us) / 1000.0 / results : 0.0);
+                 results != 0 ? static_cast<double>(latency_us) / 1000.0 / results : 0.0,
+                 VideoCore::Perf::Get(delta, Counter::OcclusionTestsHeld));
     }
     LOG_INFO(Render,
              "D3D12 pipeline preparation: frontend {:.1f} ms, dependent waits {} / {:.1f} ms; "

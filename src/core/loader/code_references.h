@@ -190,4 +190,40 @@ struct Reference {
     return found;
 }
 
+/// Where the code of [begin, end) stores a register at `address`: ADRP and, not long after, an STR
+/// with the low bits. For the pointer to a manager, that is where it is made and taken down.
+[[nodiscard]] inline std::vector<std::size_t> Stores(std::span<const u8> image, std::size_t begin,
+                                                     std::size_t end, std::size_t address) {
+    constexpr std::size_t FAR_WORDS = 256;
+    std::vector<std::size_t> found;
+    end = (std::min)(end, image.size()) / 4 * 4;
+    const auto word = [&](std::size_t at) {
+        u32 value;
+        std::memcpy(&value, image.data() + at, 4);
+        return value;
+    };
+    const u32 store = 0xF9000000u | static_cast<u32>(address % 4096 / 8) << 10; // STR Xt, [Xn, #low]
+    for (std::size_t at = begin; at + 4 <= end; at += 4) {
+        const u32 here = word(at);
+        if ((here & 0xFFFFFC00) != store) {
+            continue;
+        }
+        const u32 base = here >> 5 & 31;
+        for (std::size_t back = 1; back <= FAR_WORDS && at >= begin + back * 4; ++back) {
+            const std::size_t where = at - back * 4;
+            const u32 adrp = word(where);
+            if ((adrp & 0x9F00001F) != (0x90000000u | base)) {
+                continue;
+            }
+            const s64 pages = static_cast<s64>(static_cast<u64>((adrp >> 5 & 0x7FFFF) << 2 |
+                                                                (adrp >> 29 & 3)) << 43) >> 43;
+            if (static_cast<s64>(where / 4096) + pages == static_cast<s64>(address / 4096)) {
+                found.push_back(at);
+            }
+            break;
+        }
+    }
+    return found;
+}
+
 } // namespace Loader::CodeReferences

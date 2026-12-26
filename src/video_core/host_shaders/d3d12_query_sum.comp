@@ -18,7 +18,7 @@ layout(std430, set = 0, binding = 0) readonly buffer Resolved {
     uint resolved[];
 };
 
-/// x: first slot, y: slot count, z: adds the carry when not zero.
+/// x: first slot, y: slot count, z: adds the carry when not zero, w: added to the sum.
 layout(std430, set = 0, binding = 1) readonly buffer Entries {
     uvec4 entries[];
 };
@@ -51,7 +51,7 @@ void main() {
         return;
     }
     const uvec4 entry = entries[index];
-    uvec2 sum = entry.z != 0u ? carry[carry_in] : uvec2(0u);
+    uvec2 sum = Add64(entry.z != 0u ? carry[carry_in] : uvec2(0u), uvec2(entry.w, 0u));
     for (uint slot = entry.x; slot < entry.x + entry.y; ++slot) {
         const uint word = slot * stride_words + value_word;
         sum = Add64(sum, uvec2(resolved[word], resolved[word + 1u]));

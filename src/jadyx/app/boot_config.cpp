@@ -15,6 +15,7 @@
 #include "common/page_table.h"
 #include "common/pulse_diagnostics.h"
 #include "core/hle/kernel/k_scheduler.h"
+#include "core/loader/distance_floor.h"
 #include "core/placement_help.h"
 #include "jadyx/app/alloc_watch.h"
 #include "jadyx/app/boot_config.h"
@@ -565,6 +566,30 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 config.pipeline_share = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: pipelines that only repeat one share it "} +
                           (config.pipeline_share ? "on" : "off"));
+                continue;
+            }
+            if (line.starts_with("visible_tests=")) {
+                const char* cursor = line.c_str() + 14;
+                for (char* end{}; *cursor != '\0'; cursor = *end == ',' ? end + 1 : end) {
+                    const u64 hash = std::strtoull(cursor, &end, 16);
+                    if (end == cursor) {
+                        break;
+                    }
+                    D3D12::SetVisibleTest(hash);
+                }
+                WriteDiag("boot.cfg: always visible, the tests drawn with " + line.substr(14));
+                continue;
+            }
+            if (line.starts_with("actor_distance_floor=")) {
+                const float parsed = std::strtof(line.c_str() + 21, nullptr);
+                if (parsed == 0.0f || (parsed >= 0.5f && parsed <= 2.0f &&
+                                       Loader::DistanceFloor::Immediate(parsed))) {
+                    config.actor_distance_floor = parsed;
+                    WriteDiag("boot.cfg: " + line);
+                } else {
+                    WriteDiag("boot.cfg: invalid " + line + " (0, or sixteenths and eighths from "
+                              "0.5 to 2), ignored");
+                }
                 continue;
             }
             if (line.starts_with("guest_code_refs=")) {

@@ -44,6 +44,10 @@ static_assert(sizeof(NSOSegmentHeader) == 0x10, "NsoSegmentHeader has incorrect 
 /// main module of the next program go to the log (code_references.h). Empty: none.
 void SetCodeReferences(std::string texts);
 
+/// Breath of the Wild 1.6.0: the least factor its code multiplies the distances of the map's things
+/// by (distance_floor.h), from the next program on. 0: the game's own.
+void SetDistanceFloor(f32 floor);
+
 struct NSOHeader {
     using SHA256Hash = std::array<u8, 0x20>;
 

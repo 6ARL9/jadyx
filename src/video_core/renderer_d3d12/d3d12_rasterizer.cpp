@@ -811,7 +811,8 @@ void RasterizerD3D12::RecordDraw(GraphicsPipeline& pipeline,
         VideoCore::Perf::Add(VideoCore::Perf::Counter::TessDraws, 1);
         RecordTessellatedDraw(pipeline, bindings, params);
     } else {
-        query_runtime.PrepareDraw(maxwell3d->regs.zpass_pixel_count_enable);
+        query_runtime.PrepareDraw(maxwell3d->regs.zpass_pixel_count_enable,
+                                  pipeline.Key().unique_hashes[1]);
         const ConditionalRendering::Scope predicate{conditional_rendering, cmd};
         // Glitch hunt: the queries the guest's own counters leave free, around this draw only.
         // When the guest counts samples, its own slot is isolated around this draw instead.
@@ -884,7 +885,8 @@ void RasterizerD3D12::RecordTessellatedDraw(GraphicsPipeline& pipeline,
         tess_emulation.Control(cmd, pipeline, patches);
         tess_emulation.Tessellate(cmd, pipeline, patches, command_state.viewport.yz_flip_mask, 0);
         scheduler.SetPipelineState(pipeline.Handle());
-        query_runtime.PrepareDraw(maxwell3d->regs.zpass_pixel_count_enable);
+        query_runtime.PrepareDraw(maxwell3d->regs.zpass_pixel_count_enable,
+                                  pipeline.Key().unique_hashes[1]);
         command_state.topology = tess_emulation.Draw(cmd, pipeline);
         // The record wrote the runtime data constants, and the index buffer is the emulation's.
         command_state.root_args.valid = false;

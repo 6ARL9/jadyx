@@ -29,6 +29,11 @@ class StagingBufferPool;
 struct BufferCacheParams;
 using BufferCache = VideoCommon::BufferCache<BufferCacheParams>;
 
+/// boot.cfg "visible_tests=<hash>,...": the draws of this vertex shader (up to eight) always count
+/// samples. A game that draws a simple shape in place of something, to leave the thing out while
+/// the shape is hidden, then always shows it. From before the game starts.
+void SetVisibleTest(u64 vertex_shader);
+
 class QueryCacheRuntime;
 
 struct QueryCacheParams {
@@ -64,8 +69,8 @@ public:
     [[nodiscard]] static bool IsHostCounted(VideoCommon::QueryType type) noexcept;
 
     /// Right before a guest draw: starts the counters it counts into, and pauses occlusion when
-    /// the guest disabled it.
-    void PrepareDraw(bool zpass_enabled);
+    /// the guest disabled it. `vertex_shader`: the hash of the guest's, for SetVisibleTest.
+    void PrepareDraw(bool zpass_enabled, u64 vertex_shader);
 
     /// Ends every running counter (before internal draws, and before each submission); the next
     /// guest draw starts them again.

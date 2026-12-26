@@ -7,6 +7,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -22,6 +23,7 @@
 #include "video_core/gpu.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/memory_manager.h"
+#include "video_core/perf_counters.h"
 #include "video_core/query_cache/bank_base.h"
 #include "video_core/query_cache/query_base.h"
 #include "video_core/query_cache/query_cache_base.h"
@@ -264,8 +266,11 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
     // longer turns Default (Safe and Wait) into Immediate.
     bool is_synced = !Settings::IsGPUFenceBehaviorDefault() && !Settings::IsGPUFenceBehaviorBalanced() &&
                      !Settings::IsGPUFenceBehaviorAccurate() && is_fence;
+    const bool counts_samples = counter_type == QueryType::ZPassPixelCount64;
+    const auto reported = counts_samples ? std::chrono::steady_clock::now()
+                                         : std::chrono::steady_clock::time_point{};
     std::function<void()> operation([this, is_synced, streamer, query_base = query, query_location,
-                                     pointer, pointer_timestamp] {
+                                     pointer, pointer_timestamp, counts_samples, reported] {
         if (True(query_base->flags & QueryFlagBits::IsInvalidated)) {
             if (!is_synced) [[likely]] {
                 impl->pending_unregister.push_back(query_location);
@@ -282,6 +287,14 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         }
         query_base->value += streamer->GetAmendValue();
         streamer->SetAccumulationValue(query_base->value);
+        if (counts_samples) {
+            namespace Perf = VideoCore::Perf;
+            const auto waited = std::chrono::steady_clock::now() - reported;
+            Perf::Add(Perf::Counter::OcclusionResults, 1);
+            Perf::Add(Perf::Counter::OcclusionResultsZero, query_base->value == 0 ? 1 : 0);
+            Perf::Add(Perf::Counter::OcclusionResultLatencyUs,
+                      std::chrono::duration_cast<std::chrono::microseconds>(waited).count());
+        }
         if (True(query_base->flags & QueryFlagBits::HasTimestamp)) {
             u64 timestamp = impl->gpu.GetTicks();
             std::memcpy(pointer_timestamp, &timestamp, sizeof(timestamp));

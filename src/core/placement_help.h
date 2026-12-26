@@ -8,9 +8,11 @@
 // than them, and those of a town while the player is outside the town's sphere. Gliding down from
 // a cliff, the animals of a meadow then show up a few steps away. boot.cfg "placement_help=Animal_"
 // keeps the distance as the only rule for the kinds whose name starts so: the flag of the height
-// limit is taken away, and a town's sphere is widened when it alone holds back one that is near
-// enough. What each one waited for goes to the log. The names of the fields are those of the
-// public reconstruction of the game (zeldaret/botw); the layout was checked against the 1.6.0 code.
+// limit and that of the rule by size are taken away, and a town's sphere is widened when it alone
+// holds back one that is near enough. What each one waited for goes to the log, and so does the state
+// the game draws it by, and the factor by which the game multiplies every distance. The names of the
+// fields are those of the public reconstruction of the game (zeldaret/botw); the layout was checked
+// against the 1.6.0 code.
 // Free of the emulator so it can be tested on its own (tools/xbox/tests/placement-help.cpp).
 
 #include <algorithm>
@@ -40,7 +42,8 @@ constexpr u64 MANAGER_PLAYER = 0x17C;
 constexpr u64 MANAGER_OBJECTS = 0x1F0; ///< PreActorMgr*
 
 constexpr u64 OBJECTS_AREAS = 0xE0; ///< PlacementAreaMgr*
-constexpr u64 OBJECTS_GROUPS = 0xE8;
+constexpr u64 OBJECTS_GROUPS = 0xF0; ///< Group[10], after eight bytes
+constexpr u32 NUM_GROUPS = 10;
 constexpr u64 KINDS = 0x538; ///< PreActorInfo[6000]
 constexpr u32 NUM_KINDS = 6000;
 constexpr u32 KIND_BYTES = 416;
@@ -48,6 +51,7 @@ constexpr u32 KIND_DISTANCE = 216;
 constexpr u32 KIND_NAME = 348;
 constexpr u32 KIND_NAME_BYTES = 64;
 constexpr u32 LIMIT_HEIGHT = 1u << 27; ///< in the first word of the flags
+constexpr u32 LIMIT_SIZE = 1u << 5;    ///< in the second one: EnableAreaCulling
 
 constexpr u32 OBJECT_BYTES = 112;
 constexpr u32 OBJECT_KIND = 4;
@@ -60,7 +64,27 @@ constexpr u64 AREAS_TOWNS = 0x29AA4;
 constexpr u32 NUM_TOWNS = 26;
 constexpr u64 AREAS_PLAYER = 0x29C44;
 constexpr u64 AREAS_ACTIVE_TOWN = 0x29C54;
+
+constexpr u64 DETAIL_POINTER = 0x2CC43B0; ///< in the image: LODMgr*
+constexpr u64 DETAIL_FLAGS = 0x30;
+constexpr u64 DETAIL_FACTOR = 0x310; ///< every distance of the map is multiplied by it
+
+constexpr u32 ACTOR_BYTES = 0x900; ///< of an actor, where the pointer to its LodState is looked for
+constexpr u32 STATE_BYTES = 0x80;  ///< LodState
+constexpr u32 STATE_TYPE = 0x20;
+constexpr u32 STATE_ACTOR = 0x30;
 } // namespace Layout
+
+/// One of the arrays of objects.
+struct Group {
+    s32 capacity;
+    s32 unknown;
+    u64 objects;
+    s32 used;
+    s32 unknown_2;
+    u64 unknown_3;
+};
+static_assert(sizeof(Group) == 32);
 
 struct Point {
     f32 x, y, z;
@@ -140,6 +164,7 @@ public:
         ReadKinds();
         ReadObjects();
         ReadTowns();
+        ReadDetail();
         Follow();
         Summarize();
     }
@@ -157,21 +182,30 @@ private:
         bool created;
         bool seen_missing; ///< not created at some point while followed
         u32 near_ms;       ///< within its distance without being created
+        u64 actor{};
+        u64 state{};      ///< its LodState
+        u32 state_tries{};
+        s32 state_step{-1}; ///< the last distance of STATE_STEPS its state was logged at
+        u32 state_ms{};     ///< since it was created
     };
     struct List {
         u64 begin;
+        u32 size;
         u32 next{};
-        u32 blank{}; ///< places in a row that hold nothing
+        u32 valid{};
         bool done{};
     };
 
     static constexpr u32 KINDS_PER_TICK = 300;
     static constexpr u32 OBJECTS_PER_TICK = 4096;
-    static constexpr u32 BLANK_END = 32768;
+    static constexpr u32 MOST_OBJECTS = 200000;
     static constexpr f32 FOLLOW_M = 450.0f;
     static constexpr u32 LOG_KINDS = 96;
     static constexpr u32 LOG_EVENTS = 500;
     static constexpr u32 LOG_SUMMARIES = 240;
+    static constexpr u32 LOG_STATES = 700;
+    static constexpr u32 LOG_FACTORS = 300;
+    static constexpr std::array<f32, 9> STATE_STEPS{220, 160, 120, 90, 70, 55, 40, 25, 0};
     static constexpr u32 TOWN_WAIT_MS = 2000;
     static constexpr f32 TOWN_MOST_M = 220.0f; ///< a sphere grows by at most this
     static constexpr f32 TOWN_MARGIN_M = 12.0f;
@@ -197,7 +231,7 @@ private:
     __attribute__((format(printf, 2, 3)))
 #endif
     void Say(const char* format, ...) const {
-        char text[640];
+        char text[1024];
         va_list arguments;
         va_start(arguments, format);
         std::vsnprintf(text, sizeof(text), format, arguments);
@@ -246,16 +280,20 @@ private:
             added = true;
         }
         it->second.distance = distance;
-        const bool limited = (flags[0] & Layout::LIMIT_HEIGHT) != 0;
-        const bool taken =
-            limited && memory.replace(address, flags[0] & ~Layout::LIMIT_HEIGHT, flags[0]);
+        const auto take = [&](u32 word, u32 limit) -> const char* {
+            if ((flags[word] & limit) == 0) {
+                return "none";
+            }
+            return memory.replace(address + word * 4, flags[word] & ~limit, flags[word])
+                       ? "taken away"
+                       : "could not be taken away";
+        };
+        const char* const height = take(0, Layout::LIMIT_HEIGHT);
+        const char* const size = take(1, Layout::LIMIT_SIZE);
         if (added && logged_kinds < LOG_KINDS) {
             ++logged_kinds;
-            Say("%s: shows up at %.0f m, flags %08x %08x, %s", it->second.name.c_str(), distance,
-                flags[0], flags[1],
-                taken     ? "its limit in height taken away"
-                : limited ? "its limit in height could not be taken away"
-                          : "no limit in height");
+            Say("%s: shows up at %.0f m, flags %08x %08x, its limit in height: %s, by size: %s",
+                it->second.name.c_str(), distance, flags[0], flags[1], height, size);
         }
     }
 
@@ -269,47 +307,27 @@ private:
                std::isfinite(distance) && distance >= 0.0f && distance <= 50000.0f;
     }
 
-    /// The objects are in a few long arrays whose pointers stand at the start of their manager.
+    /// The objects are in a few long arrays, made as the map loads.
     void FindLists() {
-        std::array<u64, (Layout::KINDS - Layout::OBJECTS_GROUPS) / 8> words{};
-        if (!Get(objects + Layout::OBJECTS_GROUPS, words)) {
+        u64 groups{};
+        std::array<Group, Layout::NUM_GROUPS> found{};
+        if (!Get(objects + Layout::OBJECTS_GROUPS, groups) || !Plausible(groups) ||
+            !Get(groups + 8, found)) {
             return;
         }
-        constexpr u32 SAMPLE = 64;
-        buffer.resize(std::size_t{SAMPLE} * Layout::OBJECT_BYTES);
-        for (const u64 word : words) {
-            if (!Plausible(word) ||
-                std::any_of(lists.begin(), lists.end(),
-                            [&](const List& list) { return list.begin == word; }) ||
-                !memory.read(word, buffer.data(), buffer.size())) {
+        std::string text;
+        for (const Group& group : found) {
+            if (!Plausible(group.objects) || group.capacity <= 0 ||
+                group.capacity > static_cast<s32>(MOST_OBJECTS)) {
                 continue;
             }
-            u32 valid = 0;
-            u32 empty = 0;
-            for (u32 i = 0; i < SAMPLE; ++i) {
-                const u8* const object = buffer.data() + std::size_t{i} * Layout::OBJECT_BYTES;
-                valid += !Empty(object) && Valid(object) ? 1 : 0;
-                empty += Empty(object) ? 1 : 0;
-            }
-            if (valid >= 4 && valid + empty == SAMPLE) {
-                lists.push_back({.begin = word});
-            }
+            lists.push_back({.begin = group.objects, .size = static_cast<u32>(group.capacity)});
+            text += " " + std::to_string(group.used) + "/" + std::to_string(group.capacity);
         }
-        look_for_lists = false;
+        look_for_lists = lists.empty();
         if (lists.size() != logged_lists) {
             logged_lists = lists.size();
-            Say("%zu lists of objects of the map found", lists.size());
-        }
-        if (lists.empty() && !logged_words) {
-            logged_words = true;
-            std::string text;
-            for (std::size_t i = 0; i < words.size() && text.size() < 1200; ++i) {
-                char number[24];
-                std::snprintf(number, sizeof(number), "%llx ",
-                              static_cast<unsigned long long>(words[i]));
-                text += number;
-            }
-            log("no lists of objects of the map found; their manager holds " + text);
+            Say("%zu lists of objects of the map:%s", lists.size(), text.c_str());
         }
     }
 
@@ -322,8 +340,8 @@ private:
         const bool all_read =
             std::all_of(lists.begin(), lists.end(), [](const List& list) { return list.done; });
         if (all_read && !look_for_lists &&
-            (now_ms - scan_ms >= 30000 ||
-             (now_ms - scan_ms >= 8000 && Across(player, scan_place) > 60.0f))) {
+            (now_ms - scan_ms >= 10000 ||
+             (now_ms - scan_ms >= 4000 && Across(player, scan_place) > 40.0f))) {
             Rescan();
         }
         if (look_for_lists) {
@@ -338,37 +356,116 @@ private:
     }
 
     void ReadList(List& list) {
-        buffer.resize(std::size_t{OBJECTS_PER_TICK} * Layout::OBJECT_BYTES);
+        const u32 count = (std::min)(OBJECTS_PER_TICK, list.size - list.next);
+        buffer.resize(std::size_t{count} * Layout::OBJECT_BYTES);
         const u64 begin = list.begin + u64{list.next} * Layout::OBJECT_BYTES;
-        if (!memory.read(begin, buffer.data(), buffer.size())) {
+        if (count == 0 || !memory.read(begin, buffer.data(), buffer.size())) {
             list.done = true;
             return;
         }
-        for (u32 i = 0; i < OBJECTS_PER_TICK; ++i) {
+        for (u32 i = 0; i < count; ++i) {
             const u8* const object = buffer.data() + std::size_t{i} * Layout::OBJECT_BYTES;
             if (Empty(object) || !Valid(object)) {
-                if (++list.blank >= BLANK_END) {
-                    list.done = true;
-                    return;
-                }
                 continue;
             }
-            list.blank = 0;
+            ++list.valid;
             const u16 kind = At<u16>(object + Layout::OBJECT_KIND);
             const Point position = At<Point>(object + Layout::OBJECT_POSITION);
             if (Across(position, player) > FOLLOW_M || !kinds.contains(kind)) {
                 continue;
             }
             const u64 address = begin + u64{i} * Layout::OBJECT_BYTES;
-            const bool created = At<u64>(object + Layout::OBJECT_ACTOR) != 0;
+            const u64 actor = At<u64>(object + Layout::OBJECT_ACTOR);
             things.try_emplace(address, Thing{.kind = kind,
                                               .position = position,
                                               .distance = At<f32>(object + Layout::OBJECT_DISTANCE),
-                                              .created = created,
-                                              .seen_missing = !created,
-                                              .near_ms = 0});
+                                              .created = actor != 0,
+                                              .seen_missing = actor == 0,
+                                              .near_ms = 0,
+                                              .actor = actor});
         }
-        list.next += OBJECTS_PER_TICK;
+        list.next += count;
+        if (list.next >= list.size) {
+            list.done = true;
+        }
+    }
+
+    /// The factor of every distance and the flags of its owner, when they change.
+    void ReadDetail() {
+        u64 detail{};
+        std::array<f32, 4> values{};
+        u32 flags{};
+        if (!Get(image + Layout::DETAIL_POINTER, detail) || !Plausible(detail) ||
+            !Get(detail + Layout::DETAIL_FACTOR, values) ||
+            !Get(detail + Layout::DETAIL_FLAGS, flags)) {
+            return;
+        }
+        factor = values[0];
+        factor_least = (std::min)(factor_least, factor);
+        factor_most = (std::max)(factor_most, factor);
+        if ((std::abs(factor - logged_factor) <= 0.03f && flags == logged_flags) ||
+            logged_factors >= LOG_FACTORS) {
+            return;
+        }
+        ++logged_factors;
+        logged_factor = factor;
+        logged_flags = flags;
+        Say("distances x %.3f (then %.3f %.3f %.3f), flags %08x", factor, values[1], values[2],
+            values[3], flags);
+    }
+
+    /// The state the game draws one by, as the player comes nearer.
+    void ReadState(Thing& thing, const std::string& name, f32 apart) {
+        thing.state_ms += TICK_MS;
+        if (logged_states >= LOG_STATES || thing.state_ms < 500 || !Plausible(thing.actor)) {
+            return;
+        }
+        s32 step = 0;
+        while (apart < STATE_STEPS[static_cast<std::size_t>(step)]) {
+            ++step;
+        }
+        if (step <= thing.state_step) {
+            return;
+        }
+        std::array<u8, Layout::STATE_BYTES> state{};
+        if (thing.state == 0) {
+            if (thing.state_tries >= 20) {
+                return;
+            }
+            ++thing.state_tries;
+            thing.state = FindState(thing.actor);
+        }
+        if (thing.state == 0 || !Get(thing.state, state) ||
+            At<u64>(state.data() + Layout::STATE_ACTOR) != thing.actor) {
+            thing.state = 0;
+            return;
+        }
+        thing.state_step = step;
+        ++logged_states;
+        std::string words;
+        for (u32 at = 8; at < Layout::STATE_BYTES; at += 4) {
+            char word[12];
+            std::snprintf(word, sizeof(word), " %08x", At<u32>(state.data() + at));
+            words += word;
+        }
+        Say("%s, %.0f m away, %.1f s after it was created, state%s", name.c_str(), apart,
+            thing.state_ms / 1000.0, words.c_str());
+    }
+
+    [[nodiscard]] u64 FindState(u64 actor) const {
+        std::array<u64, Layout::ACTOR_BYTES / 8> words{};
+        if (!Get(actor, words)) {
+            return 0;
+        }
+        for (const u64 word : words) {
+            u64 owner{};
+            u32 type{};
+            if (Plausible(word) && Get(word + Layout::STATE_ACTOR, owner) && owner == actor &&
+                Get(word + Layout::STATE_TYPE, type) && type < 10) {
+                return word;
+            }
+        }
+        return 0;
     }
 
     void ReadTowns() {
@@ -440,8 +537,19 @@ private:
                              thing.distance)) {
                 thing.distance = kind->second.distance;
             }
-            const bool created = At<u64>(object.data() + Layout::OBJECT_ACTOR) != 0;
+            const u64 actor = At<u64>(object.data() + Layout::OBJECT_ACTOR);
+            const bool created = actor != 0;
             const bool near_enough = apart <= thing.distance;
+            if (actor != thing.actor) {
+                thing.actor = actor;
+                thing.state = 0;
+                thing.state_tries = 0;
+                thing.state_step = -1;
+                thing.state_ms = 0;
+            }
+            if (created) {
+                ReadState(thing, kind->second.name, apart);
+            }
             if (created != thing.created) {
                 thing.created = created;
                 if (logged_events < LOG_EVENTS) {
@@ -506,13 +614,12 @@ private:
     }
 
     void Summarize() {
-        if (now_ms - summary_ms < 5000 || logged_summaries >= LOG_SUMMARIES ||
-            (missing.near_enough == 0 && last_near == 0)) {
+        if (now_ms - summary_ms < (logged_summaries < 60 ? 5000u : 15000u) ||
+            logged_summaries >= LOG_SUMMARIES) {
             return;
         }
         summary_ms = now_ms;
         ++logged_summaries;
-        last_near = missing.near_enough;
         std::string text;
         if (missing.apart >= 0.0f) {
             const Thing& thing = missing.thing;
@@ -529,10 +636,15 @@ private:
                           missing.kind_flags[1]);
             text = part;
         }
-        Say("player %.0f %.0f %.0f, town %d: %zu known around, %u within their distance, %u "
-            "created%s",
-            player.x, player.y, player.z, towns_known ? active_town : -2, things.size(),
-            missing.near_enough, missing.created, text.c_str());
+        u32 objects_read = 0;
+        for (const List& list : lists) {
+            objects_read += list.valid;
+        }
+        Say("player %.0f %.0f %.0f, town %d, distances x %.3f to %.3f, %u objects of the map: %zu "
+            "known around, %u within their distance, %u created%s",
+            player.x, player.y, player.z, towns_known ? active_town : -2, factor_least, factor_most,
+            objects_read, things.size(), missing.near_enough, missing.created, text.c_str());
+        factor_least = factor_most = factor;
     }
 
     struct Missing {
@@ -573,12 +685,17 @@ private:
 
     Missing missing;
     u64 summary_ms{};
-    u32 last_near{};
     u32 logged_kinds{};
     u32 logged_events{};
     u32 logged_summaries{};
     std::size_t logged_lists{};
-    bool logged_words{};
+    f32 factor{1.0f}; ///< Layout::DETAIL_FACTOR
+    f32 factor_least{1.0f};
+    f32 factor_most{1.0f};
+    f32 logged_factor{-1.0f};
+    u32 logged_flags{};
+    u32 logged_factors{};
+    u32 logged_states{};
     std::array<bool, Layout::NUM_TOWNS> logged_towns{};
 };
 

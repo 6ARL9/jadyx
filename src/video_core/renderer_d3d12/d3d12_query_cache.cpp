@@ -22,6 +22,7 @@
 #include "video_core/diagnostics/full_capture.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/host_shaders/d3d12_query_sum_comp_spv.h"
+#include "video_core/perf_counters.h"
 #include "video_core/query_cache/query_cache.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/renderer_d3d12/d3d12_buffer_cache.h"
@@ -105,7 +106,24 @@ struct Bank {
 struct Slot {
     Bank* bank;
     u32 index;
+    u32 extra{}; ///< samples added to what it counts (SetVisibleTest)
 };
+
+/// Samples each draw of a visible test (SetVisibleTest) counts besides its own.
+constexpr u32 VISIBLE_TEST_SAMPLES = 1U << 14;
+constexpr size_t MOST_VISIBLE_TESTS = 8;
+std::array<std::atomic<u64>, MOST_VISIBLE_TESTS> visible_tests{};
+std::atomic<size_t> num_visible_tests{};
+
+bool IsVisibleTest(u64 vertex_shader) {
+    const size_t count = num_visible_tests.load(std::memory_order_acquire);
+    for (size_t i = 0; i < count; ++i) {
+        if (visible_tests[i].load(std::memory_order_relaxed) == vertex_shader) {
+            return true;
+        }
+    }
+    return false;
+}
 
 /// A guest report on a host counter.
 class CounterQuery : public VideoCommon::HostQueryBase {
@@ -279,6 +297,13 @@ public:
         ++log_slots;
     }
 
+    /// Adds to what the running slot counts.
+    void AddSamples(u32 samples) {
+        if (running) {
+            running->extra += samples;
+        }
+    }
+
     /// Glitch hunt: the running slot ends and a new one begins (see IsolateOcclusion).
     std::optional<Slot> Isolate() {
         if (!running) {
@@ -345,19 +370,26 @@ public:
         const StagingBufferRef entries =
             impl.staging.Request(num_entries * sizeof(std::array<u32, 4>), MemoryUsage::Upload);
         u32* const words = reinterpret_cast<u32*>(entries.mapped_span.data());
+        const auto extra_of = [this](u32 first, u32 count) {
+            u32 extra = 0;
+            for (u32 slot = first; slot < first + count; ++slot) {
+                extra += epoch_slots[slot].extra;
+            }
+            return extra;
+        };
         for (size_t i = 0; i < epoch_queries.size(); ++i) {
             const EpochQuery& query = epoch_queries[i];
             words[i * 4 + 0] = query.first;
             words[i * 4 + 1] = query.count;
             words[i * 4 + 2] = query.use_carry ? 1U : 0U;
-            words[i * 4 + 3] = 0;
+            words[i * 4 + 3] = extra_of(query.first, query.count);
         }
         const u32 carry_first = epoch_reset.value_or(0);
         const size_t carry_entry = (num_entries - 1) * 4;
         words[carry_entry + 0] = carry_first;
         words[carry_entry + 1] = num_slots - carry_first;
         words[carry_entry + 2] = epoch_reset.has_value() ? 0U : 1U;
-        words[carry_entry + 3] = 0;
+        words[carry_entry + 3] = extra_of(carry_first, num_slots - carry_first);
 
         resolved.Reserve(impl.device, scheduler, std::max<u64>(num_slots, 1) * kind.stride,
                          D3D12_RESOURCE_FLAG_NONE, "CreateCommittedResource (query resolve)");
@@ -512,7 +544,7 @@ public:
                                 event.slot.bank->readback_data.data() +
                                     u64{event.slot.index} * kind.stride + kind.value_offset,
                                 sizeof(value));
-                    since_reset += value;
+                    since_reset += value + event.slot.extra;
                     event.slot.bank->refs.fetch_sub(1, std::memory_order_release);
                     break;
                 }
@@ -730,9 +762,21 @@ bool QueryCacheRuntime::IsHostCounted(QueryType type) noexcept {
     }
 }
 
-void QueryCacheRuntime::PrepareDraw(bool zpass_enabled) {
+void SetVisibleTest(u64 vertex_shader) {
+    const size_t count = num_visible_tests.load(std::memory_order_relaxed);
+    if (vertex_shader != 0 && count < MOST_VISIBLE_TESTS && !IsVisibleTest(vertex_shader)) {
+        visible_tests[count].store(vertex_shader, std::memory_order_relaxed);
+        num_visible_tests.store(count + 1, std::memory_order_release);
+    }
+}
+
+void QueryCacheRuntime::PrepareDraw(bool zpass_enabled, u64 vertex_shader) {
     if (zpass_enabled) {
         impl->occlusion->StartCounter();
+        if (IsVisibleTest(vertex_shader)) [[unlikely]] {
+            impl->occlusion->AddSamples(VISIBLE_TEST_SAMPLES);
+            VideoCore::Perf::Add(VideoCore::Perf::Counter::OcclusionTestsHeld, 1);
+        }
     } else {
         impl->occlusion->PauseCounter();
     }

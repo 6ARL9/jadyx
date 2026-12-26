@@ -521,6 +521,9 @@ struct BootConfig {
     /// "actor_first_px=animals,enemies,objects": also so far that an actor is no taller than that
     /// many lines of a 1080p picture when it first shows (6-200).
     FileSys::ActorDistance::Settings actor_distance;
+    /// "actor_distance_floor=1.0": the least that game multiplies those distances by as it runs
+    /// (Loader::SetDistanceFloor). 0: its own factor.
+    float actor_distance_floor{};
     /// "placement_help=Animal_,...": starts of the names of the kinds of actor that show up by
     /// their distance alone in that game (Core::Placement::Helper). None by default.
     std::vector<std::string> placement_help;

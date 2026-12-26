@@ -401,6 +401,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     FileSys::ActorDistance::Configure(config.actor_distance);
     Core::Placement::Configure(config.placement_help);
     Loader::SetCodeReferences(config.guest_code_refs);
+    Loader::SetDistanceFloor(config.actor_distance_floor);
     Tegra::Texture::SetParallelUnswizzle(config.parallel_unswizzle);
     D3D12::SetTextureMemoryCap(u64{config.texture_cap_mib} << 20);
     D3D12::SetTextureMemoryLine(

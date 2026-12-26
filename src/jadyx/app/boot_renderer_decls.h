@@ -38,6 +38,7 @@ void SetColorFeedback(bool enabled);         // d3d12_graphics_pipeline.h
 void SetMaterialSnapshotShaders(u64 first, u64 second);
 void SetMaterialSnapshotVertexCounts(u32 first, u32 second);
 void SetDumpedShader(u64 unique_hash);
+void SetVisibleTest(u64 vertex_shader); // d3d12_query_cache.h
 void SetMaterialGpuProbeEnabled(bool enabled);
 void SetSkippedShader(u64 unique_hash);
 void SetGeometryDroppedShader(u64 unique_hash);
