@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <algorithm>
 #include <atomic>
-#include <fstream>
 #include <fmt/format.h>
 #include "common/fs/path_util.h"
 #include "common/logging.h"
@@ -10,6 +9,7 @@
 #include "video_core/renderer_d3d12/d3d12_scheduler.h"
 #include "video_core/renderer_d3d12/d3d12_staging_buffer_pool.h"
 #include "video_core/renderer_d3d12/diagnostics/d3d12_compute_inputs.h"
+#include "video_core/renderer_d3d12/diagnostics/d3d12_file_saver.h"
 
 namespace D3D12 {
 namespace {
@@ -69,8 +69,8 @@ void DumpComputeInputs(Scheduler& scheduler, StagingBufferPool& staging,
         scheduler.Finish();
         const std::string name = fmt::format("cs_inputs_{:016x}_{}_{}_{}.bin", hash, count, index,
                                              when);
-        std::ofstream{directory / name, std::ios::binary | std::ios::trunc}.write(
-            reinterpret_cast<const char*>(readback.mapped_span.data()), size);
+        FileSaver::Save(directory / name,
+                        std::string{reinterpret_cast<const char*>(readback.mapped_span.data()), static_cast<size_t>(size)});
         staging.FreeDeferred(readback);
         LOG_INFO(Render,
                  "D3D12 cs_inputs: {:016x} dispatch {} groups {}x{}x{} binding {} {} @{:x}+{} "

@@ -522,6 +522,8 @@ if (ENABLE_D3D12)
         renderer_d3d12/diagnostics/d3d12_stencil_blit_verify.cpp
         renderer_d3d12/diagnostics/d3d12_compute_inputs.cpp
         renderer_d3d12/diagnostics/d3d12_compute_inputs.h
+        renderer_d3d12/diagnostics/d3d12_file_saver.cpp
+        renderer_d3d12/diagnostics/d3d12_file_saver.h
         renderer_d3d12/diagnostics/d3d12_draw_hunt.cpp
         renderer_d3d12/diagnostics/d3d12_draw_hunt.h
         renderer_d3d12/diagnostics/d3d12_glitch_hunt.cpp

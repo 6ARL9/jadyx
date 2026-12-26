@@ -56,6 +56,7 @@
 #include "video_core/renderer_d3d12/d3d12_pipeline_helper.h"
 #include "video_core/renderer_d3d12/d3d12_render_corrections.h"
 #include "video_core/renderer_d3d12/d3d12_texture_cache.h"
+#include "video_core/renderer_d3d12/diagnostics/d3d12_file_saver.h"
 #include "video_core/renderer_vulkan/vk_state_tracker.h"
 #include "video_core/shader_environment.h"
 #include "video_core/transform_feedback.h"
@@ -169,11 +170,10 @@ void DumpShader(u64 unique_hash, size_t stage, const Shader::IR::Program& progra
     const auto directory = Common::FS::GetEdenPath(Common::FS::EdenPath::LogDir);
     const std::string base = fmt::format("shader_{:016x}_{}", unique_hash, stage);
     std::string text = Shader::IR::DumpProgram(program);
-    std::ofstream{directory / (base + ".ir.txt"), std::ios::trunc} << text;
+    FileSaver::Save(directory / (base + ".ir.txt"), text);
     LogShaderText(base, std::move(text));
-    std::ofstream{directory / (base + ".spv"), std::ios::binary | std::ios::trunc}.write(
-        reinterpret_cast<const char*>(spirv.data()),
-        static_cast<std::streamsize>(spirv.size_bytes()));
+    FileSaver::Save(directory / (base + ".spv"),
+                    std::string{reinterpret_cast<const char*>(spirv.data()), spirv.size_bytes()});
     LOG_INFO(Render, "D3D12: shader {:016x} stage {} dumped ({})", unique_hash, stage, base);
 }
 
@@ -187,9 +187,8 @@ void DumpDxil(u64 vertex_shader, u64 fragment_shader, u64 pipeline,
         }
         const std::string name = fmt::format("dxil_{:016x}_{:016x}_{:016x}_{}.dxil",
                                              vertex_shader, fragment_shader, pipeline, stage);
-        std::ofstream{directory / name, std::ios::binary | std::ios::trunc}.write(
-            reinterpret_cast<const char*>(stages[stage].data()),
-            static_cast<std::streamsize>(stages[stage].size()));
+        FileSaver::Save(directory / name,
+                        std::string{reinterpret_cast<const char*>(stages[stage].data()), stages[stage].size()});
     }
     LOG_INFO(Render, "D3D12: pipeline DXIL VS {:016x} PS {:016x} key {:016x} dumped",
              vertex_shader, fragment_shader, pipeline);

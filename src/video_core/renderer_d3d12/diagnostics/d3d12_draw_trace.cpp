@@ -9,7 +9,6 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <limits>
 #include <optional>
 
@@ -18,6 +17,7 @@
 #include "common/logging.h"
 #include "common/scope_exit.h"
 #include "video_core/memory_manager.h"
+#include "video_core/renderer_d3d12/diagnostics/d3d12_file_saver.h"
 #include "video_core/renderer_d3d12/diagnostics/d3d12_image_thumbnail.h"
 #include "video_core/renderer_d3d12/diagnostics/material_varyings_ps.h"
 #include "video_core/renderer_d3d12/diagnostics/material_samples_ps.h"
@@ -432,28 +432,22 @@ void RasterizerD3D12::ExportMaterialProbe(PendingMaterialProbe& probe) {
     const auto& records = probe.records;
     if (probe.name.empty()) return;
     const auto directory = Common::FS::GetEdenPath(Common::FS::EdenPath::LogDir) / "trace";
-    std::filesystem::create_directories(directory);
     const auto& name = probe.name;
-    std::ofstream data{directory / (name + ".bin"), std::ios::binary};
-    std::ofstream index{directory / (name + ".csv")};
-    index << "draw,target,dxgi,x,y,width,height,address,vs,ps,offset,subresource\n";
+    std::string data;
+    std::string index{"draw,target,dxgi,x,y,width,height,address,vs,ps,offset,subresource\n"};
     u64 offset = 0;
     for (size_t i = 0; i < records.size(); ++i) {
         const auto& r = records[i];
-        index << fmt::format("{},{},{},{},{},{},{},{:x},{:016x},{:016x},{},{}\n", r.draw, r.target, r.format,
+        index += fmt::format("{},{},{},{},{},{},{},{:x},{:016x},{:016x},{},{}\n", r.draw, r.target, r.format,
             r.x, r.y, r.width, r.height, r.address, r.vertex_shader, r.pixel_shader, offset, r.subresource);
         for (u32 row = 0; row < r.height; ++row) {
             const auto* bytes = readback.mapped_span.data() + i * MATERIAL_PROBE_SLOT_BYTES + row * 256;
-            data.write(reinterpret_cast<const char*>(bytes), r.width * 4);
+            data.append(reinterpret_cast<const char*>(bytes), size_t{r.width} * 4);
         }
         offset += u64{r.width} * r.height * 4;
     }
-    data.flush();
-    index.flush();
-    if (!data || !index) {
-        LOG_WARNING(Render, "D3D12 material probe write failed: {}", name);
-        return;
-    }
+    FileSaver::Save(directory / (name + ".bin"), std::move(data));
+    FileSaver::Save(directory / (name + ".csv"), std::move(index));
     LOG_INFO(Render, "D3D12 material probe: {} records, {} omitted, {} bytes, {}",
              records.size(), probe.omitted, offset, name);
 }
@@ -1034,9 +1028,7 @@ std::string RasterizerD3D12::TraceDepthChanges(const Image& target) {
     }
     const std::filesystem::path path = Common::FS::GetEdenPath(Common::FS::EdenPath::LogDir) /
                                        "trace" / fmt::format("{:03}_dz.bmp", trace_index - 1);
-    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
-    stream.write(reinterpret_cast<const char*>(file.data()),
-                 static_cast<std::streamsize>(file.size()));
+    FileSaver::Save(path, std::string{reinterpret_cast<const char*>(file.data()), file.size()});
     std::string values;
     if (texel >= 4) {
         values = fmt::format(" from {:.6g}..{:.6g} to {:.6g}..{:.6g} (format {})", before_min,
@@ -1200,21 +1192,18 @@ u64 RasterizerD3D12::ExportTargetReadback(StagingBufferRef& readback,
     }
     if (native && bmp_name) {
         const auto directory = Common::FS::GetEdenPath(Common::FS::EdenPath::LogDir) / "trace";
-        std::filesystem::create_directories(directory);
-        std::ofstream raw(directory / (*bmp_name + ".raw"), std::ios::binary);
+        std::string raw;
+        raw.reserve(size_t{height} * width * texel_bytes);
         for (u32 y = 0; y < height; ++y) {
-            raw.write(reinterpret_cast<const char*>(readback.mapped_span.data() +
+            raw.append(reinterpret_cast<const char*>(readback.mapped_span.data() +
                 size_t{y} * footprint.Footprint.RowPitch), size_t{width} * texel_bytes);
         }
-        std::ofstream info(directory / (*bmp_name + ".json"));
-        info << fmt::format("{{\"width\":{},\"height\":{},\"dxgi_format\":{},"
+        FileSaver::Save(directory / (*bmp_name + ".raw"), std::move(raw));
+        FileSaver::Save(directory / (*bmp_name + ".json"), fmt::format("{{\"width\":{},\"height\":{},\"dxgi_format\":{},"
                             "\"row_bytes\":{},\"gpu_row_pitch\":{},\"origin\":\"top-left\","
                             "\"native_bytes\":true,\"preview_clamped\":true}}\n",
             width, height, static_cast<u32>(format), width * texel_bytes,
-            footprint.Footprint.RowPitch);
-        raw.flush();
-        info.flush();
-        if (!raw || !info) throw std::runtime_error("material native export failed");
+            footprint.Footprint.RowPitch));
     }
     if (bmp_name) {
         const double count = static_cast<double>(width) * height;
@@ -1236,12 +1225,7 @@ u64 RasterizerD3D12::ExportTargetReadback(StagingBufferRef& readback,
     if (to_file) {
         const std::filesystem::path path =
             Common::FS::GetEdenPath(Common::FS::EdenPath::LogDir) / "trace" / (*bmp_name + ".bmp");
-        std::ofstream stream(path, std::ios::binary | std::ios::trunc);
-        stream.write(reinterpret_cast<const char*>(file.data()),
-                     static_cast<std::streamsize>(file.size()));
-        if (!stream) {
-            LOG_WARNING(Render, "D3D12: could not write target dump {}", path.string());
-        }
+        FileSaver::Save(path, std::string{reinterpret_cast<const char*>(file.data()), file.size()});
     }
     return non_finite;
 }
@@ -1762,15 +1746,20 @@ void RasterizerD3D12::CaptureMaterialStreamOutput(const GraphicsPipeline& pipeli
 void RasterizerD3D12::PollMaterialReadbacks() {
     // Called on the GPU thread under both cache mutexes. Never flush/wait to export.
     if (material_trace.Active()) return; // Disk work only after the captured intervals.
+    if (material_buffer_readbacks.empty() && !pending_material_probe && material_readbacks.empty()) return;
+    // A few each frame, and none while the files before them wait for the disk.
+    constexpr u64 MOST_BYTES_A_FRAME = 8ULL << 20;
+    u64 exported = 0;
+    const auto enough = [&exported] { return exported >= MOST_BYTES_A_FRAME || !FileSaver::HasRoom(); };
     for (auto it = material_buffer_readbacks.begin(); it != material_buffer_readbacks.end();) {
         if (!scheduler.IsFree(it->tick)) { ++it; continue; }
+        if (enough()) return;
+        exported += it->size;
         try {
             const auto directory = Common::FS::GetEdenPath(Common::FS::EdenPath::LogDir) / "trace";
-            std::filesystem::create_directories(directory);
-            std::ofstream out(directory / (it->name + ".bin"), std::ios::binary);
             const u8* data = it->streamed.empty() ? it->buffer.mapped_span.data() : it->streamed.data();
-            out.write(reinterpret_cast<const char*>(data), it->size);
-            if (!out) throw std::runtime_error("input buffer export failed");
+            FileSaver::Save(directory / (it->name + ".bin"),
+                            std::string{reinterpret_cast<const char*>(data), static_cast<size_t>(it->size)});
         } catch (const std::exception& e) {
             LOG_WARNING(Render, "D3D12 material input export failed: {}", e.what());
         }
@@ -1788,6 +1777,8 @@ void RasterizerD3D12::PollMaterialReadbacks() {
     }
     for (auto it = material_readbacks.begin(); it != material_readbacks.end();) {
         if (!scheduler.IsFree(it->tick)) { ++it; continue; }
+        if (enough()) return;
+        exported += it->bytes;
         try {
             if (MaterialBlockBytes(static_cast<u32>(it->format))) {
                 const auto desc = it->source->GetDesc();
@@ -1795,22 +1786,18 @@ void RasterizerD3D12::PollMaterialReadbacks() {
                 const u64 logical_width = std::max<u64>(1, desc.Width >> mip);
                 const u32 logical_height = std::max(1U, desc.Height >> mip);
                 const auto directory = Common::FS::GetEdenPath(Common::FS::EdenPath::LogDir) / "trace";
-                std::filesystem::create_directories(directory);
-                std::ofstream raw(directory / (it->name + ".raw"), std::ios::binary);
+                std::string raw;
                 for (u32 row = 0; row < it->rows; ++row)
-                    raw.write(reinterpret_cast<const char*>(it->buffer.mapped_span.data() +
+                    raw.append(reinterpret_cast<const char*>(it->buffer.mapped_span.data() +
                         size_t{row} * it->footprint.Footprint.RowPitch),
-                        static_cast<std::streamsize>(it->row_bytes));
-                std::ofstream info(directory / (it->name + ".json"));
-                info << fmt::format("{{\"width\":{},\"height\":{},\"dxgi_format\":{},"
+                        static_cast<size_t>(it->row_bytes));
+                FileSaver::Save(directory / (it->name + ".raw"), std::move(raw));
+                FileSaver::Save(directory / (it->name + ".json"), fmt::format("{{\"width\":{},\"height\":{},\"dxgi_format\":{},"
                     "\"row_bytes\":{},\"block_rows\":{},\"gpu_row_pitch\":{},"
                     "\"native_bytes\":true,\"block_compressed\":true,\"origin\":\"top-left\"}}\n",
                     logical_width, logical_height,
                     static_cast<u32>(it->format), it->row_bytes, it->rows,
-                    it->footprint.Footprint.RowPitch);
-                raw.flush();
-                info.flush();
-                if (!raw || !info) throw std::runtime_error("material block export failed");
+                    it->footprint.Footprint.RowPitch));
             } else {
                 ExportTargetReadback(it->buffer, it->footprint, it->format, &it->name, true);
             }
