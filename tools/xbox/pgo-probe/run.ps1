@@ -33,9 +33,10 @@ Get-ChildItem $work, $env:TEMP, "$env:LOCALAPPDATA\Temp" -Recurse -Filter "*.pgc
 Get-ChildItem $work -Filter "*.pgd" | ForEach-Object { "$($_.FullName) $($_.Length)" }
 "--- in an app container"
 icacls $work /grant "*S-1-15-2-1:(OI)(CI)RX" /T | Out-Null
-foreach ($kind in "plain", "import", "delay") {
+foreach ($kind in "delay", "import", "plain") {
     "=== $kind in the container"
-    & "$work\contain.exe" "$work\$kind\work.exe"
+    & "$work\contain.exe" "$work\$kind\work.exe" $kind
+    "contain.exe ended with $LASTEXITCODE"
 }
 Pop-Location
 exit 0

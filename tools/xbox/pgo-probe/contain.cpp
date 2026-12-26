@@ -7,9 +7,11 @@
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "ole32.lib")
 int wmain(int, wchar_t** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     PSID sid{};
-    HRESULT hr = CreateAppContainerProfile(L"pgo.probe", L"pgo probe", L"pgo probe", nullptr, 0, &sid);
-    if (FAILED(hr)) hr = DeriveAppContainerSidFromAppContainerName(L"pgo.probe", &sid);
+    const std::wstring name = std::wstring(L"pgo.probe.") + argv[2];
+    HRESULT hr = CreateAppContainerProfile(name.c_str(), L"pgo probe", L"pgo probe", nullptr, 0, &sid);
+    std::printf("profile %08lx\n", hr);
     if (FAILED(hr)) { std::printf("profile %08lx\n", hr); return 1; }
     LPWSTR text{};
     using Convert = BOOL(WINAPI*)(PSID, LPWSTR*);
