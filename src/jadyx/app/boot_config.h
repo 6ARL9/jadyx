@@ -63,7 +63,7 @@ struct BootConfig {
     /// together hold N MiB (Dynarmic::SetInlineAccessBudget); 0 keeps every access on a thunk.
     u32 jit_inline_mib{};
     /// "jit_page_reuse=N": 64-bit guest loads within N bytes of each other from one address, and
-    /// stores, look the page table up once a block (0: every access). "jit_page_reuse_stores=0":
+    /// runs of stores, look the page table up once (0: every access). "jit_page_reuse_stores=0":
     /// only loads. "jit_copy_free=1": values still needed stay in host registers rather than going
     /// to the stack. "jit_forward=1": a register written by halves and read whole does not go
     /// through memory. "jit_frame_pointer=0": blocks leave the host's frame pointer alone.

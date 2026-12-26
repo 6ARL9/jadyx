@@ -198,10 +198,10 @@ struct UserConfig {
     const std::uint64_t* page_table_expected_entry = nullptr;
 
     /// Loads that stay within this many bytes of each other from one address of a block look the page
-    /// table up once, and so do stores: the entry goes to a register and each of them only checks
-    /// that there is one. Where those bytes are not all in one page each access is looked up as
-    /// ever. An entry that changes while the block runs is seen by the next block. At most 2048; 0:
-    /// a lookup for every access.
+    /// table up once, and so do stores with no other access between them: the entry goes to a
+    /// register and each of them only checks that there is one. Where those bytes are not all in one
+    /// page each access is looked up as ever. Loads see an entry that changes while the block runs
+    /// in the next block. At most 2048; 0: a lookup for every access.
     std::uint32_t page_table_reuse_bytes = 0;
 
     /// Stores too, not only loads.

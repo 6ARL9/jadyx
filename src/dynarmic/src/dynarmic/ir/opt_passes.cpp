@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <map>
 #include <bit>
+#include <utility>
 
 #include "common/container/unordered_map.h"
 #include "boost/container/small_vector.hpp"
@@ -1239,11 +1240,17 @@ static void IdentityRemovalPass(IR::Block& block) {
 }
 
 /// Loads that stay close to one address of the block take their entry of the page table from one
-/// lookup, and so do stores (A64::UserConfig::page_table_reuse_bytes). Whether it changed anything.
+/// lookup, and so do stores that follow one another (A64::UserConfig::page_table_reuse_bytes).
+/// Whether it changed anything.
+///
+/// Stores only in runs, with no other access between: the host takes an entry away to be told of
+/// writes to its page, and a store that used it long after, perhaps past a callback that waited,
+/// would go unnoticed.
 static bool A64PageTableReusePass(IR::Block& block, s64 most_bytes, bool stores) {
     using Iterator = IR::Block::iterator;
     using Op = IR::Opcode;
-    constexpr size_t MOST_APART = 64;       // instructions between two accesses of a group
+    constexpr size_t MOST_APART = 64;       // instructions between two loads of a group
+    constexpr size_t MOST_APART_STORES = 12;
     constexpr size_t MOST_OPEN = 4;         // groups that can still grow: each holds a register
     constexpr s64 MOST_OFFSET = 1 << 30;
 
@@ -1259,6 +1266,7 @@ static bool A64PageTableReusePass(IR::Block& block, s64 most_bytes, bool stores)
     };
     boost::container::small_vector<Group, 8> groups;
     size_t open_from = 0;
+    size_t last_access = 0;                 // place in the block of the newest one of any kind
     bool any = false;
 
     size_t place = 0;
@@ -1272,8 +1280,12 @@ static bool A64PageTableReusePass(IR::Block& block, s64 most_bytes, bool stores)
                 op == Op::A64DataCacheOperationRaised || op == Op::A64InstructionCacheOperationRaised) {
                 open_from = groups.size();
             }
+            if (IsSharedMemoryReadOrWrite(op) || IsExclusiveMemoryRead(op) || IsExclusiveMemoryWrite(op)) {
+                last_access = place;
+            }
             continue;
         }
+        const size_t previous_access = std::exchange(last_access, place);
         const auto acc_type = it->GetArg(write ? 3 : 2).GetAccType();
         if (acc_type == IR::AccType::ORDERED || acc_type == IR::AccType::ORDEREDRW || acc_type == IR::AccType::LIMITEDORDERED) {
             continue;
@@ -1308,7 +1320,9 @@ static bool A64PageTableReusePass(IR::Block& block, s64 most_bytes, bool stores)
         Group* group = nullptr;
         for (size_t i = groups.size(); i > open_from && groups.size() - i < MOST_OPEN; --i) {
             Group& candidate = groups[i - 1];
-            if (candidate.root == root_inst && candidate.write == write && place - candidate.last <= MOST_APART &&
+            const bool near_by = write ? candidate.last == previous_access && place - candidate.last <= MOST_APART_STORES
+                                       : place - candidate.last <= MOST_APART;
+            if (near_by && candidate.root == root_inst && candidate.write == write &&
                 (std::max)(candidate.end, offset + bytes) - (std::min)(candidate.begin, offset) <= most_bytes) {
                 group = &candidate;
                 break;
