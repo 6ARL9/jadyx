@@ -534,6 +534,135 @@ void A64EmitX64::EmitA64WriteMemory128(A64EmitContext& ctx, IR::Inst* inst) {
     EmitMemoryWrite<128, &A64::UserCallbacks::MemoryWrite>(ctx, inst);
 }
 
+void A64EmitX64::EmitA64PageEntry(A64EmitContext& ctx, IR::Inst* inst) {
+    auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    const u32 below = args[1].GetImmediateU32();
+    const u32 bytes = args[2].GetImmediateU32();
+    const bool write = args[3].GetImmediateU1();
+    const Xbyak::Reg64 vaddr = ctx.reg_alloc.UseGpr(code, args[0]);
+    const Xbyak::Reg64 entry = ctx.reg_alloc.ScratchGpr(code);
+    SharedLabel none = ctx.GenSharedLabel(), end = ctx.GenSharedLabel();
+
+    // All of the group in one page, or its accesses look their own up.
+    if (below != 0) {
+        code.lea(entry.cvt32(), ptr[vaddr - below]);
+    } else {
+        code.mov(entry.cvt32(), vaddr.cvt32());
+    }
+    code.and_(entry.cvt32(), u32(page_table_const_mask));
+    code.cmp(entry.cvt32(), u32(page_table_const_size) - bytes);
+    code.ja(*none, code.T_NEAR);
+    code.mov(entry, vaddr);
+    code.shr(entry, int(page_table_const_bits));
+    code.test(entry, u32(~((u64{1} << (conf.page_table_address_space_bits - page_table_const_bits)) - 1)));
+    code.jnz(*none, code.T_NEAR);
+    code.mov(entry, qword[r14 + entry * 8 + (write ? 0 : int(conf.page_table_read_offset))]);
+    code.L(*end);
+
+    ctx.deferred_emits.emplace_back([=, this] {
+        code.L(*none);
+        code.xor_(entry.cvt32(), entry.cvt32());
+        code.jmp(*end, code.T_NEAR);
+    });
+    ctx.reg_alloc.DefineValue(code, inst, entry);
+}
+
+const void* A64EmitX64::WholeAccess(bool write, size_t bitsize, int vaddr_idx, int value_idx) const {
+    const size_t size_log2 = std::countr_zero(bitsize / 8);
+    if (const void* const thunk = page_table_thunks[((size_t(write) * 5 + size_log2) * 16 + size_t(vaddr_idx)) * 16 + size_t(value_idx)]) {
+        return thunk;
+    }
+    const auto& fallbacks = write ? write_fallbacks : read_fallbacks;
+    return reinterpret_cast<const void*>(fallbacks.at(std::make_tuple(false, bitsize, vaddr_idx, value_idx)));
+}
+
+template<std::size_t bitsize>
+void A64EmitX64::EmitReadWithEntry(A64EmitContext& ctx, IR::Inst* inst) {
+    auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    const Xbyak::Reg64 vaddr = ctx.reg_alloc.UseGpr(code, args[0]);
+    const Xbyak::Reg64 entry = ctx.reg_alloc.UseGpr(code, args[1]);
+    const int value_idx = bitsize == 128 ? ctx.reg_alloc.ScratchXmm(code).getIdx() : ctx.reg_alloc.ScratchGpr(code).getIdx();
+    const void* const routine = WholeAccess(false, bitsize, vaddr.getIdx(), value_idx);
+    SharedLabel other = ctx.GenSharedLabel(), end = ctx.GenSharedLabel();
+
+    code.test(entry, entry);
+    code.jz(*other, code.T_NEAR);
+    EmitReadMemoryMov<bitsize>(code, value_idx, entry + vaddr, false);
+    code.L(*end);
+
+    ctx.deferred_emits.emplace_back([=, this] {
+        code.L(*other);
+        code.call(routine);
+        code.jmp(*end, code.T_NEAR);
+    });
+    if constexpr (bitsize == 128) {
+        ctx.reg_alloc.DefineValue(code, inst, Xbyak::Xmm{value_idx});
+    } else {
+        ctx.reg_alloc.DefineValue(code, inst, Xbyak::Reg64{value_idx});
+    }
+}
+
+template<std::size_t bitsize>
+void A64EmitX64::EmitWriteWithEntry(A64EmitContext& ctx, IR::Inst* inst) {
+    auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    const Xbyak::Reg64 vaddr = ctx.reg_alloc.UseGpr(code, args[0]);
+    const int value_idx = bitsize == 128 ? ctx.reg_alloc.UseXmm(code, args[1]).getIdx() : ctx.reg_alloc.UseGpr(code, args[1]).getIdx();
+    const Xbyak::Reg64 entry = ctx.reg_alloc.UseGpr(code, args[2]);
+    const void* const routine = WholeAccess(true, bitsize, vaddr.getIdx(), value_idx);
+    SharedLabel other = ctx.GenSharedLabel(), end = ctx.GenSharedLabel();
+
+    code.test(entry, entry);
+    code.jz(*other, code.T_NEAR);
+    EmitWriteMemoryMov<bitsize>(code, entry + vaddr, value_idx, false);
+    code.L(*end);
+
+    ctx.deferred_emits.emplace_back([=, this] {
+        code.L(*other);
+        code.call(routine);
+        code.jmp(*end, code.T_NEAR);
+    });
+}
+
+void A64EmitX64::EmitA64ReadWithEntry8(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitReadWithEntry<8>(ctx, inst);
+}
+
+void A64EmitX64::EmitA64ReadWithEntry16(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitReadWithEntry<16>(ctx, inst);
+}
+
+void A64EmitX64::EmitA64ReadWithEntry32(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitReadWithEntry<32>(ctx, inst);
+}
+
+void A64EmitX64::EmitA64ReadWithEntry64(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitReadWithEntry<64>(ctx, inst);
+}
+
+void A64EmitX64::EmitA64ReadWithEntry128(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitReadWithEntry<128>(ctx, inst);
+}
+
+void A64EmitX64::EmitA64WriteWithEntry8(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitWriteWithEntry<8>(ctx, inst);
+}
+
+void A64EmitX64::EmitA64WriteWithEntry16(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitWriteWithEntry<16>(ctx, inst);
+}
+
+void A64EmitX64::EmitA64WriteWithEntry32(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitWriteWithEntry<32>(ctx, inst);
+}
+
+void A64EmitX64::EmitA64WriteWithEntry64(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitWriteWithEntry<64>(ctx, inst);
+}
+
+void A64EmitX64::EmitA64WriteWithEntry128(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitWriteWithEntry<128>(ctx, inst);
+}
+
 void A64EmitX64::EmitA64ClearExclusive(A64EmitContext&, IR::Inst*) {
     code.mov(code.byte[code.ABI_JIT_PTR + offsetof(A64JitState, exclusive_state)], u8(0));
 }

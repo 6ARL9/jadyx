@@ -495,7 +495,8 @@ static void ReplaceUsesWith(IR::Inst& inst, bool is_32_bit, u64 value) {
     }
 }
 
-static void A64GetSetElimination(IR::Block& block) {
+/// `widen`: see A64::UserConfig::forward_narrow_writes.
+static void A64GetSetElimination(IR::Block& block, bool widen) {
     using Iterator = IR::Block::iterator;
 
     enum class TrackingType {
@@ -529,9 +530,27 @@ static void A64GetSetElimination(IR::Block& block) {
         info.set_instruction_present = true;
         info.last_set_instruction = set_inst;
     };
-    const auto do_get = [&block](RegisterInfo& info, Iterator get_inst, TrackingType tracking_type) {
+    const auto do_get = [&block, widen](RegisterInfo& info, Iterator get_inst, TrackingType tracking_type) {
         if (!info.register_value.IsEmpty() && info.tracking_type == tracking_type) {
             get_inst->ReplaceUsesWith(info.register_value);
+        } else if (widen && !info.register_value.IsEmpty() && info.set_instruction_present
+            && tracking_type == TrackingType::X
+            && info.tracking_type == TrackingType::W) {
+            // SetW clears the upper half of the register. (A GetW leaves it unknown.)
+            if (info.register_value.IsImmediate()) {
+                ReplaceUsesWith(*get_inst, false, u64(u32(info.register_value.GetImmediateAsU64())));
+            } else {
+                A64::IREmitter ir{block};
+                ir.SetInsertionPointBefore(&*get_inst);
+                get_inst->ReplaceUsesWith(ir.ZeroExtendWordToLong(IR::U32{info.register_value}));
+            }
+        } else if (widen && !info.register_value.IsEmpty()
+            && ((tracking_type == TrackingType::Q && info.tracking_type == TrackingType::D && info.set_instruction_present)
+                || (tracking_type == TrackingType::D && info.tracking_type == TrackingType::Q))) {
+            // SetD clears the upper half of the register, and a GetD is without it.
+            A64::IREmitter ir{block};
+            ir.SetInsertionPointBefore(&*get_inst);
+            get_inst->ReplaceUsesWith(ir.VectorZeroUpper(IR::U128{info.register_value}));
         } else if (!info.register_value.IsEmpty()
             && tracking_type == TrackingType::W
             && info.tracking_type == TrackingType::X) {
@@ -1219,6 +1238,116 @@ static void IdentityRemovalPass(IR::Block& block) {
         inst->Invalidate();
 }
 
+/// Loads that stay close to one address of the block take their entry of the page table from one
+/// lookup, and so do stores (A64::UserConfig::page_table_reuse_bytes). Whether it changed anything.
+static bool A64PageTableReusePass(IR::Block& block, s64 most_bytes, bool stores) {
+    using Iterator = IR::Block::iterator;
+    using Op = IR::Opcode;
+    constexpr size_t MOST_APART = 64;       // instructions between two accesses of a group
+    constexpr size_t MOST_OPEN = 4;         // groups that can still grow: each holds a register
+    constexpr s64 MOST_OFFSET = 1 << 30;
+
+    struct Group {
+        const IR::Inst* root;               // what the addresses are counted from; null: from zero
+        bool write;
+        s64 begin, end;                     // bytes from the root
+        Iterator first;
+        IR::Value address;                  // of the first access
+        s64 first_offset;
+        size_t last;                        // place in the block of the newest access
+        boost::container::small_vector<Iterator, 6> accesses;
+    };
+    boost::container::small_vector<Group, 8> groups;
+    size_t open_from = 0;
+    bool any = false;
+
+    size_t place = 0;
+    for (auto it = block.instructions.begin(); it != block.instructions.end(); ++it, ++place) {
+        const Op op = it->GetOpcode();
+        const bool write = op >= Op::A64WriteMemory8 && op <= Op::A64WriteMemory128;
+        const bool read = op >= Op::A64ReadMemory8 && op <= Op::A64ReadMemory128;
+        if (!read && !write) {
+            // Past these the process' memory may be another.
+            if (IsBarrier(op) || CausesCPUException(op) || op == Op::CallHostFunction ||
+                op == Op::A64DataCacheOperationRaised || op == Op::A64InstructionCacheOperationRaised) {
+                open_from = groups.size();
+            }
+            continue;
+        }
+        const auto acc_type = it->GetArg(write ? 3 : 2).GetAccType();
+        if (acc_type == IR::AccType::ORDERED || acc_type == IR::AccType::ORDEREDRW || acc_type == IR::AccType::LIMITEDORDERED) {
+            continue;
+        }
+        if (write && !stores) {
+            continue;
+        }
+        const s64 bytes = s64(1) << (size_t(op) - size_t(write ? Op::A64WriteMemory8 : Op::A64ReadMemory8));
+
+        // The address without what is added to it.
+        IR::Value root = it->GetArg(1);
+        s64 offset = 0;
+        while (!root.IsImmediate()) {
+            const IR::Inst* const from = root.GetInst();
+            const bool adds = from->GetOpcode() == Op::Add64;
+            if ((!adds && from->GetOpcode() != Op::Sub64) || !from->GetArg(1).IsImmediate() || !from->GetArg(2).IsImmediate()) {
+                break;
+            }
+            const s64 value = from->GetArg(1).GetImmediateAsS64();
+            const s64 carry = from->GetArg(2).GetU1() ? 1 : 0;
+            if (value > MOST_OFFSET || value < -MOST_OFFSET || offset > MOST_OFFSET || offset < -MOST_OFFSET) {
+                break;
+            }
+            offset += adds ? value + carry : carry - 1 - value;
+            root = from->GetArg(0);
+        }
+        const IR::Inst* const root_inst = root.IsImmediate() ? nullptr : root.GetInst();
+        if (!root_inst) {
+            offset += s64(root.GetU64());
+        }
+
+        Group* group = nullptr;
+        for (size_t i = groups.size(); i > open_from && groups.size() - i < MOST_OPEN; --i) {
+            Group& candidate = groups[i - 1];
+            if (candidate.root == root_inst && candidate.write == write && place - candidate.last <= MOST_APART &&
+                (std::max)(candidate.end, offset + bytes) - (std::min)(candidate.begin, offset) <= most_bytes) {
+                group = &candidate;
+                break;
+            }
+        }
+        if (!group) {
+            groups.push_back(Group{root_inst, write, offset, offset + bytes, it, it->GetArg(1), offset, place, {}});
+            group = &groups.back();
+        }
+        group->begin = (std::min)(group->begin, offset);
+        group->end = (std::max)(group->end, offset + bytes);
+        group->last = place;
+        group->accesses.push_back(it);
+    }
+
+    for (const Group& group : groups) {
+        if (group.accesses.size() < 2) {
+            continue;
+        }
+        any = true;
+        const auto entry = block.PrependNewInst(group.first, Op::A64PageEntry,
+                                                {group.address, IR::Value{u32(group.first_offset - group.begin)},
+                                                 IR::Value{u32(group.end - group.begin)}, IR::Value{group.write}});
+        const IR::Value entry_value{&*entry};
+        for (const Iterator& access : group.accesses) {
+            if (group.write) {
+                const Op op = Op(size_t(Op::A64WriteWithEntry8) + size_t(access->GetOpcode()) - size_t(Op::A64WriteMemory8));
+                block.PrependNewInst(access, op, {access->GetArg(1), access->GetArg(2), entry_value});
+                access->Invalidate();
+            } else {
+                const Op op = Op(size_t(Op::A64ReadWithEntry8) + size_t(access->GetOpcode()) - size_t(Op::A64ReadMemory8));
+                const auto load = block.PrependNewInst(access, op, {access->GetArg(1), entry_value});
+                access->ReplaceUsesWith(IR::Value{&*load});
+            }
+        }
+    }
+    return any;
+}
+
 static void NamingPass(IR::Block& block) {
     u32 name = 1;
     for (auto& inst : block.instructions)
@@ -1466,7 +1595,7 @@ void Optimize(IR::Block& block, const A64::UserConfig& conf, const Optimization:
     Optimization::A64CallbackConfigPass(block, conf);
     Optimization::NamingPass(block);
     if (conf.HasOptimization(OptimizationFlag::GetSetElimination) && !conf.check_halt_on_memory_access) {
-        Optimization::A64GetSetElimination(block);
+        Optimization::A64GetSetElimination(block, conf.forward_narrow_writes);
         Optimization::DeadCodeElimination(block);
     }
     if (conf.HasOptimization(OptimizationFlag::ConstProp)) {
@@ -1474,6 +1603,10 @@ void Optimize(IR::Block& block, const A64::UserConfig& conf, const Optimization:
         Optimization::DeadCodeElimination(block);
     }
     Optimization::IdentityRemovalPass(block);
+    if (conf.ReusesPageTableEntries() &&
+        Optimization::A64PageTableReusePass(block, (std::min)(conf.page_table_reuse_bytes, 2048u), conf.page_table_reuse_stores)) {
+        Optimization::IdentityRemovalPass(block);
+    }
     if (!conf.HasOptimization(OptimizationFlag::DisableVerification)) {
         Optimization::VerificationPass(block);
     }

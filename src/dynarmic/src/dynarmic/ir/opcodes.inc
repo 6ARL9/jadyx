@@ -712,6 +712,20 @@ A64OPC(ExclusiveWriteMemory16,                              U32,            U64,
 A64OPC(ExclusiveWriteMemory32,                              U32,            U64,            U64,            U32,            AccType         )
 A64OPC(ExclusiveWriteMemory64,                              U32,            U64,            U64,            U64,            AccType         )
 A64OPC(ExclusiveWriteMemory128,                             U32,            U64,            U64,            U128,           AccType         )
+// The entry of the page table for a group of accesses (address of one, how far below it the group
+// starts, bytes of the group, whether they are stores); 0 when they are not all in one mapped page.
+A64OPC(PageEntry,                                           U64,            U64,            U32,            U32,            U1              )
+// Accesses with that entry: address, value, entry.
+A64OPC(ReadWithEntry8,                                      U8,             U64,            U64                                             )
+A64OPC(ReadWithEntry16,                                     U16,            U64,            U64                                             )
+A64OPC(ReadWithEntry32,                                     U32,            U64,            U64                                             )
+A64OPC(ReadWithEntry64,                                     U64,            U64,            U64                                             )
+A64OPC(ReadWithEntry128,                                    U128,           U64,            U64                                             )
+A64OPC(WriteWithEntry8,                                     Void,           U64,            U8,             U64                             )
+A64OPC(WriteWithEntry16,                                    Void,           U64,            U16,            U64                             )
+A64OPC(WriteWithEntry32,                                    Void,           U64,            U32,            U64                             )
+A64OPC(WriteWithEntry64,                                    Void,           U64,            U64,            U64                             )
+A64OPC(WriteWithEntry128,                                   Void,           U64,            U128,           U64                             )
 
 // Remember to update:
 // - a32_emit_x64.cpp

@@ -928,7 +928,21 @@ static void EmitAdd(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, size_t 
 
     // Consider using LEA.
     if (!carry_inst && !overflow_inst && !nzcv_inst && carry_in.IsImmediate() && !carry_in.GetImmediateU1()) {
-        if (args[1].IsImmediate() && args[1].FitsInImmediateS32()) {
+        if (ctx.reg_alloc.CopiesToFreeRegisters() && !ctx.reg_alloc.IsLastUse(args[0]) && !args[0].IsImmediate()) {
+            // LEA writes another register than it reads: the operand, which is used again, needs
+            // neither a copy nor a way out.
+            const Xbyak::Reg op1 = ctx.reg_alloc.UseGpr(code, args[0]).changeBit(bitsize);
+            if (args[1].IsImmediate() && args[1].FitsInImmediateS32()) {
+                const Xbyak::Reg result = ctx.reg_alloc.ScratchGpr(code).changeBit(bitsize);
+                code.lea(result, code.ptr[op1 + args[1].GetImmediateS32()]);
+                ctx.reg_alloc.DefineValue(code, inst, result);
+            } else {
+                const Xbyak::Reg op2 = ctx.reg_alloc.UseGpr(code, args[1]).changeBit(bitsize);
+                const Xbyak::Reg result = ctx.reg_alloc.ScratchGpr(code).changeBit(bitsize);
+                code.lea(result, code.ptr[op1 + op2]);
+                ctx.reg_alloc.DefineValue(code, inst, result);
+            }
+        } else if (args[1].IsImmediate() && args[1].FitsInImmediateS32()) {
             Xbyak::Reg const result = ctx.reg_alloc.UseScratchGpr(code, args[0]).changeBit(bitsize);
             code.lea(result, code.ptr[result + args[1].GetImmediateS32()]);
             ctx.reg_alloc.DefineValue(code, inst, result);

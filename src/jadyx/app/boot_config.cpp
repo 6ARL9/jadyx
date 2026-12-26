@@ -1061,6 +1061,29 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 }
                 continue;
             }
+            if (line.starts_with("jit_page_reuse=")) {
+                const unsigned long parsed =
+                    std::strtoul(line.substr(line.find('=') + 1).c_str(), nullptr, 10);
+                if (parsed <= 2048) {
+                    config.jit_page_reuse = static_cast<u32>(parsed);
+                    WriteDiag("boot.cfg: " + line);
+                } else {
+                    WriteDiag("boot.cfg: invalid " + line + " (0-2048), ignored");
+                }
+                continue;
+            }
+            if (line.starts_with("jit_") && (line.ends_with("=0") || line.ends_with("=1"))) {
+                bool* const flag = line.starts_with("jit_page_reuse_stores=") ? &config.jit_page_reuse_stores
+                                   : line.starts_with("jit_copy_free=")       ? &config.jit_copy_free
+                                   : line.starts_with("jit_forward=")         ? &config.jit_forward
+                                   : line.starts_with("jit_frame_pointer=")   ? &config.jit_frame_pointer
+                                                                              : nullptr;
+                if (flag) {
+                    *flag = line.back() == '1';
+                    WriteDiag("boot.cfg: " + line);
+                    continue;
+                }
+            }
             if (line == "present_pick=0" || line == "present_pick=1") {
                 config.present_pick = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: the display shows the GPU-drawn image of the "

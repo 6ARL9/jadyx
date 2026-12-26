@@ -139,7 +139,8 @@ class RegAlloc final {
 public:
     using ArgumentInfo = std::array<Argument, IR::max_arg_count>;
     RegAlloc() noexcept = default;
-    RegAlloc(std::bitset<32> gpr_order, std::bitset<32> xmm_order) noexcept;
+    /// `copy_to_free`: see A64::UserConfig::copy_to_free_register.
+    RegAlloc(std::bitset<32> gpr_order, std::bitset<32> xmm_order, bool copy_to_free = false) noexcept;
 
     ArgumentInfo GetArgumentInfo(const IR::Inst* inst) noexcept;
     void RegisterPseudoOperation(const IR::Inst* inst) noexcept;
@@ -173,6 +174,12 @@ public:
     void DefineValue(BlockOfCode& code, IR::Inst* inst, Argument& arg) noexcept;
 
     void Release(const Xbyak::Reg& reg) noexcept;
+
+    bool CopiesToFreeRegisters() const noexcept {
+        return copy_to_free;
+    }
+    /// Whether the value is in a register that can be overwritten once this instruction read it.
+    bool IsLastUse(const Argument& arg) const noexcept;
 
     inline Xbyak::Reg64 ScratchGpr(BlockOfCode& code) noexcept {
         return HostLocToReg64(ScratchImpl(code, gpr_order));
@@ -217,6 +224,8 @@ private:
     friend struct Argument;
 
     HostLoc SelectARegister(std::bitset<32> desired_locations) const noexcept;
+    /// A register SelectARegister could pick that holds nothing.
+    std::optional<HostLoc> FindEmptyRegister(std::bitset<32> desired_locations) const noexcept;
     std::optional<HostLoc> ValueLocation(const IR::Inst* value) const noexcept;
     HostLoc UseImpl(BlockOfCode& code, IR::Value use_value, std::bitset<32> desired_locations) noexcept;
     HostLoc UseScratchImpl(BlockOfCode& code, IR::Value use_value, std::bitset<32> desired_locations) noexcept;
@@ -250,6 +259,7 @@ private:
     std::bitset<32> gpr_order;
     std::bitset<32> xmm_order;
     size_t reserved_stack_space = 0;
+    bool copy_to_free = false;
 };
 
 }  // namespace Dynarmic::Backend::X64

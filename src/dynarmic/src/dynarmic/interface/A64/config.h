@@ -197,6 +197,35 @@ struct UserConfig {
     /// core that shares code.
     const std::uint64_t* page_table_expected_entry = nullptr;
 
+    /// Loads that stay within this many bytes of each other from one address of a block look the page
+    /// table up once, and so do stores: the entry goes to a register and each of them only checks
+    /// that there is one. Where those bytes are not all in one page each access is looked up as
+    /// ever. An entry that changes while the block runs is seen by the next block. At most 2048; 0:
+    /// a lookup for every access.
+    std::uint32_t page_table_reuse_bytes = 0;
+
+    /// Stores too, not only loads.
+    bool page_table_reuse_stores = true;
+
+    /// Whether blocks reuse entries with the rest of this configuration.
+    bool ReusesPageTableEntries() const {
+        return page_table_reuse_bytes != 0 && page_table && !fastmem_pointer && !check_halt_on_memory_access &&
+               absolute_offset_page_table && !silently_mirror_page_table && page_table_pointer_mask == 0 &&
+               !page_table_marked_bit && !page_table_sign_extension && page_table_log2_stride == 3 &&
+               page_table_address_space_bits > 12 && page_table_address_space_bits < 44;
+    }
+
+    /// An instruction that overwrites its operand while the value is still needed works on a copy
+    /// in a free register, if there is one. False: the value goes to the stack and comes back.
+    bool copy_to_free_register = false;
+
+    /// A register written as 32 (or 64, of a vector) bits and read whole in the same block is
+    /// extended in a host register. False: it goes through the emulated state in memory.
+    bool forward_narrow_writes = false;
+
+    /// Blocks keep the host's frame pointer, for profilers that walk stacks with it.
+    bool frame_pointer = true;
+
     /// Setting this value has Dynarmic check the specified bit of the page pointer provided by page table.
     /// If the bit is set to 1, Dynarmic will treat it as unmapped.
     /// This bit should be included as part of `page_table_pointer_mask`.

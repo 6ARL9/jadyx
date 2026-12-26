@@ -185,8 +185,8 @@ bool Argument::IsInMemory(RegAlloc& reg_alloc) const noexcept {
     return HostLocIsSpill(*reg_alloc.ValueLocation(value.GetInst()));
 }
 
-RegAlloc::RegAlloc(std::bitset<32> gpr_order, std::bitset<32> xmm_order) noexcept
-    : gpr_order(gpr_order), xmm_order(xmm_order)
+RegAlloc::RegAlloc(std::bitset<32> gpr_order, std::bitset<32> xmm_order, bool copy_to_free) noexcept
+    : gpr_order(gpr_order), xmm_order(xmm_order), copy_to_free(copy_to_free)
 {}
 
 RegAlloc::ArgumentInfo RegAlloc::GetArgumentInfo(const IR::Inst* inst) noexcept {
@@ -257,6 +257,14 @@ void RegAlloc::Release(const Xbyak::Reg& reg) noexcept {
     LocInfo(hostloc).ReleaseOne();
 }
 
+bool RegAlloc::IsLastUse(const Argument& arg) const noexcept {
+    if (arg.value.IsImmediate()) {
+        return false;
+    }
+    const auto location = ValueLocation(arg.value.GetInst());
+    return location && HostLocIsRegister(*location) && LocInfo(*location).IsLastUse();
+}
+
 HostLoc RegAlloc::UseImpl(BlockOfCode& code, IR::Value use_value, std::bitset<32> desired_locations) noexcept {
     if (use_value.IsImmediate()) {
         return LoadImmediate(code, use_value, ScratchImpl(code, desired_locations));
@@ -299,6 +307,12 @@ HostLoc RegAlloc::UseScratchImpl(BlockOfCode& code, IR::Value use_value, std::bi
     if (HostLocIsRegister(current_location) && desired_locations.test(size_t(current_location)) && !LocInfo(current_location).IsLocked()) {
         if (LocInfo(current_location).IsLastUse()) {
             LocInfo(current_location).is_set_last_use = true;
+        } else if (const auto empty = copy_to_free ? FindEmptyRegister(desired_locations) : std::nullopt) {
+            // The value has uses left: it stays where it is and the instruction gets a copy, rather
+            // than a store to the stack now and a load from it at the next use.
+            CopyToScratch(code, bit_width, *empty, current_location);
+            LocInfo(*empty).WriteLock();
+            return *empty;
         } else {
             MoveOutOfTheWay(code, current_location);
         }
@@ -453,6 +467,16 @@ HostLoc RegAlloc::SelectARegister(std::bitset<32> desired_locations) const noexc
     // Evil magic - increment LRU counter (will wrap at 256)
     const_cast<RegAlloc*>(this)->LocInfo(HostLoc(it_final)).lru_counter++;
     return HostLoc(it_final);
+}
+
+std::optional<HostLoc> RegAlloc::FindEmptyRegister(std::bitset<32> desired_locations) const noexcept {
+    for (size_t i = 0; i < desired_locations.size(); ++i) {
+        const HostLoc loc = HostLoc(i);
+        if (desired_locations.test(i) && loc != HostLoc::RBP && !(loc >= HostLoc::R13 && loc <= HostLoc::R15) && LocInfo(loc).IsEmpty()) {
+            return loc;
+        }
+    }
+    return std::nullopt;
 }
 
 std::optional<HostLoc> RegAlloc::ValueLocation(const IR::Inst* value) const noexcept {

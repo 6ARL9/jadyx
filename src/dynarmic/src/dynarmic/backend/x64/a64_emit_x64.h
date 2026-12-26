@@ -131,6 +131,12 @@ public:
     void EmitMemoryRead(A64EmitContext& ctx, IR::Inst* inst);
     template<std::size_t bitsize, auto callback>
     void EmitMemoryWrite(A64EmitContext& ctx, IR::Inst* inst);
+    /// The whole of an unordered access in a routine: any address, mapped by the page table or not.
+    const void* WholeAccess(bool write, size_t bitsize, int vaddr_idx, int value_idx) const;
+    template<std::size_t bitsize>
+    void EmitReadWithEntry(A64EmitContext& ctx, IR::Inst* inst);
+    template<std::size_t bitsize>
+    void EmitWriteWithEntry(A64EmitContext& ctx, IR::Inst* inst);
     template<std::size_t bitsize, auto callback>
     void EmitExclusiveReadMemory(A64EmitContext& ctx, IR::Inst* inst);
     template<std::size_t bitsize, auto callback>

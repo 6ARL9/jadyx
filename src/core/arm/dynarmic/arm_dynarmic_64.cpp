@@ -357,6 +357,12 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         config.page_table_sign_extension = std::nullopt;
     }
 
+    config.page_table_reuse_bytes = g_jit_translation.page_table_reuse_bytes;
+    config.page_table_reuse_stores = g_jit_translation.page_table_reuse_stores;
+    config.copy_to_free_register = g_jit_translation.copy_to_free_register;
+    config.forward_narrow_writes = g_jit_translation.forward_narrow_writes;
+    config.frame_pointer = g_jit_translation.frame_pointer;
+
     // Multi-process state
     config.processor_id = std::uint8_t(m_core_index);
     config.global_monitor = &m_exclusive_monitor.monitor;

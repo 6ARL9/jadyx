@@ -95,7 +95,7 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) noexcept {
         if (conf.page_table)
             gprs.reset(size_t(HostLoc::R14));
         return gprs;
-    }(), any_xmm};
+    }(), any_xmm, conf.copy_to_free_register};
 
     A64EmitContext ctx{conf, reg_alloc, block, shared_labels};
 
@@ -111,8 +111,10 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) noexcept {
     code.align();
     end_part(JitProfile::CodePart::Align);
     const auto* const entrypoint = code.getCurr();
-    code.mov(code.qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, abi_base_pointer)], rbp);
-    code.lea(rbp, code.ptr[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, abi_base_pointer) - 8]);
+    if (conf.frame_pointer) {
+        code.mov(code.qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, abi_base_pointer)], rbp);
+        code.lea(rbp, code.ptr[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, abi_base_pointer) - 8]);
+    }
     end_part(JitProfile::CodePart::Prologue);
 
     DEBUG_ASSERT(block.GetCondition() == IR::Cond::AL);
@@ -167,7 +169,7 @@ finish_this_inst:
 #endif
         if (count_bytes) {
             const bool memory = opcode >= IR::Opcode::A64ReadMemory8 &&
-                                opcode <= IR::Opcode::A64ExclusiveWriteMemory128;
+                                opcode <= IR::Opcode::A64WriteWithEntry128;
             memory_accesses += memory;
             end_part(memory ? JitProfile::CodePart::Memory : JitProfile::CodePart::Other);
         }
@@ -178,7 +180,9 @@ finish_this_inst:
     reg_alloc.AssertNoMoreUses();
     if (conf.enable_cycle_counting)
         EmitAddCycles(block.CycleCount());
-    code.mov(rbp, code.qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, abi_base_pointer)]);
+    if (conf.frame_pointer) {
+        code.mov(rbp, code.qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, abi_base_pointer)]);
+    }
     EmitTerminal(block.terminal, ctx.Location().SetSingleStepping(false), ctx.IsSingleStep());
     code.int3();
     end_part(JitProfile::CodePart::Terminal);

@@ -57,6 +57,20 @@ inline void SetPageTableThunks(bool enabled) {
     g_page_table_thunks.store(enabled, std::memory_order_relaxed);
 }
 
+/// How JITs created afterwards translate 64-bit code (Dynarmic::A64::UserConfig, same names).
+struct JitTranslation {
+    u32 page_table_reuse_bytes{};
+    bool page_table_reuse_stores{true};
+    bool copy_to_free_register{};
+    bool forward_narrow_writes{};
+    bool frame_pointer{true};
+};
+/// Set before a game starts, read when its cores are created.
+inline JitTranslation g_jit_translation{};
+inline void SetJitTranslation(const JitTranslation& translation) {
+    g_jit_translation = translation;
+}
+
 /// Whether a 64-bit guest's IC IVAU drops the code from every core's JIT, as the instruction does
 /// on the console (it is broadcast to the inner shareable domain), or only from the core that ran
 /// it. Code patched at run time (plugin loaders) keeps running unpatched on the others without it.

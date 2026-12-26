@@ -125,4 +125,60 @@ void EmitIR<IR::Opcode::A64ExclusiveWriteMemory128>(oaknut::CodeGenerator& code,
     EmitExclusiveWriteMemory<128>(code, ctx, inst);
 }
 
+// Only the x64 backend asks for these (A64::UserConfig::page_table_reuse_bytes).
+template<>
+void EmitIR<IR::Opcode::A64PageEntry>(oaknut::CodeGenerator&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
+template<>
+void EmitIR<IR::Opcode::A64ReadWithEntry8>(oaknut::CodeGenerator&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
+template<>
+void EmitIR<IR::Opcode::A64ReadWithEntry16>(oaknut::CodeGenerator&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
+template<>
+void EmitIR<IR::Opcode::A64ReadWithEntry32>(oaknut::CodeGenerator&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
+template<>
+void EmitIR<IR::Opcode::A64ReadWithEntry64>(oaknut::CodeGenerator&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
+template<>
+void EmitIR<IR::Opcode::A64ReadWithEntry128>(oaknut::CodeGenerator&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
+template<>
+void EmitIR<IR::Opcode::A64WriteWithEntry8>(oaknut::CodeGenerator&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
+template<>
+void EmitIR<IR::Opcode::A64WriteWithEntry16>(oaknut::CodeGenerator&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
+template<>
+void EmitIR<IR::Opcode::A64WriteWithEntry32>(oaknut::CodeGenerator&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
+template<>
+void EmitIR<IR::Opcode::A64WriteWithEntry64>(oaknut::CodeGenerator&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
+template<>
+void EmitIR<IR::Opcode::A64WriteWithEntry128>(oaknut::CodeGenerator&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
 }  // namespace Dynarmic::Backend::Arm64

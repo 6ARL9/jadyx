@@ -125,4 +125,60 @@ void EmitIR<IR::Opcode::A64ExclusiveWriteMemory128>(biscuit::Assembler&, EmitCon
     ASSERT(false && "Unimplemented instruction");
 }
 
+// Only the x64 backend asks for these (A64::UserConfig::page_table_reuse_bytes).
+template<>
+void EmitIR<IR::Opcode::A64PageEntry>(biscuit::Assembler&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
+template<>
+void EmitIR<IR::Opcode::A64ReadWithEntry8>(biscuit::Assembler&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
+template<>
+void EmitIR<IR::Opcode::A64ReadWithEntry16>(biscuit::Assembler&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
+template<>
+void EmitIR<IR::Opcode::A64ReadWithEntry32>(biscuit::Assembler&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
+template<>
+void EmitIR<IR::Opcode::A64ReadWithEntry64>(biscuit::Assembler&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
+template<>
+void EmitIR<IR::Opcode::A64ReadWithEntry128>(biscuit::Assembler&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
+template<>
+void EmitIR<IR::Opcode::A64WriteWithEntry8>(biscuit::Assembler&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
+template<>
+void EmitIR<IR::Opcode::A64WriteWithEntry16>(biscuit::Assembler&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
+template<>
+void EmitIR<IR::Opcode::A64WriteWithEntry32>(biscuit::Assembler&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
+template<>
+void EmitIR<IR::Opcode::A64WriteWithEntry64>(biscuit::Assembler&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
+template<>
+void EmitIR<IR::Opcode::A64WriteWithEntry128>(biscuit::Assembler&, EmitContext&, IR::Inst*) {
+    UNREACHABLE();
+}
+
 }  // namespace Dynarmic::Backend::RV64

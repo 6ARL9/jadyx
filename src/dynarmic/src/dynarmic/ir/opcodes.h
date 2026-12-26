@@ -97,6 +97,11 @@ constexpr bool IsSharedMemoryRead(const Opcode op) noexcept {
     case Opcode::A64ReadMemory32:
     case Opcode::A64ReadMemory64:
     case Opcode::A64ReadMemory128:
+    case Opcode::A64ReadWithEntry8:
+    case Opcode::A64ReadWithEntry16:
+    case Opcode::A64ReadWithEntry32:
+    case Opcode::A64ReadWithEntry64:
+    case Opcode::A64ReadWithEntry128:
         return true;
 
     default:
@@ -116,6 +121,11 @@ constexpr bool IsSharedMemoryWrite(const Opcode op) noexcept {
     case Opcode::A64WriteMemory32:
     case Opcode::A64WriteMemory64:
     case Opcode::A64WriteMemory128:
+    case Opcode::A64WriteWithEntry8:
+    case Opcode::A64WriteWithEntry16:
+    case Opcode::A64WriteWithEntry32:
+    case Opcode::A64WriteWithEntry64:
+    case Opcode::A64WriteWithEntry128:
         return true;
 
     default:

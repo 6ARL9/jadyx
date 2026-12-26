@@ -1,0 +1,184 @@
+// SPDX-FileCopyrightText: Copyright 2026 Jadyx Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+// Random A64 programs for tests that run the same one on differently configured JITs: loads and
+// stores of every size and form around a few base registers, with integer, flag, scalar and vector
+// arithmetic between them. Free of Dynarmic, so its encodings can be checked on their own.
+//
+// X20 to X23 are the bases, which only ever move by a little; X24 is a small index; X0 to X15 and
+// V0 to V15 are the data. No branches: the caller ends the program.
+
+#include <cstdint>
+#include <random>
+#include <vector>
+
+class RandomCode {
+public:
+    /// A base register moves by at most this much per instruction, and an access is at most
+    /// REACH from it.
+    static constexpr int STEP = 64;
+    static constexpr int REACH = 1100;
+
+    explicit RandomCode(std::uint64_t seed) : random{seed} {}
+
+    std::uint32_t Pick(std::uint32_t count) {
+        return static_cast<std::uint32_t>(random() % count);
+    }
+
+    std::vector<std::uint32_t> Program(std::size_t length) {
+        std::vector<std::uint32_t> code;
+        // Close to each other from one base, as a compiler leaves the fields of an object.
+        focus = Base();
+        while (code.size() < length) {
+            if (Pick(12) == 0) {
+                focus = Base();
+            }
+            code.push_back(Pick(100) < 55 ? Memory() : Arithmetic());
+        }
+        return code;
+    }
+
+private:
+    using u32 = std::uint32_t;
+
+    u32 Base() { return 20 + Pick(4); }
+    u32 AnyBase() { return Pick(4) != 0 ? focus : Base(); }
+    u32 Data() { return Pick(16); }
+    u32 Imm9(int most) { return static_cast<u32>(static_cast<int>(Pick(2 * most + 1)) - most) & 0x1FF; }
+
+    /// size, V and opc of a single register load or store, and log2 of its bytes.
+    struct Form {
+        u32 size, vector, opc, log2;
+    };
+    Form AnyForm() {
+        const u32 store = Pick(3) == 0 ? 1u : 0u;
+        if (Pick(3) == 0) {
+            const u32 log2 = Pick(5);
+            if (log2 == 4) {
+                return {0, 1, store ? 2u : 3u, 4};
+            }
+            return {log2, 1, store ? 0u : 1u, log2};
+        }
+        const u32 log2 = Pick(5) < 3 ? 2 + Pick(2) : Pick(2);
+        if (store) {
+            return {log2, 0, 0, log2};
+        }
+        if (log2 < 3 && Pick(4) == 0) {
+            return {log2, 0, log2 < 2 && Pick(2) ? 3u : 2u, log2}; // sign extended to W or X
+        }
+        return {log2, 0, 1, log2};
+    }
+
+    u32 Memory() {
+        const u32 kind = Pick(10);
+        if (kind < 3) {
+            return Pair();
+        }
+        const Form form = AnyForm();
+        const u32 head = form.size << 30 | 0x7u << 27 | form.vector << 26 | form.opc << 22;
+        const u32 tail = AnyBase() << 5 | Data();
+        if (kind < 7) { // unsigned scaled offset
+            const u32 most = (Pick(3) == 0 ? 1024u : 160u) >> form.log2;
+            return head | 1u << 24 | Pick(most) << 10 | tail;
+        }
+        if (kind == 7) { // unscaled offset
+            return head | Imm9(255) << 12 | tail;
+        }
+        if (kind == 8) { // before or after moving the base
+            return head | Imm9(STEP) << 12 | (Pick(2) ? 1u : 3u) << 10 | tail;
+        }
+        constexpr u32 options[]{2, 3, 6}; // UXTW, LSL, SXTW
+        return head | 1u << 21 | 24u << 16 | options[Pick(3)] << 13 | Pick(2) << 12 | 2u << 10 | tail;
+    }
+
+    u32 Pair() {
+        const u32 load = Pick(3) != 0 ? 1u : 0u;
+        const u32 vector = Pick(3) == 0 ? 1u : 0u;
+        u32 opc = vector ? Pick(3) : Pick(3) == 0 ? 0u : 2u;
+        u32 log2 = vector ? 2 + opc : opc == 0 ? 2u : 3u;
+        if (!vector && load && Pick(6) == 0) {
+            opc = 1; // LDPSW
+            log2 = 2;
+        }
+        const u32 type = Pick(4) == 0 ? (Pick(2) ? 1u : 3u) : 2u;
+        const int most = type == 2 ? 63 : STEP >> log2;
+        const u32 imm7 = static_cast<u32>(static_cast<int>(Pick(2 * most + 1)) - most) & 0x7F;
+        const u32 first = Data();
+        const u32 second = (first + 1 + Pick(15)) % 16;
+        return opc << 30 | 5u << 27 | vector << 26 | type << 23 | load << 22 | imm7 << 15 |
+               second << 10 | AnyBase() << 5 | first;
+    }
+
+    u32 Arithmetic() {
+        const u32 d = Data();
+        const u32 n = Data();
+        const u32 m = Data();
+        const u32 sf = Pick(2) << 31;
+        const u32 cond = Pick(14) << 12;
+        switch (Pick(27)) {
+        case 0: // ADD, SUB immediate
+            return sf | Pick(2) << 30 | 0x11000000 | Pick(4096) << 10 | n << 5 | d;
+        case 1: // the base moves
+            return 1u << 31 | Pick(2) << 30 | 0x11000000 | Pick(STEP + 1) << 10 | focus << 5 | focus;
+        case 2: // ADDS, SUBS, CMP immediate
+            return sf | Pick(2) << 30 | 0x31000000 | Pick(4096) << 10 | n << 5 | (Pick(2) ? 31u : d);
+        case 3: // ADD, SUB shifted register
+            return sf | Pick(2) << 30 | 0x0B000000 | Pick(3) << 22 | m << 16 | Pick(32) << 10 | n << 5 | d;
+        case 4: // ADDS, SUBS, CMP register
+            return sf | Pick(2) << 30 | 0x2B000000 | m << 16 | n << 5 | (Pick(2) ? 31u : d);
+        case 5: // ADD, SUB extended register
+            return 1u << 31 | Pick(2) << 30 | 0x0B200000 | m << 16 | Pick(8) << 13 | Pick(5) << 10 | n << 5 | d;
+        case 6: // AND, ORR, EOR, ANDS
+            return sf | Pick(4) << 29 | 0x0A000000 | Pick(3) << 22 | m << 16 | Pick(32) << 10 | n << 5 | d;
+        case 7: // MOVZ, MOVN
+            return sf | Pick(2) << 30 | 0x12800000 | Pick(2) << 21 | Pick(65536) << 5 | d;
+        case 8: // CSEL, CSINC, CSINV, CSNEG
+            return sf | Pick(2) << 30 | 0x1A800000 | m << 16 | cond | Pick(2) << 10 | n << 5 | d;
+        case 9: // UBFM, SBFM of 32 bits
+            return Pick(2) << 30 | 0x13000000 | Pick(32) << 16 | Pick(32) << 10 | n << 5 | d;
+        case 10: // UBFM, SBFM of 64 bits
+            return 1u << 31 | Pick(2) << 30 | 0x13400000 | Pick(64) << 16 | Pick(64) << 10 | n << 5 | d;
+        case 11: // MADD
+            return sf | 0x1B000000 | m << 16 | Data() << 10 | n << 5 | d;
+        case 12: // ORR with the zero register: MOV
+            return sf | 0x2A0003E0 | m << 16 | d;
+        case 13: { // FMUL, FADD, FSUB, FMAX scalar
+            constexpr u32 ops[]{0x1E200800, 0x1E202800, 0x1E203800, 0x1E204800};
+            return ops[Pick(4)] | Pick(2) << 22 | m << 16 | n << 5 | d;
+        }
+        case 14: // FCMP
+            return 0x1E202000 | Pick(2) << 22 | m << 16 | n << 5;
+        case 15: // FCSEL
+            return 0x1E200C00 | Pick(2) << 22 | m << 16 | cond | n << 5 | d;
+        case 16: { // FADD, FMUL of four
+            constexpr u32 ops[]{0x4E20D400, 0x6E20DC00};
+            return ops[Pick(2)] | m << 16 | n << 5 | d;
+        }
+        case 17: // DUP of an element to a scalar: MOV Sd, Vn.S[i]
+            return 0x5E040400 | Pick(4) << 19 | n << 5 | d;
+        case 18: // INS of an element: MOV Vd.S[i], Vn.S[j]
+            return 0x6E040400 | Pick(4) << 19 | Pick(4) << 13 | n << 5 | d;
+        case 19: // EXT
+            return 0x6E000000 | m << 16 | Pick(16) << 11 | n << 5 | d;
+        case 20: // UMOV Wd, Vn.S[i]
+            return 0x0E043C00 | Pick(4) << 19 | n << 5 | d;
+        case 21: // FMOV between Sd and Wn, Dd and Xn
+            return Pick(2) ? 0x1E270000 | n << 5 | d : 0x9E670000 | n << 5 | d;
+        case 22: // FMOV between Wd and Sn, Xd and Dn
+            return Pick(2) ? 0x1E260000 | n << 5 | d : 0x9E660000 | n << 5 | d;
+        case 23: // ORR of vectors: MOV Vd, Vn
+            return 0x4EA01C00 | n << 16 | n << 5 | d;
+        case 24: // ADD of vectors
+            return 0x4E208400 | Pick(4) << 22 | m << 16 | n << 5 | d;
+        case 25: // FADDP scalar, ZIP1
+            return Pick(2) ? 0x7E30D800 | n << 5 | d : 0x4E803800 | m << 16 | n << 5 | d;
+        default: // FMOV Dd, Dn and Sd, Sn
+            return 0x1E204000 | Pick(2) << 22 | n << 5 | d;
+        }
+    }
+
+    std::mt19937_64 random;
+    u32 focus{20};
+};
