@@ -21,6 +21,10 @@ on:
         description: Link-time optimize the emulator's libraries, as releases ship
         type: boolean
         default: false
+      pgo:
+        description: Profile-guided optimization with lto, instrument or use
+        type: string
+        default: ""
 
 permissions:
   actions: read
@@ -43,4 +47,5 @@ jobs:
     with:
       package: ${{ github.event_name == 'workflow_dispatch' && inputs.package }}
       lto: ${{ github.event_name == 'workflow_dispatch' && inputs.lto }}
+      pgo: ${{ github.event_name == 'workflow_dispatch' && inputs.pgo || '' }}
     secrets: inherit
