@@ -210,6 +210,14 @@ jobs:
         shell: cmd
         run: tools\xbox\build-env.bat cmake --build --preset uwp-x64 --target dynarmic common
 
+      - name: What the toolset has for profiles
+        shell: cmd
+        run: |
+          for /f "delims=" %%i in ('"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath') do set VSI=%%i
+          dir /s /b "%VSI%\VC\Tools\MSVC\*pgort*" "%VSI%\VC\Tools\MSVC\*pgobootrun*"
+          for /f "delims=" %%i in ('dir /s /b "%VSI%\VC\Tools\MSVC\*pgort140.dll" ^| findstr /i "Hostx64\\x64"') do tools\xbox\build-env.bat dumpbin /imports "%%i"
+          exit /b 0
+
       - name: Test JIT translation
         shell: pwsh
         run: tools/xbox/tests/run-jit-page-reuse.ps1
