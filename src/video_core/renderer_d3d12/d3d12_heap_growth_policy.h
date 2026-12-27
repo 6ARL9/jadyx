@@ -45,16 +45,22 @@ inline constexpr std::uint64_t exhausted_reserve = 256ULL << 20;
 // made one heap per texture, seven a second for minutes and most of them of 128 KiB, each a call
 // into the kernel, thousands of page faults and a round of cleaning before it. Only on the very last
 // memory does each get what it needs and no more.
+//
+// So does one with no room beside it for another like it: a render target of 1600x900 left 1.4 of
+// its 8 MiB empty, and that game made a hundred such blocks in twenty minutes.
 inline constexpr std::uint64_t shared_pad = 4ULL << 20;
 inline constexpr std::uint64_t last_reserve = 96ULL << 20;
 
 [[nodiscard]] inline std::uint64_t PressureCapacity(std::uint64_t size, std::uint64_t alignment,
                                                   Budget app, std::uint64_t pad = 16ULL << 20) {
-    const auto padded = HeapPacking::BlockSize(size, alignment, pad);
+    const auto block = [&](std::uint64_t pool) {
+        return HeapPacking::BlockSize(size, alignment, size <= pool / 2 ? pool : 0);
+    };
+    const auto padded = block(pad);
     if (!Exhausted(padded, app)) {
         return padded;
     }
-    const auto shared = HeapPacking::BlockSize(size, alignment, pad < shared_pad ? pad : shared_pad);
+    const auto shared = block(pad < shared_pad ? pad : shared_pad);
     const auto free = app.Free();
     return shared < free && free - shared > last_reserve ? shared : Capacity(size, alignment, true);
 }

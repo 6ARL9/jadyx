@@ -43,6 +43,11 @@ void Policy() {
     const Budget pressured{4000*M, 5120*M}, exhausted{4900*M, 5120*M};
     assert(PressureCapacity(128*1024, 65536, pressured) == 16*M);
     assert(PressureCapacity(7*M, 65536, pressured, 0) == 7*M);
+    // Two of them fit in the block, or it is as large as the one.
+    assert(PressureCapacity(7*M, 65536, pressured) == 16*M);
+    assert(PressureCapacity(7*M, 65536, pressured, 8*M) == 7*M);
+    assert(PressureCapacity(3*M, 65536, exhausted, 8*M) == 3*M);
+    assert(PressureCapacity(2*M, 65536, exhausted, 8*M) == 4*M);
     assert(PressureCapacity(128*1024, 65536, pressured, 2*M) == 2*M);
     // 220 MiB free: small textures share a block of 4 MiB, one larger than that gets its own.
     assert(PressureCapacity(128*1024, 65536, exhausted) == 4*M);
