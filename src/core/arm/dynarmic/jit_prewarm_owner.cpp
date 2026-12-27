@@ -260,6 +260,7 @@ void Owner::Warm(const Progress& progress, std::size_t code_budget) {
                  p.layout->name, p.core,
                  std::count_if(p.loaded.begin(), p.loaded.end(), [](const auto& r) { return r.gameplay_samples != 0; }),
                  priority_accepted, p.shared.size(), shared_accepted);
+        warmed_at = std::chrono::steady_clock::now();
     } catch (const std::exception& e) {
         LOG_WARNING(Core, "JIT prewarm {} core {}: incomplete, using normal JIT: {}", p.layout->name, p.core,
                     e.what());
@@ -294,6 +295,29 @@ void Owner::ReleaseLoaded() {
              p.layout->name, p.core, held / 1024);
 }
 
+bool Owner::DropUnused() {
+    // Long enough to have been through what the game usually runs: a visit to its title screen
+    // would leave next to nothing, all of it to compile again while playing.
+    constexpr auto shortest = std::chrono::minutes{10};
+    auto& p = profile;
+    const auto started = std::exchange(warmed_at, std::nullopt); // once per session
+    if (!started || std::chrono::steady_clock::now() - *started < shortest || p.loaded.empty() ||
+        !target->WasBlockUsed(0)) {
+        return false;
+    }
+    const auto minutes =
+        std::chrono::duration_cast<std::chrono::minutes>(std::chrono::steady_clock::now() - *started);
+    const auto before = p.loaded.size();
+    const auto aging = AgeRecords(p.loaded, [&](const Record& record) {
+        const auto descriptor = p.Rebase(record);
+        // Another core's clear between two of these: keep the block.
+        return descriptor && target->WasBlockUsed(*descriptor).value_or(true);
+    });
+    LOG_INFO(Core, "JIT profile {} core {}: of {} blocks prepared at boot, {} ran in {} min; {} dropped, {} kept "
+             "for now", p.layout->name, p.core, before, aging.used, minutes.count(), aging.dropped, aging.waiting);
+    return true;
+}
+
 void Owner::Save() {
     auto& p = profile;
     if (p.core < miss_counters.size()) {
@@ -313,7 +337,8 @@ void Owner::Save() {
                  compiled != 0 ? 100.0 * double(other_core) / double(compiled) : 0.0,
                  count(Miss::FpcrVariant), count(Miss::Unlearned), count(Miss::OutsideExecutable));
     }
-    if (p.observed.empty() && p.gameplay_observed.empty()) {
+    const bool learned = !p.observed.empty() || !p.gameplay_observed.empty();
+    if (!learned && !warmed_at) {
         return;
     }
     try {
@@ -329,6 +354,9 @@ void Owner::Save() {
                 return;
             }
             p.released = false;
+        }
+        if (!DropUnused() && !learned) {
+            return;
         }
         Merge(p.loaded, p.observed);
         Merge(p.loaded, p.gameplay_observed);

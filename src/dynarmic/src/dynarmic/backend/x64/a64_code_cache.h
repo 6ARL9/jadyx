@@ -138,8 +138,16 @@ public:
         return Execution{*this, core};
     }
 
-    /// Entry point of the block compiled for `descriptor`, or null.
-    [[nodiscard]] CodePtr Find(IR::LocationDescriptor descriptor) const;
+    struct Found {
+        CodePtr entrypoint = nullptr;  ///< Null: there is no such block.
+        bool unused = false;           ///< Compiled ahead and never run: Use it before running it.
+    };
+    /// The block compiled for `descriptor`.
+    [[nodiscard]] Found Find(IR::LocationDescriptor descriptor) const;
+
+    /// Links a block compiled ahead, which is about to run for the first time, and returns its
+    /// entry point; null when it is gone.
+    [[nodiscard]] CodePtr Use(IR::LocationDescriptor descriptor);
 
     /// Makes room for one more block. When the cache is full it is cleared, which in shared mode
     /// waits for every core to stop (the caller must be executing); with `may_clear` false it
@@ -151,8 +159,9 @@ public:
     /// BeginCompile and hold it only to translate and emit: a holder must never wait for a clear.
     [[nodiscard]] InFlightCompiles::Claim ClaimCompile(IR::LocationDescriptor descriptor);
 
-    /// Emits `block`, translated after `ticket`. See EmitResult.
-    [[nodiscard]] EmitResult Emit(IR::Block& block, Ticket ticket);
+    /// Emits `block`, translated after `ticket`. See EmitResult. `ahead`: not for running it now,
+    /// so it counts as unused until it does.
+    [[nodiscard]] EmitResult Emit(IR::Block& block, Ticket ticket, bool ahead = false);
 
     /// Drops the blocks compiled from guest code in `ranges`.
     void InvalidateRanges(Core& core, const boost::icl::interval_set<u64>& ranges);

@@ -64,6 +64,7 @@ struct JitTranslation {
     bool copy_to_free_register{};
     bool forward_narrow_writes{};
     bool frame_pointer{true};
+    bool track_used_blocks{};
 };
 /// Set before a game starts, read when its cores are created.
 inline JitTranslation g_jit_translation{};

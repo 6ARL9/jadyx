@@ -57,6 +57,22 @@ std::optional<EmitX64::BlockDescriptor> EmitX64::GetBasicBlock(IR::LocationDescr
     return iter->second;
 }
 
+CodePtr EmitX64::GetLinkTarget(IR::LocationDescriptor descriptor) const {
+    const auto iter = block_descriptors.find(descriptor);
+    return iter != block_descriptors.end() && !iter->second.unused ? iter->second.entrypoint : nullptr;
+}
+
+void EmitX64::UseBlock(IR::LocationDescriptor descriptor) {
+    const auto iter = block_descriptors.find(descriptor);
+    if (iter == block_descriptors.end() || !iter->second.unused) {
+        return;
+    }
+    iter->second.unused = false;
+    code.EnableWriting();
+    Patch(descriptor, iter->second.entrypoint);
+    code.DisableWriting();
+}
+
 void EmitX64::EmitInvalid(EmitContext&, IR::Inst* inst) {
     UNREACHABLE();
 }
@@ -96,10 +112,10 @@ void EmitX64::EmitCallHostFunction(EmitContext& ctx, IR::Inst* inst) {
 void EmitX64::PushRSBHelper(Xbyak::Reg64 loc_desc_reg, Xbyak::Reg64 index_reg, IR::LocationDescriptor target) {
     using namespace Xbyak::util;
 
-    const auto iter = block_descriptors.find(target);
-    CodePtr target_code_ptr = iter != block_descriptors.end()
-                                ? iter->second.entrypoint
-                                : code.GetReturnFromRunCodeAddress();
+    CodePtr target_code_ptr = GetLinkTarget(target);
+    if (!target_code_ptr) {
+        target_code_ptr = code.GetReturnFromRunCodeAddress();
+    }
 
     code.mov(index_reg.cvt32(), dword[code.ABI_JIT_PTR + code.GetJitStateInfo().offsetof_rsb_ptr]);
     code.mov(loc_desc_reg, target.Value());
@@ -349,19 +365,19 @@ Xbyak::Label EmitX64::EmitCond(IR::Cond cond) {
     return pass;
 }
 
-EmitX64::BlockDescriptor EmitX64::RegisterBlock(const IR::LocationDescriptor& descriptor, CodePtr entrypoint, size_t size) {
+EmitX64::BlockDescriptor EmitX64::RegisterBlock(const IR::LocationDescriptor& descriptor, CodePtr entrypoint, size_t size, bool unused) {
 #if defined(__linux__) && !defined(__ANDROID__)
     // The non-Linux registration is a no-op, but evaluating the virtual name formatter
     // would still allocate and format a string for every block on Windows/UWP.
     PerfMapRegister(entrypoint, code.getCurr(), LocationDescriptorToFriendlyName(descriptor));
 #endif
-    {
+    if (!unused) {
         const JitProfile::Timer patch_timer{JitProfile::Phase::LinkPatch};
         Patch(descriptor, entrypoint);
     }
 
     const JitProfile::Timer insert_timer{JitProfile::Phase::DescriptorInsert};
-    BlockDescriptor block_desc{entrypoint, size};
+    BlockDescriptor block_desc{entrypoint, static_cast<std::uint32_t>(size), unused};
     block_descriptors.insert({IR::LocationDescriptor{descriptor.Value()}, block_desc});
     return block_desc;
 }

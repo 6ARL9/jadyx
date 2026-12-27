@@ -79,7 +79,7 @@ A64EmitX64::A64EmitX64(BlockOfCode& code, A64::UserConfig conf, A64EmitX64Hooks 
 
 A64EmitX64::~A64EmitX64() = default;
 
-A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) noexcept {
+A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block, bool unused) noexcept {
     if (conf.very_verbose_debugging_output) [[unlikely]] {
         std::puts(IR::DumpBlock(block).c_str());
     }
@@ -216,7 +216,7 @@ finish_this_inst:
     BlockDescriptor bdesc;
     {
         const JitProfile::Timer registration{JitProfile::Phase::Register};
-        bdesc = RegisterBlock(descriptor, entrypoint, size);
+        bdesc = RegisterBlock(descriptor, entrypoint, size, unused);
     }
     if (const auto observer = JitProfile::block_observer.load(std::memory_order_relaxed)) {
         observer(entrypoint, size, descriptor.PC(), end_location.PC());
@@ -672,8 +672,7 @@ bool EmitTerminalImpl(A64EmitX64& e, IR::Term::ReturnToDispatch, IR::LocationDes
 bool EmitTerminalImpl(A64EmitX64& e, IR::Term::LinkBlock terminal, IR::LocationDescriptor, bool is_single_step) {
     // Used for patches and linking
     if (e.conf.HasOptimization(OptimizationFlag::BlockLinking) && !is_single_step) {
-        const auto next_bb = e.GetBasicBlock(terminal.next);
-        const CodePtr next_code = next_bb ? next_bb->entrypoint : nullptr;
+        const CodePtr next_code = e.GetLinkTarget(terminal.next);
         // The sites emit their own fallthrough (out of cycles / halted: force a return).
         if (e.conf.enable_cycle_counting) {
             e.code.cmp(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)], 0);
@@ -692,8 +691,7 @@ bool EmitTerminalImpl(A64EmitX64& e, IR::Term::LinkBlock terminal, IR::LocationD
 
 bool EmitTerminalImpl(A64EmitX64& e, IR::Term::LinkBlockFast terminal, IR::LocationDescriptor, bool is_single_step) {
     if (e.conf.HasOptimization(OptimizationFlag::BlockLinking) && !is_single_step) {
-        const auto next_bb = e.GetBasicBlock(terminal.next);
-        e.EmitPatchJmp(terminal.next, next_bb ? next_bb->entrypoint : nullptr);
+        e.EmitPatchJmp(terminal.next, e.GetLinkTarget(terminal.next));
     } else {
         e.code.mov(rax, A64::LocationDescriptor{terminal.next}.PC());
         e.code.mov(qword[e.code.ABI_JIT_PTR + offsetof(A64JitState, pc)], rax);

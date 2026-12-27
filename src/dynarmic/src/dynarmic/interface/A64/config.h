@@ -356,6 +356,11 @@ struct UserConfig {
     /// Internal use only
     bool very_verbose_debugging_output = false;
 
+    /// Remember which of the blocks compiled ahead (Jit::PrecompileBlock) have run, for
+    /// Jit::WasBlockUsed: other blocks link to them on their first run instead of from the start.
+    /// Changes no emitted code.
+    bool track_used_blocks = false;
+
     /// One code cache for all the cores of a process (see shared_code_cache.h); null keeps a
     /// cache of this core's own.
     std::shared_ptr<SharedCodeCache> shared_code_cache;

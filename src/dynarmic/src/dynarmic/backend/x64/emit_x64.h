@@ -75,8 +75,13 @@ struct EmitContext {
 class EmitX64 {
 public:
     struct BlockDescriptor {
-        CodePtr entrypoint;  // Entrypoint of emitted code
-        size_t size;         // Length in bytes of emitted code
+        CodePtr entrypoint;    // Entrypoint of emitted code
+        std::uint32_t size;    // Length in bytes of emitted code
+        /// Compiled ahead of its first run. No other block jumps to it until then: a jump to it
+        /// leaves for the dispatcher, as if it did not exist, and the lookup there links it
+        /// (UseBlock). So which of the blocks prepared at boot a game runs is known at no cost to
+        /// the emitted code.
+        bool unused = false;
     };
     static_assert(sizeof(BlockDescriptor) == 16);
 
@@ -85,6 +90,13 @@ public:
 
     /// Looks up an emitted host block in the cache.
     std::optional<BlockDescriptor> GetBasicBlock(IR::LocationDescriptor descriptor) const;
+
+    /// Where emitted code may jump to for that block: null when there is none, or it never ran.
+    CodePtr GetLinkTarget(IR::LocationDescriptor descriptor) const;
+
+    /// A block compiled ahead is about to run: links to it the blocks that lead to it. The caller
+    /// may write code (as for Emit).
+    void UseBlock(IR::LocationDescriptor descriptor);
 
     /// Empties the entire cache.
     virtual void ClearCache();
@@ -107,7 +119,7 @@ public:
     virtual std::string LocationDescriptorToFriendlyName(const IR::LocationDescriptor&) const = 0;
     void EmitAddCycles(size_t cycles);
     Xbyak::Label EmitCond(IR::Cond cond);
-    BlockDescriptor RegisterBlock(const IR::LocationDescriptor& location_descriptor, CodePtr entrypoint, size_t size);
+    BlockDescriptor RegisterBlock(const IR::LocationDescriptor& location_descriptor, CodePtr entrypoint, size_t size, bool unused = false);
     void PushRSBHelper(Xbyak::Reg64 loc_desc_reg, Xbyak::Reg64 index_reg, IR::LocationDescriptor target);
 
 #ifndef NDEBUG

@@ -3,9 +3,11 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <optional>
 
 #include "common/common_types.h"
 #include "core/arm/dynarmic/jit_prewarm_profile.h"
@@ -36,6 +38,11 @@ public:
     virtual bool SharesCodeCache() const {
         return false;
     }
+    /// Whether the block has run (its descriptor in this session's address space); null when the JIT
+    /// does not keep track.
+    virtual std::optional<bool> WasBlockUsed(u64) const {
+        return std::nullopt;
+    }
     /// Before a warm pass: drop state that caches guest code between compiles.
     virtual void BeginWarm() {}
 };
@@ -61,6 +68,13 @@ public:
             return jit.IsCodeCacheShared();
         } else {
             return false;
+        }
+    }
+    std::optional<bool> WasBlockUsed(u64 descriptor) const override {
+        if constexpr (requires { jit.WasBlockUsed(descriptor); }) {
+            return jit.WasBlockUsed(descriptor);
+        } else {
+            return std::nullopt;
         }
     }
     void BeginWarm() override {
@@ -104,15 +118,20 @@ public:
     /// whole session. Save reads the file again. Blocks observed from now on count as unlearned.
     /// Guest stopped; does nothing when Save could not read the file back.
     void ReleaseLoaded();
-    /// Merges what this session learned and replaces the file atomically. The guest must be
+    /// Merges what this session learned, drops what no longer runs (DropUnused) and replaces the
+    /// file atomically. The guest must be
     /// stopped; reads no guest memory, so it is safe while the process is torn down.
     void Save();
 
 private:
     Owner(Profile profile, std::unique_ptr<Target> target);
     void AttachObserver();
+    /// Drops from the loaded records the blocks that no longer run, if this session kept track and
+    /// was long enough to tell. True when it changed them.
+    bool DropUnused();
 
     Profile profile;
+    std::optional<std::chrono::steady_clock::time_point> warmed_at; ///< end of the warm pass
     std::unique_ptr<Target> target;
 };
 

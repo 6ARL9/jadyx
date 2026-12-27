@@ -62,7 +62,8 @@ public:
 
     /// Emit host machine code for a basic block with intermediate representation `block`.
     /// @note block is modified.
-    BlockDescriptor Emit(IR::Block& block) noexcept;
+    /// `unused`: compiled ahead, see BlockDescriptor::unused.
+    BlockDescriptor Emit(IR::Block& block, bool unused = false) noexcept;
 
     void ClearCache() override;
 

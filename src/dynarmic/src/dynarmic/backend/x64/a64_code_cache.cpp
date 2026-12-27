@@ -291,13 +291,26 @@ void A64CodeCache::RequestSharedClear(const Core* except) {
 // ---------------------------------------------------------------------------------------------
 // Lookup and compile
 
-CodePtr A64CodeCache::Find(IR::LocationDescriptor descriptor) const {
+A64CodeCache::Found A64CodeCache::Find(IR::LocationDescriptor descriptor) const {
     std::shared_lock<std::shared_mutex> lock;
     if (IsShared()) {
         lock = std::shared_lock{mutex};
     }
     const auto block = emitter.GetBasicBlock(descriptor);
-    return block ? block->entrypoint : nullptr;
+    return block ? Found{block->entrypoint, block->unused} : Found{};
+}
+
+CodePtr A64CodeCache::Use(IR::LocationDescriptor descriptor) {
+    const ExclusiveLock lock = LockExclusive();
+    const auto block = emitter.GetBasicBlock(descriptor);
+    if (!block) {
+        return nullptr;
+    }
+    if (block->unused) {  // Another core may have used it since the caller looked.
+        const BlockOfCode::EmitScope emitting{code};
+        emitter.UseBlock(descriptor);
+    }
+    return block->entrypoint;
 }
 
 std::optional<A64CodeCache::Ticket> A64CodeCache::BeginCompile(Core& core, bool may_clear) {
@@ -349,7 +362,7 @@ InFlightCompiles::Claim A64CodeCache::ClaimCompile(IR::LocationDescriptor descri
     return claim;
 }
 
-A64CodeCache::EmitResult A64CodeCache::Emit(IR::Block& block, Ticket ticket) {
+A64CodeCache::EmitResult A64CodeCache::Emit(IR::Block& block, Ticket ticket, bool ahead) {
     const ExclusiveLock lock = LockExclusive();
     if (epoch != ticket.epoch) {
         return {};  // The guest code may have changed since it was read.
@@ -357,6 +370,10 @@ A64CodeCache::EmitResult A64CodeCache::Emit(IR::Block& block, Ticket ticket) {
     if (const auto existing = emitter.GetBasicBlock(block.Location())) {
         if (stats) {
             stats->duplicate_translations.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (existing->unused && !ahead) {
+            const BlockOfCode::EmitScope emitting{code};
+            emitter.UseBlock(block.Location());
         }
         return {existing->entrypoint, false};
     }
@@ -366,7 +383,7 @@ A64CodeCache::EmitResult A64CodeCache::Emit(IR::Block& block, Ticket ticket) {
     const BlockOfCode::EmitScope emitting{code};
     code.EnsureMemoryCommitted(minimum_free_space);
     const JitProfile::Timer emit_timer{JitProfile::Phase::Emit};
-    const CodePtr entrypoint = emitter.Emit(block).entrypoint;
+    const CodePtr entrypoint = emitter.Emit(block, ahead).entrypoint;
     if (stats) {
         stats->blocks_compiled.fetch_add(1, std::memory_order_relaxed);
     }

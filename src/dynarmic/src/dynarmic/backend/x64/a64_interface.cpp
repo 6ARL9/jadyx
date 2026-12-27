@@ -257,7 +257,11 @@ private:
     /// already compiled block counts as warm.
     CodePtr GetBlock(IR::LocationDescriptor descriptor, const BlockProfile* expected = nullptr) {
         cache->Sync(*core);
-        if (const CodePtr existing = cache->Find(descriptor)) {
+        const auto find = [&]() -> CodePtr {
+            const auto found = cache->Find(descriptor);
+            return found.unused && !expected ? cache->Use(descriptor) : found.entrypoint;
+        };
+        if (const CodePtr existing = find()) {
             return existing;
         }
 
@@ -275,7 +279,7 @@ private:
                 const auto claim = cache->ClaimCompile(descriptor);
                 if (cache->IsShared()) {
                     // Another core may have emitted it since the lookup above, or while we waited.
-                    if (const CodePtr compiled = cache->Find(descriptor)) {
+                    if (const CodePtr compiled = find()) {
                         return compiled;
                     }
                 }
@@ -289,7 +293,7 @@ private:
                     const JitProfile::Timer timer{JitProfile::Phase::Optimize};
                     Optimization::Optimize(ir_block, conf, cache->GetPolyfillOptions());
                 }
-                result = cache->Emit(ir_block, *ticket);
+                result = cache->Emit(ir_block, *ticket, expected && conf.track_used_blocks);
             }
             if (!result.entrypoint) {
                 continue;  // Guest code invalidated while translating, or the cache filled up.
@@ -380,6 +384,7 @@ private:
     std::function<void(const BlockProfile&)> block_profile_callback;
     bool invalidate_entire_cache = false;
     std::uint64_t clear_generation = 0;
+    std::uint64_t ahead_generation = 0;  ///< Full clears before the last block compiled ahead.
     boost::icl::interval_set<u64> invalid_cache_ranges;
     std::mutex invalidation_mutex;
 };
@@ -407,7 +412,16 @@ bool Jit::PrecompileBlock(const BlockProfile& block) {
     // Apply what was requested before the warm (code loaded or reprotected at boot) now, as Run
     // would: left pending, the first Run drops the blocks warmed in those ranges.
     impl->PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&impl->jit_state.halt_reason)));
+    impl->ahead_generation = impl->cache->Generation();
     return impl->GetBlock(descriptor, &block) != nullptr;
+}
+
+std::optional<bool> Jit::WasBlockUsed(u64 descriptor) const {
+    if (!impl->conf.track_used_blocks || impl->cache->Generation() != impl->ahead_generation) {
+        return std::nullopt;  // A clear forgets the blocks, and with them which ones had run.
+    }
+    const auto found = impl->cache->Find(IR::LocationDescriptor{descriptor});
+    return found.entrypoint && !found.unused;
 }
 
 std::size_t Jit::GetCodeCacheSpaceRemaining() const {

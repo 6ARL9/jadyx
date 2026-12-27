@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -128,6 +129,9 @@ public:
     // guest instructions and rejects code that differs from the recorded block.
     void SetBlockProfileCallback(std::function<void(const BlockProfile&)> callback);
     bool PrecompileBlock(const BlockProfile& block);
+    /// Whether a block ran, for UserConfig::track_used_blocks: false for one compiled ahead that
+    /// never did, and for one that is not there. Null when the cache cannot tell.
+    std::optional<bool> WasBlockUsed(std::uint64_t descriptor) const;
     std::size_t GetCodeCacheSpaceRemaining() const;
     /// Whether the code cache is shared with the other cores of the process: its space remaining
     /// then counts what every one of them compiles.

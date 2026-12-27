@@ -55,7 +55,11 @@ constexpr std::uint64_t CodeStart(std::uint64_t pc) {
 }
 
 struct Record : Dynarmic::BlockProfile {
+    /// At most 24 bits: a file holds `usage` in the byte above them.
     std::uint32_t gameplay_samples{};
+    /// When the block last ran, as far as sessions that kept track know (AgeRecords): 0 no such
+    /// session has seen it, 1 in the last one, 2 in the one before...
+    std::uint8_t usage{};
     Record() = default;
     Record(std::uint64_t descriptor_, std::uint64_t hash_, std::uint32_t bytes_,
            std::uint32_t samples = 0)
@@ -63,6 +67,13 @@ struct Record : Dynarmic::BlockProfile {
     explicit Record(const Dynarmic::BlockProfile& block) : Dynarmic::BlockProfile{block} {}
 };
 using BuildId = std::array<std::uint8_t, 32>;
+constexpr std::uint32_t MaxSamples = 0x00ff'ffff;
+/// A block compiled at boot goes from the profile after this many sessions in a row without
+/// running; one that no session has seen run, after one.
+constexpr std::uint8_t KeptSessions = 3;
+constexpr std::uint32_t PackSamples(const Record& r) {
+    return (r.gameplay_samples < MaxSamples ? r.gameplay_samples : MaxSamples) | std::uint32_t{r.usage} << 24;
+}
 // A large game compiles 330-440k distinct blocks per core by the time it reaches its world:
 // 262144 filled up and dropped the rest for good, which were then compiled during the load.
 constexpr std::size_t MaxRecords = 524288;
@@ -88,7 +99,7 @@ inline std::uint64_t PayloadHash(std::span<const Record> records, bool legacy = 
             }
         }
         if (!legacy) {
-            auto value = r.gameplay_samples;
+            auto value = PackSamples(r);
             for (unsigned n = 0; n < 4; ++n) {
                 hash = (hash ^ (value & 0xff)) * 1099511628211ULL;
                 value >>= 8;
@@ -146,7 +157,9 @@ inline bool Read(std::istream& in, std::uint64_t file_bytes, const Layout& layou
         r.code_hash = ReadInteger(in, 8);
         r.code_bytes = static_cast<std::uint32_t>(ReadInteger(in, 4));
         if (!legacy) {
-            r.gameplay_samples = static_cast<std::uint32_t>(ReadInteger(in, 4));
+            const auto packed = static_cast<std::uint32_t>(ReadInteger(in, 4));
+            r.gameplay_samples = packed & MaxSamples;
+            r.usage = static_cast<std::uint8_t>(packed >> 24);
         }
         if (!in || !ValidRecord(layout, r) ||
             (!records.empty() && records.back().descriptor >= r.descriptor)) {
@@ -176,7 +189,7 @@ inline bool Write(std::ostream& out, const Layout& layout, std::uint64_t title, 
         WriteInteger(out, r.descriptor, 8);
         WriteInteger(out, r.code_hash, 8);
         WriteInteger(out, r.code_bytes, 4);
-        WriteInteger(out, r.gameplay_samples, 4);
+        WriteInteger(out, PackSamples(r), 4);
     }
     return bool(out);
 }
@@ -214,7 +227,7 @@ inline void Merge(std::vector<Record>& old, std::span<const Record> recent) {
                 samples += old[n].gameplay_samples;
             }
         }
-        latest.gameplay_samples = static_cast<std::uint32_t>(std::min<std::uint64_t>(samples, UINT32_MAX));
+        latest.gameplay_samples = static_cast<std::uint32_t>(std::min<std::uint64_t>(samples, MaxSamples));
         old[output++] = latest;
         i = end;
     }
@@ -244,6 +257,36 @@ inline void Merge(std::vector<Record>& old, std::span<const Record> recent) {
         for (std::size_t i = 0; i < MaxRecords; ++i) old.push_back(kept[i].record);
         std::sort(old.begin(), old.end(), [](const auto& a, const auto& b) { return a.descriptor < b.descriptor; });
     }
+}
+
+struct Aging {
+    std::size_t used{};    ///< ran in this session
+    std::size_t waiting{}; ///< did not, and stay for now
+    std::size_t dropped{};
+};
+/// After a session that knows which blocks ran: drops the ones that no longer do. Of the 877000 that
+/// Tears of the Kingdom prepared at each boot, 262 MiB of code and some 95 of tables, most came
+/// from other sessions, up to months old. A block dropped by mistake is compiled again when it
+/// runs, and learned again.
+template <typename Ran>
+Aging AgeRecords(std::vector<Record>& records, Ran&& ran) {
+    Aging result;
+    std::size_t output{};
+    for (auto record : records) {
+        if (ran(record)) {
+            record.usage = 1;
+            ++result.used;
+        } else if (record.usage == 0 || record.usage >= KeptSessions) {
+            ++result.dropped;
+            continue;
+        } else {
+            ++record.usage;
+            ++result.waiting;
+        }
+        records[output++] = record;
+    }
+    records.resize(output);
+    return result;
 }
 
 enum class WarmStatus : std::uint8_t { RecordOnly, Budget, Rejected, Accepted };
@@ -486,6 +529,7 @@ struct Profile {
         }
         miss_counters[core][static_cast<std::size_t>(Classify(relative))].fetch_add(1, std::memory_order_relaxed);
         relative.gameplay_samples = gameplay ? 1 : 0;
+        relative.usage = 1;
         auto& destination = gameplay ? gameplay_observed : observed;
         const auto capacity = gameplay ? GameplayCapacity : MaxRecords - GameplayCapacity;
         if (destination.size() == capacity) {

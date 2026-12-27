@@ -73,6 +73,9 @@ struct BootConfig {
     bool jit_copy_free{};
     bool jit_forward{};
     bool jit_frame_pointer{true};
+    /// "jit_profile_used=1": of the blocks prepared at boot, the ones the game no longer runs leave
+    /// its profile, so the next boot does not prepare them (Core::JitPrewarm::AgeRecords).
+    bool jit_profile_used{};
     /// "jit_expect_offset=1": guest loads and stores go ahead with the offset most of the game's
     /// memory has while its page is looked up (Common::PageTable::SetJitExpectsOffset).
     bool jit_expect_offset{false};
