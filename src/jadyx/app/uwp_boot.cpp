@@ -73,6 +73,7 @@ namespace {
 
 struct LaunchConfig {
     bool show_library = false;
+    bool library_backdrop = true; ///< Jadyx::SetLibraryBackdrop
     std::string library_pick;
     bool output_4k = false;
     bool output_1080p = false;
@@ -184,6 +185,7 @@ LaunchConfig ReadLaunchConfig(const std::filesystem::path& install) {
     std::ifstream file{install / L"boot.cfg"};
     for (std::string line; std::getline(file, line);) {
         if (line == "library=1") cfg.show_library = true;
+        else if (line == "library_backdrop=0") cfg.library_backdrop = false;
         else if (line.starts_with("library_pick=")) cfg.library_pick = line.substr(13);
         else if (line == "output=4k") cfg.output_4k = true;
         else if (line == "output=1080p") cfg.output_1080p = true;
@@ -282,6 +284,7 @@ bool ChooseLaunch(const Jadyx::BootSurface& surface, u32 session, std::string& l
             const auto local = std::filesystem::path{
                 Windows::Storage::ApplicationData::Current().LocalFolder().Path().c_str()};
             WriteDiag("library: scanning LocalState/games; waiting for user selection");
+            Jadyx::SetLibraryBackdrop(cfg.library_backdrop);
             const std::string_view pick = !link_pick.empty() ? link_pick
                 : session <= 2 && library_error.empty()     ? std::string_view{cfg.library_pick}
                                                             : std::string_view{};

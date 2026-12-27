@@ -49,6 +49,7 @@ using Microsoft::WRL::ComPtr;
 using I18n::Tr;
 using T = I18n::Text;
 namespace {
+bool library_backdrop{true}; ///< SetLibraryBackdrop; the library's thread only.
 /// What settings show for the keys and the firmware: their versions once they are known.
 std::wstring KeysValue(const FileSetupStatus& status) {
     if (!status.keys_ready) return std::wstring{Tr(T::KeysMissing)};
@@ -81,6 +82,7 @@ T MouseUseName(MouseUse use) {
     return use == MouseUse::Gyro ? T::GyroPage : use == MouseUse::RightStick ? T::GyroStickRight : T::MouseUseOff;
 }
 } // namespace
+void SetLibraryBackdrop(bool enabled) { library_backdrop = enabled; }
 // The launcher owns a small D3D11/Direct2D surface only while selecting a game.
 // Release every reference (including the swapchain) before D3D12 starts.
 struct LibraryCanvas::Impl : UiPainter {
@@ -195,13 +197,14 @@ public:
         }
         const bool management = view.game_options.game || view.game_options.content;
         // Only the active library content prepares and draws its backdrop.
-        if (!management && !configuration.network_screen) UpdateBackdrop(game, now);
+        const bool backdrop = library_backdrop && !management && !configuration.network_screen;
+        if (backdrop) UpdateBackdrop(game, now);
         hits.clear();
         target->BeginDraw();
         target->Clear(D2D1::ColorF(Palette::Canvas));
-        if (!management && !configuration.network_screen) DrawBackdrop(now);
+        if (backdrop) DrawBackdrop(now);
         // The backdrop moves on its own while it shows (AmbientDue).
-        ambient = !management && !configuration.network_screen && !backdrop_now.empty();
+        ambient = backdrop && !backdrop_now.empty();
         last_frame = now;
         online_pulse = false; // The header sets it again while it marks the room.
         if(configuration.confirm_import){
