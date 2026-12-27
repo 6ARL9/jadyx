@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Jadyx Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "jadyx/library/uwp_library_canvas.h"
+#include "jadyx/library/backdrop_wash.h"
 #include "jadyx/updates/update_ui.h"
 #include <ctime>
 
@@ -13,7 +14,6 @@
 #include <vector>
 #include <d3d11.h>
 #include <d2d1_1.h>
-#include <d2d1effects.h>
 #include <dwrite.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
@@ -3189,9 +3189,11 @@ private:
 
     }
     /// A picture file in memory (PNG, JPEG...) decoded to side x side; null when it is not one.
-    ComPtr<ID2D1Bitmap1> DecodeSquare(const void* data, std::size_t size, UINT side) {
-        ComPtr<ID2D1Bitmap1> bitmap;
-        if (size == 0 || size > 0xffffffffu) return bitmap;
+    /// A picture in memory, `side` pixels square, premultiplied BGRA; null when WIC cannot read it.
+    /// Decoded when its pixels are asked for: `data` has to live until then.
+    ComPtr<IWICFormatConverter> SquarePixels(const void* data, std::size_t size, UINT side) {
+        ComPtr<IWICFormatConverter> converter;
+        if (size == 0 || size > 0xffffffffu) return converter;
         try {
             ComPtr<IWICStream> stream;
             winrt::check_hresult(wic->CreateStream(&stream));
@@ -3209,14 +3211,18 @@ private:
             ComPtr<IWICBitmapScaler> scaler;
             winrt::check_hresult(wic->CreateBitmapScaler(&scaler));
             winrt::check_hresult(scaler->Initialize(frame.Get(), side, side, WICBitmapInterpolationModeFant));
-            ComPtr<IWICFormatConverter> converter;
             winrt::check_hresult(wic->CreateFormatConverter(&converter));
             winrt::check_hresult(converter->Initialize(scaler.Get(), GUID_WICPixelFormat32bppPBGRA,
                 WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom));
-            winrt::check_hresult(target->CreateBitmapFromWicBitmap(converter.Get(), nullptr, &bitmap));
         } catch (const winrt::hresult_error&) {
-            bitmap.Reset();
+            converter.Reset();
         }
+        return converter;
+    }
+    ComPtr<ID2D1Bitmap1> DecodeSquare(const void* data, std::size_t size, UINT side) {
+        ComPtr<ID2D1Bitmap1> bitmap;
+        const auto pixels = SquarePixels(data, size, side);
+        if (!pixels || FAILED(target->CreateBitmapFromWicBitmap(pixels.Get(), nullptr, &bitmap))) return {};
         return bitmap;
     }
     /// The entry's icon decoded to 256x256, or nullptr while it is not read (or not a picture).
@@ -3286,9 +3292,9 @@ private:
                      Palette::TextSecondary, alpha, TextAlign::Center);
         }
     }
-    /// The focused game's cover behind the screen: blurred, a touch more saturated, cropped to
-    /// 16:9. Shown only once its bitmap exists, so a game whose icon is still being read fades in
-    /// when it arrives instead of leaving the previous one up.
+    /// The light behind the screen, in the colours of the focused game's cover (backdrop_wash.h).
+    /// Shown only once its bitmap exists, so a game whose icon is still being read fades in when it
+    /// arrives instead of leaving the previous one up.
     void UpdateBackdrop(const LibraryEntry* game, Tween::Clock::time_point now) {
         std::string shown;
         if (game && BackdropOf(*game)) shown = game->launch_path;
@@ -3303,7 +3309,7 @@ private:
             if (path == key) return bitmap.Get();
         return nullptr;
     }
-    /// A recently used backdrop, or a new one when the cover is decoded (least recent dropped).
+    /// A recently used backdrop, or a new one when the game has a cover (least recent dropped).
     ID2D1Bitmap1* BackdropOf(const LibraryEntry& entry) {
         const auto found = std::find_if(backdrops.begin(), backdrops.end(),
                                         [&](const auto& backdrop) { return backdrop.first == entry.launch_path; });
@@ -3311,125 +3317,55 @@ private:
             std::rotate(found, found + 1, backdrops.end());
             return backdrops.back().second.Get();
         }
-        auto* cover = CoverBitmap(entry);
-        if (!cover) return nullptr;
-        auto bitmap = RenderBackdrop(cover);
-        if (!bitmap) return nullptr;
+        if (entry.icon.empty()) return nullptr;
+        auto bitmap = PaintBackdrop(entry);
         if (backdrops.size() >= MaxBackdrops) backdrops.erase(backdrops.begin());
+        // A cover that does not decode stays here as null, not to be tried again every frame.
         backdrops.emplace_back(entry.launch_path, std::move(bitmap));
         return backdrops.back().second.Get();
     }
-    static D2D1_MATRIX_5X4_F Saturation(float amount) {
-        // Rec. 709 luma stays; chroma scales by `amount`.
-        constexpr float r = 0.2126f, g = 0.7152f, b = 0.0722f;
-        const float k = 1 - amount;
-        return D2D1::Matrix5x4F(r * k + amount, r * k, r * k, 0,
-                                g * k, g * k + amount, g * k, 0,
-                                b * k, b * k, b * k + amount, 0,
-                                0, 0, 0, 1,
-                                0, 0, 0, 0);
-    }
-    /// Renders once, small: shown 4x larger, the blur hides the scaling. Costs one 320x180 pass
-    /// per game focused, then a single bitmap draw per frame.
-    ComPtr<ID2D1Bitmap1> RenderBackdrop(ID2D1Bitmap1* cover) {
-        if (!backdrop_color) {
-            // Edges clamp, so the blur does not darken toward the borders.
-            if (FAILED(target->CreateEffect(CLSID_D2D1Border, &backdrop_border)) ||
-                FAILED(target->CreateEffect(CLSID_D2D1GaussianBlur, &backdrop_blur)) ||
-                FAILED(target->CreateEffect(CLSID_D2D1ColorMatrix, &backdrop_color))) {
-                backdrop_border.Reset();
-                backdrop_blur.Reset();
-                backdrop_color.Reset();
-                return {};
-            }
-            backdrop_border->SetValue(D2D1_BORDER_PROP_EDGE_MODE_X, D2D1_BORDER_EDGE_MODE_CLAMP);
-            backdrop_border->SetValue(D2D1_BORDER_PROP_EDGE_MODE_Y, D2D1_BORDER_EDGE_MODE_CLAMP);
-            backdrop_blur->SetInputEffect(0, backdrop_border.Get());
-            backdrop_blur->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, 12.0f);
-            backdrop_blur->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION, D2D1_GAUSSIANBLUR_OPTIMIZATION_QUALITY);
-            backdrop_color->SetInputEffect(0, backdrop_blur.Get());
-            backdrop_color->SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX, Saturation(1.18f));
-        }
-        ComPtr<ID2D1Bitmap1> bitmap;
-        const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-        if (FAILED(target->CreateBitmap(D2D1::SizeU(BackdropWidth, BackdropHeight), nullptr, 0, properties, &bitmap)))
+    /// Painted once per game focused, in a few milliseconds; then a single bitmap draw per frame.
+    ComPtr<ID2D1Bitmap1> PaintBackdrop(const LibraryEntry& entry) {
+        constexpr UINT side = static_cast<UINT>(BackdropWash::SampleSide);
+        std::array<std::uint32_t, BackdropWash::SampleSide * BackdropWash::SampleSide> cover;
+        const auto pixels = SquarePixels(entry.icon.data(), entry.icon.size(), side);
+        if (!pixels || FAILED(pixels->CopyPixels(nullptr, side * 4, static_cast<UINT>(sizeof(cover)),
+                                                 reinterpret_cast<BYTE*>(cover.data()))))
             return {};
-        ComPtr<ID2D1Image> screen;
-        target->GetTarget(&screen);
-        D2D1_MATRIX_3X2_F transform;
-        target->GetTransform(&transform);
-        backdrop_border->SetInput(0, cover);
-        target->SetTarget(bitmap.Get());
-        target->BeginDraw();
-        target->Clear(D2D1::ColorF(0, 0, 0, 0));
-        // The square cover fills the width; its middle band shows.
-        const auto size = cover->GetSize();
-        const float scale = BackdropWidth / size.width;
-        target->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) *
-                             D2D1::Matrix3x2F::Translation(0, (BackdropHeight - size.height * scale) / 2));
-        target->DrawImage(backdrop_color.Get());
-        const HRESULT drawn = target->EndDraw();
-        target->SetTarget(screen.Get());
-        target->SetTransform(transform);
-        backdrop_border->SetInput(0, nullptr);
-        if (FAILED(drawn)) return {};
+        const auto picture = BackdropWash::Paint(BackdropWash::ColorsOf(cover), Palette::Canvas,
+                                                 BackdropWidth, BackdropHeight);
+        ComPtr<ID2D1Bitmap1> bitmap;
+        const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if (FAILED(target->CreateBitmap(D2D1::SizeU(BackdropWidth, BackdropHeight), picture.data(),
+                                        BackdropWidth * 4, properties, &bitmap)))
+            return {};
         return bitmap;
     }
-    /// The backdrops (crossfading), then the scrims that keep text legible over any art.
+    /// The backdrops, crossfading. The light wanders and breathes slowly; the periods share no
+    /// factor, so the motion never visibly repeats, and it is scaled enough that its edges stay off
+    /// screen. It carries its own shade under the titles and the rows.
     void DrawBackdrop(Tween::Clock::time_point now) {
         const float t = backdrop_fade.Value(now);
-        // A slow drift: the art breathes and wanders, and a larger, fainter copy of it flows the
-        // other way. The periods share no factor, so the motion never visibly repeats; each copy
-        // is scaled enough that its edges stay off screen. Two quads of the cached bitmap a frame.
         constexpr float Tau = 6.2831853f;
         const float s = std::chrono::duration<float>(now - ambient_epoch).count();
-        const auto rect = [](float scale, float dx, float dy) {
-            const float w = 640 * scale, h = 360 * scale;
-            return D2D1::RectF(640 - w + dx, 360 - h + dy, 640 + w + dx, 360 + h + dy);
-        };
-        const auto art = rect(1.2f + 0.08f * std::sin(Tau * s / 17), 60 * std::sin(Tau * s / 19),
-                              36 * std::sin(Tau * s / 13 + 1.3f));
-        const auto glow = rect(1.7f + 0.15f * std::sin(Tau * s / 23 + 2), -100 * std::sin(Tau * s / 17 + 0.7f),
-                               60 * std::sin(Tau * s / 11));
-        // The flowing copy also swells and fades, as light passing over the art.
-        const float shine = 0.3f + 0.2f * std::sin(Tau * s / 9 + 0.4f);
+        const float scale = 1.12f + 0.03f * std::sin(Tau * s / 23);
+        const float w = 640 * scale, h = 360 * scale;
+        const float x = 640 + 44 * std::sin(Tau * s / 31), y = 360 + 22 * std::sin(Tau * s / 19 + 1.3f);
         const auto layer = [&](const std::string& key, float opacity) {
             if (key.empty() || opacity <= 0.002f) return;
-            if (auto* bitmap = FindBackdrop(key)) {
-                target->DrawBitmap(bitmap, art, opacity, D2D1_INTERPOLATION_MODE_LINEAR);
-                target->DrawBitmap(bitmap, glow, opacity * shine, D2D1_INTERPOLATION_MODE_LINEAR);
-            }
+            if (auto* bitmap = FindBackdrop(key))
+                target->DrawBitmap(bitmap, D2D1::RectF(x - w, y - h, x + w, y + h), opacity,
+                                   D2D1_INTERPOLATION_MODE_LINEAR);
         };
-        layer(backdrop_before, BackdropOpacity * (1 - t));
-        layer(backdrop_now, BackdropOpacity * t);
-        if (!scrims[0]) MakeScrims();
-        for (const auto& scrim : scrims)
-            if (scrim) target->FillRectangle(D2D1::RectF(0, 0, 1280, 720), scrim.Get());
-    }
-    void MakeScrims() {
-        const auto canvas = [](float alpha) { return D2D1::ColorF(Palette::Canvas, alpha); };
-        const auto stops = [&](std::initializer_list<D2D1_GRADIENT_STOP> list) {
-            ComPtr<ID2D1GradientStopCollection> collection;
-            winrt::check_hresult(target->CreateGradientStopCollection(list.begin(), static_cast<UINT32>(list.size()),
-                                                                      &collection));
-            return collection;
-        };
-        const auto linear = [&](D2D1_POINT_2F from, D2D1_POINT_2F to, std::initializer_list<D2D1_GRADIENT_STOP> list) {
-            ComPtr<ID2D1LinearGradientBrush> brush;
-            winrt::check_hresult(target->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(from, to),
-                                                                   stops(list).Get(), &brush));
-            return ComPtr<ID2D1Brush>{brush};
-        };
-        // The hero's side, the header and the bottom with the rows and the prompts.
-        scrims[0] = linear({0, 0}, {820, 0}, {{0, canvas(0.85f)}, {0.5f, canvas(0.55f)}, {1, canvas(0)}});
-        scrims[1] = linear({0, 0}, {0, 160}, {{0, canvas(0.7f)}, {1, canvas(0)}});
-        scrims[2] = linear({0, 380}, {0, 720}, {{0, canvas(0)}, {0.5f, canvas(0.7f)}, {1, canvas(0.92f)}});
-        ComPtr<ID2D1RadialGradientBrush> vignette;
-        winrt::check_hresult(target->CreateRadialGradientBrush(
-            D2D1::RadialGradientBrushProperties({640, 320}, {0, 0}, 860, 520),
-            stops({{0.6f, canvas(0)}, {1, canvas(0.55f)}}).Get(), &vignette));
-        scrims[3] = vignette;
+        if (backdrop_now.empty()) {
+            layer(backdrop_before, 1 - t);
+        } else {
+            // The new one over the old one whole: no dark dip halfway.
+            if (t < 1) layer(backdrop_before, 1);
+            layer(backdrop_now, t);
+        }
+        Round(0, 0, 1280, 720, 0, Palette::Canvas, 0.06f + 0.06f * std::sin(Tau * s / 13));
     }
     /// `text` in capitals by the user's locale (unchanged when that would change its length).
     static std::wstring Upper(std::wstring_view text) {
@@ -3506,10 +3442,9 @@ private:
     }
     static constexpr size_t MaxCovers = 48;
     static constexpr size_t MaxBackdrops = 8;
-    static constexpr unsigned BackdropWidth = 320, BackdropHeight = 180;
-    static constexpr float BackdropOpacity = 0.58f;
-    /// The backdrop's drift moves a pixel or so a frame over blurred art: 30 frames a second show
-    /// it as smooth as 60, at half the redraws of an idle library. Presses still draw at once.
+    static constexpr unsigned BackdropWidth = 640, BackdropHeight = 360;
+    /// The backdrop's drift moves less than a pixel a frame: 30 frames a second show it as smooth
+    /// as 60, at half the redraws of an idle library. Presses still draw at once.
     static constexpr auto AmbientFrame = std::chrono::milliseconds{30};
     /// The online mark breathes slowly: 20 frames a second are enough.
     static constexpr auto PulseFrame = std::chrono::milliseconds{50};
@@ -3567,8 +3502,6 @@ private:
     /// Blurred covers, least recently used first.
     std::vector<std::pair<std::string, ComPtr<ID2D1Bitmap1>>> backdrops;
     std::string backdrop_now, backdrop_before;
-    ComPtr<ID2D1Effect> backdrop_border, backdrop_blur, backdrop_color;
-    std::array<ComPtr<ID2D1Brush>, 4> scrims;
     std::unordered_map<std::string, ComPtr<ID2D1Bitmap1>> covers;
     std::unordered_map<std::wstring, ComPtr<ID2D1Bitmap1>> pictures;
     std::unordered_map<unsigned, ComPtr<ID2D1RoundedRectangleGeometry>> picture_masks;

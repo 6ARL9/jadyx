@@ -10,8 +10,8 @@
 #include <string_view>
 
 namespace Jadyx {
-/// Whether the selected game's cover, blurred and slowly moving, shows behind the library; without
-/// it the background is plain (boot.cfg "library_backdrop=0"). Set before the library opens.
+/// Whether a light in the colours of the selected game's cover shows behind the library; without it
+/// the background is plain (boot.cfg "library_backdrop=0"). Set before the library opens.
 void SetLibraryBackdrop(bool enabled);
 
 // Runs on the CoreWindow thread, before constructing the guest renderer. Returns
