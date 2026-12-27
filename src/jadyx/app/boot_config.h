@@ -350,6 +350,9 @@ struct BootConfig {
     /// "image_recycle=1": released placed textures kept for the next of their description
     /// (D3D12::SetImageRecycle).
     bool image_recycle{};
+    /// "shader_code_on_disk=1": built pipelines keep no copy of their shaders' DXIL
+    /// (D3D12::SetDxilOnDisk).
+    bool shader_code_on_disk{};
     /// "texture_light=1": textures that are only sampled are made without the right to be render
     /// targets, which takes less memory (D3D12::SetLightTextures).
     bool texture_light{};

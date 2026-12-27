@@ -7,6 +7,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -24,6 +25,28 @@ inline std::uint64_t HashPsoShader(std::span<const std::uint8_t> bytes) noexcept
         hash = (hash ^ byte) * 1099511628211ULL;
     }
     return hash;
+}
+
+/// A second digest, over words and by other steps: with HashPsoShader and the size, what tells
+/// shaders apart once their bytes are gone (GraphicsPsoKey::ForgetBytecode).
+inline std::uint64_t CheckPsoShader(std::span<const std::uint8_t> bytes) noexcept {
+    std::uint64_t check = 0x9e3779b97f4a7c15ULL ^ bytes.size();
+    const auto add = [&check](std::uint64_t word) {
+        check = (check ^ word) * 0xbf58476d1ce4e5b9ULL;
+        check ^= check >> 29;
+    };
+    size_t at = 0;
+    for (; at + 8 <= bytes.size(); at += 8) {
+        std::uint64_t word;
+        std::memcpy(&word, bytes.data() + at, 8);
+        add(word);
+    }
+    std::uint64_t rest = 0;
+    for (; at < bytes.size(); ++at) {
+        rest = rest << 8 | bytes[at];
+    }
+    add(rest);
+    return check;
 }
 
 /// Owned alongside immutable linked DXIL. A descriptor may omit or replace a stage (stream
@@ -49,7 +72,8 @@ private:
 
 /// Host identity, independent of the guest key and pointer/padding representations. Shader
 /// spans are kept alive by bytecode_owner. Root signatures are interned by PipelineCache and
-/// outlive this per-device index. Hash collisions always compare the complete input bytes.
+/// outlive this per-device index. Hash collisions always compare the complete input bytes, unless
+/// one of the two forgot them (ForgetBytecode): two digests and the size then.
 struct GraphicsPsoKey {
     std::shared_ptr<const void> bytecode_owner;
     PsoShaderSpans shaders;
@@ -59,10 +83,39 @@ struct GraphicsPsoKey {
         PSO_SHADER_HASH_SEED, PSO_SHADER_HASH_SEED, PSO_SHADER_HASH_SEED};
     ID3D12RootSignature* root{};
     std::vector<std::uint32_t> state;
+    std::array<size_t, 5> shader_sizes{};
+    std::array<std::uint64_t, 5> shader_checks{}; ///< only once the bytes are forgotten
+    bool forgotten{};
+
+    /// Lets go of the shaders' bytes: kept by the index for as long as the PSO lived, they were a
+    /// hundred MiB that nothing read again.
+    void ForgetBytecode() {
+        if (forgotten) {
+            return;
+        }
+        shader_checks = Checks();
+        forgotten = true;
+        shaders = {};
+        bytecode_owner.reset();
+    }
+
+    [[nodiscard]] std::array<std::uint64_t, 5> Checks() const {
+        if (forgotten) {
+            return shader_checks;
+        }
+        std::array<std::uint64_t, 5> checks;
+        for (size_t i = 0; i < shaders.size(); ++i) {
+            checks[i] = CheckPsoShader(shaders[i]);
+        }
+        return checks;
+    }
 
     bool operator==(const GraphicsPsoKey& other) const {
-        if (root != other.root || state != other.state) {
+        if (root != other.root || state != other.state || shader_sizes != other.shader_sizes) {
             return false;
+        }
+        if (forgotten || other.forgotten) {
+            return shader_hashes == other.shader_hashes && Checks() == other.Checks();
         }
         for (size_t i = 0; i < shaders.size(); ++i) {
             if (shaders[i].size() != other.shaders[i].size() ||
@@ -82,8 +135,8 @@ struct GraphicsPsoKeyHash {
         for (const auto word : key.state) {
             add(word);
         }
-        for (size_t i = 0; i < key.shaders.size(); ++i) {
-            add(key.shaders[i].size());
+        for (size_t i = 0; i < key.shader_sizes.size(); ++i) {
+            add(key.shader_sizes[i]);
             add(key.shader_hashes[i]);
         }
         return static_cast<size_t>(hash);
@@ -98,6 +151,7 @@ inline GraphicsPsoKey MakeGraphicsPsoKey(const D3D12_GRAPHICS_PIPELINE_STATE_DES
     for (size_t i = 0; i < bytecodes.size(); ++i) {
         key.shaders[i] = {static_cast<const std::uint8_t*>(bytecodes[i].pShaderBytecode),
                           bytecodes[i].BytecodeLength};
+        key.shader_sizes[i] = key.shaders[i].size();
         key.shader_hashes[i] = shader_hashes ? shader_hashes->Get(i, key.shaders[i])
                                            : HashPsoShader(key.shaders[i]);
     }

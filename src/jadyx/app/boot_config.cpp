@@ -1181,6 +1181,12 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                           (config.cpu_write_merge ? "on" : "off"));
                 continue;
             }
+            if (line == "shader_code_on_disk=0" || line == "shader_code_on_disk=1") {
+                config.shader_code_on_disk = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: shader code of built pipelines left on disk "} +
+                          (config.shader_code_on_disk ? "on" : "off"));
+                continue;
+            }
             if (line == "texture_light=0" || line == "texture_light=1") {
                 config.texture_light = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: textures only sampled made lighter "} +

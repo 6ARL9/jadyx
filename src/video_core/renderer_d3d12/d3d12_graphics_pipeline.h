@@ -741,6 +741,11 @@ private:
 
 /// pso_probe=1 (boot.cfg): measure the driver's commit for each graphics PSO built.
 void SetPsoCostProbe(bool enabled);
+
+/// A built pipeline lets go of its shaders' DXIL, which the disk cache has and gives back if
+/// another PSO of it is made: about 14 KiB each, a hundred MiB in a long game. Set before boot
+/// (boot.cfg "shader_code_on_disk=1").
+void SetDxilOnDisk(bool enabled);
 /// The measured cost so far, empty without samples.
 std::string DescribePsoCost();
 

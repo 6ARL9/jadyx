@@ -44,6 +44,7 @@ void SetSkippedShader(u64 unique_hash);
 void SetGeometryDroppedShader(u64 unique_hash);
 void SetFrameDiagnostics(bool enabled);
 void SetPsoCostProbe(bool enabled);      // d3d12_graphics_pipeline.h
+void SetDxilOnDisk(bool enabled);        // d3d12_graphics_pipeline.h
 std::string DescribePsoCost();            // likewise
 void ShowLoadProgress(VideoCore::RendererBase& renderer, size_t done, size_t total);
 void ShowCpuLoadProgress(VideoCore::RendererBase& renderer, size_t done, size_t total);

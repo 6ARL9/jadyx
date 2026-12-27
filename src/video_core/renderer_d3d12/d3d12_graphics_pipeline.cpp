@@ -74,10 +74,15 @@ std::atomic<TextureReplayMode> texture_replay_mode{TextureReplayMode::Off};
 std::atomic_bool color_feedback_enabled{true};
 std::atomic<u32> texture_replay_logged{};
 
+std::atomic<bool> dxil_on_disk{false};
 std::atomic<u64> dxil_released{};
 std::atomic<u64> dxil_released_bytes{};
 std::atomic<u64> dxil_reloaded{};
 std::atomic<u64> dxil_reload_failed{};
+
+bool DxilStaysOnDisk() noexcept {
+    return dxil_on_disk.load(std::memory_order_relaxed);
+}
 
 /// Driver PSO creations running now, for the slow PSO line.
 std::atomic<u32> pso_creates_in_flight{};
@@ -832,7 +837,8 @@ GraphicsPipeline::GraphicsPipeline(const Device& device_,
         FT::Mark(FT::Event::PipelineBuildDone, trace_pipeline, pipeline_state.Get() != nullptr);
         // Without a PSO yet, a pipeline whose DXIL failed is still ready: its draws are skipped.
         // Most pipelines loaded at boot stay dormant, so their DXIL waits on disk instead.
-        if (compiled && !build_pso) {
+        // Built, nothing reads it again but a PSO for another cull mode, which reads it back.
+        if ((compiled && !build_pso) || (pipeline_state && DxilStaysOnDisk())) {
             ReleaseDxil();
         }
         Publish((compiled && !build_pso) || out_of_memory ? State::Dormant : State::Ready);
@@ -960,6 +966,9 @@ bool GraphicsPipeline::Wake(Common::ThreadWorker& worker, bool for_draw) {
                 // Release: a reader that sees this count sees the build's own count too.
                 PipelineObjectsPrewarmed().fetch_add(1, std::memory_order_release);
             }
+            if (pipeline_state && DxilStaysOnDisk()) {
+                ReleaseDxil();
+            }
         }
         Publish(out_of_memory ? State::Dormant : State::Ready);
     });
@@ -969,7 +978,7 @@ bool GraphicsPipeline::Wake(Common::ThreadWorker& worker, bool for_draw) {
 bool GraphicsPipeline::Evict(Scheduler& scheduler) {
     // Only the GPU thread draws with, wakes and evicts pipelines, so a ready one stays ready here.
     if (build_state.load(std::memory_order::acquire) != State::Ready || !pipeline_state ||
-        !dxil) {
+        (!dxil && !released_dxil)) {
         return false;
     }
     ReleaseDxil();
@@ -2286,6 +2295,12 @@ void GraphicsPipeline::Build(bool flatten_on_fault) try {
     const bool bounds_test = depth_bounds && desc.DSVFormat != DXGI_FORMAT_UNKNOWN;
     auto host_key = MakeGraphicsPsoKey(desc, dxil, dxil->PsoHashes());
     host_key.state.push_back(bounds_test ? 1U : 0U);
+    const auto forget_bytecode = [&host_key] {
+        // The index keeps the key while the PSO lives, and the key the bytes.
+        if (DxilStaysOnDisk()) {
+            host_key.ForgetBytecode();
+        }
+    };
     // The driver's blob of this PSO from an earlier session (pso_blobs); not through the stream.
     const bool use_blob = !bounds_test && PsoBlobCache::Enabled();
     const u64 blob_hash = use_blob ? PsoBlobCache::StableHash(host_key) : 0;
@@ -2396,6 +2411,7 @@ void GraphicsPipeline::Build(bool flatten_on_fault) try {
     };
     VideoCore::Perf::Add(VideoCore::Perf::Counter::PsoRequests, 1);
     try {
+        forget_bytecode();
         if (pso_cache) {
             const auto result = pso_cache->Get(std::move(host_key), create);
             shared_pso = result.entry;
@@ -2620,6 +2636,10 @@ ID3D12PipelineState* GraphicsPipeline::CulledHandle(D3D12_CULL_MODE mode, u8 bac
         ReleaseDxil();
     }
     return handle.Get();
+}
+
+void SetDxilOnDisk(bool enabled) {
+    dxil_on_disk.store(enabled, std::memory_order_relaxed);
 }
 
 void SetPsoCostProbe(bool enabled) {
