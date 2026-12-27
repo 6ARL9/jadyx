@@ -389,10 +389,10 @@ D3D12_RESOURCE_ALLOCATION_INFO TextureResourceAllocator::Placement(
                                              (desc.Flags & RT_DS) != 0, desc.SampleDesc.Count,
                                              desc.Width, desc.Height, block)) {
         desc.Alignment = HeapPacking::small_alignment;
-        const D3D12_RESOURCE_ALLOCATION_INFO small =
+        const D3D12_RESOURCE_ALLOCATION_INFO packed =
             device.Get()->GetResourceAllocationInfo(0, 1, &desc);
-        if (small.SizeInBytes != UINT64_MAX && small.Alignment == HeapPacking::small_alignment) {
-            return small;
+        if (packed.SizeInBytes != UINT64_MAX && packed.Alignment == HeapPacking::small_alignment) {
+            return packed;
         }
         desc.Alignment = 0;
     }
