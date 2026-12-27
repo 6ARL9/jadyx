@@ -816,8 +816,17 @@ void TextureResourceAllocator::TrimEmptyHeaps(TrimMode mode) {
             }
         }
         if (mode == TrimMode::Settled) {
-            if (!block.empty_tick) block.empty_tick = tick;
+            if (!block.empty_tick) {
+                block.empty_tick = tick;
+                block.empty_since = now;
+            }
             if (tick < block.empty_tick + settle_ticks) continue;
+            if (block.size <= HeapGrowth::settled_heap &&
+                idle_kept + block.size <= HeapGrowth::settled_bytes &&
+                now - block.empty_since < std::chrono::milliseconds{HeapGrowth::settled_ms}) {
+                idle_kept += block.size;
+                continue;
+            }
         }
         state->heap_bytes -= block.size;
         state->trimmed_bytes += block.size;

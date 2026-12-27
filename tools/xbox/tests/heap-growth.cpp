@@ -44,7 +44,15 @@ void Policy() {
     assert(PressureCapacity(128*1024, 65536, pressured) == 16*M);
     assert(PressureCapacity(7*M, 65536, pressured, 0) == 7*M);
     assert(PressureCapacity(128*1024, 65536, pressured, 2*M) == 2*M);
-    assert(PressureCapacity(128*1024, 65536, exhausted) == 128*1024);
+    // 220 MiB free: small textures share a block of 4 MiB, one larger than that gets its own.
+    assert(PressureCapacity(128*1024, 65536, exhausted) == 4*M);
+    assert(PressureCapacity(128*1024, 65536, exhausted, 2*M) == 2*M);
+    assert(PressureCapacity(7*M, 65536, exhausted) == 7*M);
+    assert(PressureCapacity(7*M, 65536, exhausted, 0) == 7*M);
+    // The very last of it: what it needs and no more.
+    assert(PressureCapacity(128*1024, 65536, Budget{5021*M, 5120*M}) == 128*1024);
+    assert(PressureCapacity(128*1024, 65536, Budget{5120*M, 5120*M}) == 128*1024);
+    assert(PressureCapacity(128*1024, 65536, Budget{5200*M, 5120*M}) == 128*1024);
     assert(small_render_target < 16*M);
     assert(!TransientShape(transient_min_creates - 1, 0));
     assert(TransientShape(transient_min_creates, 0));

@@ -40,11 +40,31 @@ inline constexpr std::uint64_t exhausted_reserve = 256ULL << 20;
 
 // Exact-size heaps under pressure made every following texture miss and grow its own heap.
 // Pad to a small block so the next few fit, unless that padding would exhaust the app budget.
+//
+// Short of that much memory, small ones still share a block: with 230 MiB free, Tears of the Kingdom
+// made one heap per texture, seven a second for minutes and most of them of 128 KiB, each a call
+// into the kernel, thousands of page faults and a round of cleaning before it. Only on the very last
+// memory does each get what it needs and no more.
+inline constexpr std::uint64_t shared_pad = 4ULL << 20;
+inline constexpr std::uint64_t last_reserve = 96ULL << 20;
+
 [[nodiscard]] inline std::uint64_t PressureCapacity(std::uint64_t size, std::uint64_t alignment,
                                                   Budget app, std::uint64_t pad = 16ULL << 20) {
     const auto padded = HeapPacking::BlockSize(size, alignment, pad);
-    return Exhausted(padded, app) ? Capacity(size, alignment, true) : padded;
+    if (!Exhausted(padded, app)) {
+        return padded;
+    }
+    const auto shared = HeapPacking::BlockSize(size, alignment, pad < shared_pad ? pad : shared_pad);
+    const auto free = app.Free();
+    return shared < free && free - shared > last_reserve ? shared : Capacity(size, alignment, true);
 }
+
+// An empty heap no larger than this waits before it goes back, short of memory too, while the ones
+// waiting add up to no more than settled_bytes: a camera that turns drops textures and asks for as
+// many within the second.
+inline constexpr std::uint64_t settled_heap = 8ULL << 20;
+inline constexpr std::uint64_t settled_bytes = 32ULL << 20;
+inline constexpr std::uint32_t settled_ms = 2000;
 
 // A class that just grew is likely to grow again within frames, and CreateHeap stalls the
 // recording thread while the system zeroes the pages. A spare heap made on another thread takes
