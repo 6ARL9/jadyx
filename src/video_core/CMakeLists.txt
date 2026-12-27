@@ -519,6 +519,9 @@ if (ENABLE_D3D12)
         renderer_d3d12/d3d12_descriptor_heap.cpp
         renderer_d3d12/d3d12_descriptor_heap.h
         renderer_d3d12/diagnostics/d3d12_astc_verify.cpp
+        renderer_d3d12/diagnostics/d3d12_gpu_steps.cpp
+        renderer_d3d12/diagnostics/d3d12_gpu_steps.h
+        renderer_d3d12/diagnostics/gpu_step_table.h
         renderer_d3d12/diagnostics/d3d12_stencil_blit_verify.cpp
         renderer_d3d12/diagnostics/d3d12_compute_inputs.cpp
         renderer_d3d12/diagnostics/d3d12_compute_inputs.h

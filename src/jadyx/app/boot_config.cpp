@@ -689,6 +689,19 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                           std::to_string(config.core_hot_spots_draws) + " draws a frame");
                 continue;
             }
+            if (line.starts_with("gpu_steps=")) {
+                char* end = nullptr;
+                config.gpu_steps =
+                    (std::min)(static_cast<u32>(std::strtoul(line.c_str() + 10, &end, 10)), 100u);
+                if (*end == ',') {
+                    config.gpu_steps_ms =
+                        (std::min)(static_cast<u32>(std::strtoul(end + 1, nullptr, 10)), 100u);
+                }
+                WriteDiag("boot.cfg: " + std::to_string(config.gpu_steps) +
+                          " frames of " + std::to_string(config.gpu_steps_ms) +
+                          " ms or more on the GPU timed step by step");
+                continue;
+            }
             if (line.starts_with("gpu_hot_spots=")) {
                 config.gpu_hot_spots = (std::min)(
                     static_cast<u32>(std::strtoul(line.c_str() + 14, nullptr, 10)), 60u);

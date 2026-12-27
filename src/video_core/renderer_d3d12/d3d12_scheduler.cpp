@@ -192,6 +192,7 @@ void Scheduler::BeginTimestamp() {
 
 void Scheduler::EndTimestamp(u64 tick) {
     EndSection();
+    step_timer.ListEnds();
     if (!list_sections.empty()) {
         std::scoped_lock lock{timestamp_mutex};
         for (const u32 slot : list_sections) {
@@ -225,6 +226,7 @@ void Scheduler::ReadTimestamps(u64 gpu_tick) {
                 static_cast<u64>(static_cast<double>(end - begin) * timestamp_us_per_tick);
             VideoCore::Perf::Add(VideoCore::Perf::Counter::GpuBusyUs, us);
             longest_submit_us = (std::max)(longest_submit_us, us);
+            gpu_busy_us.fetch_add(us, std::memory_order_relaxed);
         }
     }
     while (!pending_sections.empty() && pending_sections.front().first <= gpu_tick) {

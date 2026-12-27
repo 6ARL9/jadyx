@@ -441,6 +441,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     D3D12::SetLightTextures(config.texture_light);
     D3D12::SetDxilOnDisk(config.shader_code_on_disk);
     D3D12::SetVolumeSlices(config.volume_slices);
+    D3D12::SetGpuSteps(config.gpu_steps, config.gpu_steps_ms);
     D3D12::SetCpuTextureWrites(config.cpu_texture_writes);
     // RGBA8 ASTC made loading frames upload 150-260 MiB at once and the console run out of memory
     // (0.2.50): textures become BC3 (a quarter of the memory), 2D arrays too unless

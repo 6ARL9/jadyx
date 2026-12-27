@@ -803,6 +803,11 @@ struct BootConfig {
     /// "gpu_hot_spots=N": N bursts of a second, spread over the heavy frames of the session, in
     /// which the GPU thread is sampled 1000 times a second; the stacks go to the log.
     u32 gpu_hot_spots{};
+    /// "gpu_steps=N[,ms]": up to N single frames of the session, taken apart and only while a frame
+    /// costs the GPU `ms` or more, are timed step by step on the GPU and go to the log
+    /// (D3D12::SetGpuSteps). No other frame is touched.
+    u32 gpu_steps{};
+    u32 gpu_steps_ms{14};
     /// "core_hot_spots=N[,draws]": the same for the emulated cores and the GPU thread together, with
     /// the game's code behind each sample, past `draws` draws a frame. core_nudge goes on between them.
     u32 core_hot_spots{};

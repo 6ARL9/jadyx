@@ -21,6 +21,7 @@
 #include "video_core/renderer_d3d12/d3d12_command_stream.h"
 #include "video_core/renderer_d3d12/d3d12_device.h"
 #include "video_core/renderer_d3d12/d3d12_resource_utils.h"
+#include "video_core/renderer_d3d12/diagnostics/d3d12_gpu_steps.h"
 
 namespace D3D12 {
 
@@ -96,6 +97,21 @@ public:
     /// section. False when none was opened (one is open, no slot is free, or no timestamps).
     bool BeginSection(SectionKind kind = SectionKind::VolumeCopy);
     void EndSection();
+    /// Times single frames step by step (boot.cfg "gpu_steps="); on the recording thread.
+    [[nodiscard]] GpuStepTimer& Steps() noexcept {
+        return step_timer;
+    }
+    [[nodiscard]] const Device& GetDevice() const noexcept {
+        return device;
+    }
+    /// Microseconds of a GPU timestamp's tick; 0 without timestamps.
+    [[nodiscard]] double TimestampUs() const noexcept {
+        return timestamp_us_per_tick;
+    }
+    /// The GPU time of every submission finished so far, in microseconds.
+    [[nodiscard]] u64 GpuBusyUs() const noexcept {
+        return gpu_busy_us.load(std::memory_order_relaxed);
+    }
     /// The longest section finished since the last call, in microseconds.
     [[nodiscard]] u64 TakeLongestSectionUs();
 
@@ -257,6 +273,8 @@ private:
     std::mutex timestamp_mutex;
     std::deque<std::pair<u64, u32>> pending_timestamps; ///< (tick, slot)
     u64 longest_submit_us{}; ///< TakeLongestSubmitUs, under timestamp_mutex
+    std::atomic<u64> gpu_busy_us{};
+    GpuStepTimer step_timer{*this};
 
     // A loading frame decoded 89 ASTC images on the GPU (Metroid Prime Remastered).
     static constexpr u32 SECTION_SLOTS = 512;

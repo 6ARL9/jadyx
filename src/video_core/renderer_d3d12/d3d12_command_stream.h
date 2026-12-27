@@ -13,10 +13,22 @@
 #include "video_core/renderer_d3d12/d3d12_command_recorder.h"
 #include "video_core/renderer_d3d12/d3d12_command_validation.h"
 #include "video_core/renderer_d3d12/d3d12_device.h"
+#include "video_core/renderer_d3d12/diagnostics/gpu_step_table.h"
 
 namespace D3D12 {
 
 using ListRecorder = CommandRecorder<ID3D12GraphicsCommandList*>;
+
+/// Told of each piece of work before it is recorded, while a frame is timed (GpuStepTimer).
+class StepObserver {
+public:
+    virtual void Work(GpuSteps::Kind kind, ID3D12Resource* target) = 0;
+    /// Other render targets were bound.
+    virtual void TargetsSet() = 0;
+
+protected:
+    ~StepObserver() = default;
+};
 
 /// The calls the renderer makes on its direct command list, with the list's own names and
 /// parameters, recorded through a ListRecorder: on the recorder's worker they reach the list later,
@@ -50,6 +62,10 @@ public:
     /// moved since its last bind means another pass (blit, present, overlay...) changed the list.
     [[nodiscard]] u64 GraphicsWrites() const noexcept {
         return graphics_writes;
+    }
+    /// Null: nobody to tell.
+    void ObserveSteps(StepObserver* observer) noexcept {
+        steps = observer;
     }
 
     // --- Barriers and pipeline state -------------------------------------------------------
@@ -87,6 +103,7 @@ public:
                 return;
             }
         }
+        NoteWork(GpuSteps::Kind::Barrier, nullptr);
         Array("ResourceBarrier", barriers, count,
               [count](List* list, const D3D12_RESOURCE_BARRIER* copy) {
                   list->ResourceBarrier(count, copy);
@@ -308,6 +325,9 @@ public:
     void OMSetRenderTargets(UINT count, const D3D12_CPU_DESCRIPTOR_HANDLE* targets,
                             BOOL single_range, const D3D12_CPU_DESCRIPTOR_HANDLE* depth) {
         ++graphics_writes;
+        if (steps != nullptr) [[unlikely]] {
+            steps->TargetsSet();
+        }
         if (!ValidRenderTargets(count, targets)) {
             return;
         }
@@ -361,6 +381,7 @@ public:
     // --- Draws, dispatches and clears --------------------------------------------------------
 
     void DrawInstanced(UINT vertices, UINT instances, UINT first_vertex, UINT first_instance) {
+        NoteWork(GpuSteps::Kind::Draw, nullptr);
         const u64 token = GpuDiagnosticsEnabled() ? TraceGpuDetail(fmt::format("DrawInstanced vertices={} instances={} first={} instance={}",
             vertices, instances, first_vertex, first_instance)) : 0;
         Breadcrumb(token, false);
@@ -376,6 +397,7 @@ public:
     }
     void DrawIndexedInstanced(UINT indices, UINT instances, UINT first_index, INT base_vertex,
                               UINT first_instance) {
+        NoteWork(GpuSteps::Kind::Draw, nullptr);
         const u64 token = GpuDiagnosticsEnabled() ? TraceGpuDetail(fmt::format("DrawIndexed indices={} instances={} first={} base={} instance={}",
             indices, instances, first_index, base_vertex, first_instance)) : 0;
         Breadcrumb(token, false);
@@ -392,6 +414,7 @@ public:
         Breadcrumb(token, true);
     }
     void Dispatch(UINT x, UINT y, UINT z) {
+        NoteWork(GpuSteps::Kind::Compute, nullptr);
         const u64 token = GpuDiagnosticsEnabled() ? TraceGpuDetail(fmt::format("Dispatch groups={}x{}x{}", x, y, z)) : 0;
         Breadcrumb(token, false);
         Probed("Dispatch", [=](List* list) { list->Dispatch(x, y, z); },
@@ -404,6 +427,7 @@ public:
         if (!ValidExecuteIndirect(signature, arguments, arguments_offset, count, count_offset)) {
             return;
         }
+        NoteWork(GpuSteps::Kind::Draw, nullptr);
         const u64 token = GpuDiagnosticsEnabled() ? TraceGpuDetail(fmt::format("ExecuteIndirect signature={} max={} args={} offset={} count={} offset={}",
             static_cast<void*>(signature), max_commands, static_cast<void*>(arguments), arguments_offset,
             static_cast<void*>(count), count_offset)) : 0;
@@ -426,6 +450,7 @@ public:
         if (!ValidClearRects("ClearRenderTargetView", target, rect_count, rects)) {
             return;
         }
+        NoteWork(GpuSteps::Kind::Clear, nullptr);
         const u64 token = GpuDiagnosticsEnabled() ? TraceGpuDetail(fmt::format("clear RTV={:x} rgba={},{},{},{} rects={}",
             target.ptr, color[0], color[1], color[2], color[3], rect_count)) : 0;
         Breadcrumb(token, false);
@@ -450,6 +475,7 @@ public:
         if (!ValidClearRects("ClearDepthStencilView", target, rect_count, rects)) {
             return;
         }
+        NoteWork(GpuSteps::Kind::Clear, nullptr);
         const u64 token = GpuDiagnosticsEnabled() ? TraceGpuDetail(fmt::format("clear DSV={:x} flags={} depth={} stencil={} rects={}",
             target.ptr, static_cast<u32>(flags), depth, stencil, rect_count)) : 0;
         Breadcrumb(token, false);
@@ -476,6 +502,7 @@ public:
         if (!ValidCopyBufferRegion(dst, dst_offset, src, src_offset, bytes)) {
             return;
         }
+        NoteWork(GpuSteps::Kind::Copy, dst);
         const u64 token = GpuDiagnosticsEnabled() ? TraceGpuDetail(fmt::format("CopyBuffer dst={} offset={} src={} offset={} bytes={}",
             static_cast<void*>(dst), dst_offset, static_cast<void*>(src), src_offset, bytes)) : 0;
         Breadcrumb(token, false);
@@ -492,6 +519,7 @@ public:
         if (!ValidCopyResource(dst, src)) {
             return;
         }
+        NoteWork(GpuSteps::Kind::Copy, dst);
         const u64 token = GpuDiagnosticsEnabled() ? TraceGpuDetail(fmt::format("CopyResource dst={} src={}", static_cast<void*>(dst), static_cast<void*>(src))) : 0;
         Breadcrumb(token, false);
         Probed("CopyResource", [=](List* list) { list->CopyResource(dst, src); },
@@ -506,6 +534,7 @@ public:
         if (!ValidCopyTextureRegion(*dst, x, y, z, *src, box)) {
             return;
         }
+        NoteWork(GpuSteps::Kind::Copy, dst->pResource);
         const u64 token = GpuDiagnosticsEnabled() ? TraceGpuDetail(fmt::format("CopyTexture dst={} type={} sub_or_format={} xyz={},{},{} src={} type={} sub_or_format={} box={}",
             static_cast<void*>(dst->pResource), static_cast<u32>(dst->Type),
             dst->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX ? dst->SubresourceIndex : static_cast<u32>(dst->PlacedFootprint.Footprint.Format),
@@ -538,6 +567,7 @@ public:
         if (!dst || !src) {
             return;
         }
+        NoteWork(GpuSteps::Kind::Resolve, dst);
         Probed("ResolveSubresource",
                [=](List* list) {
                    list->ResolveSubresource(dst, dst_subresource, src, src_subresource, format);
@@ -603,6 +633,12 @@ public:
     }
 
 private:
+    void NoteWork(GpuSteps::Kind kind, ID3D12Resource* target) {
+        if (steps != nullptr) [[unlikely]] {
+            steps->Work(kind, target);
+        }
+    }
+
     /// With gpu_breadcrumbs=1, the GPU writes a command's detail token as it starts it (finished
     /// false) and once it and all work before it are done (finished true). See DumpBreadcrumbs.
     void Breadcrumb(u64 token, bool finished) {
@@ -711,6 +747,7 @@ private:
 
     ListRecorder& recorder;
     u64 graphics_writes{};
+    StepObserver* steps{};
 };
 
 } // namespace D3D12

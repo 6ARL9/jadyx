@@ -1158,6 +1158,7 @@ void RasterizerD3D12::DispatchCompute() {
         scheduler.SetPipelineState(pipeline->Handle());
     }
     MarkGpuCommands(cmd, "dispatch CS", pipeline->UniqueHash(), 0);
+    scheduler.Steps().SetComputeShader(pipeline->UniqueHash());
     if (GpuDiagnosticsEnabled()) {
         TraceGpuDetail(fmt::format("dispatch tick={} PSO={} CS={:016x} groups={}x{}x{} table={:x}",
             scheduler.CurrentTick(), static_cast<void*>(pipeline->Handle()), pipeline->UniqueHash(),
@@ -1878,6 +1879,7 @@ void RasterizerD3D12::TickFrame() {
         VideoCommon::CpuWriteOpen::ForgetKeptClosed();
     }
     draw_counter = 0;
+    scheduler.Steps().Tick();
     const u64 idle_us = VideoCore::Perf::ReadCounter(VideoCore::Perf::Counter::GpuThreadIdleUs);
     ResetPendingWaitBudget(idle_us - composite_idle_us);
     composite_idle_us = idle_us;

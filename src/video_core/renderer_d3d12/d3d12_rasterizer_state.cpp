@@ -177,6 +177,28 @@ void RasterizerD3D12::BindDrawState(const GraphicsPipeline& pipeline,
         }
         command_state.depth_target = depth.ptr;
     }
+    if (scheduler.Steps().IsRecording()) [[unlikely]] {
+        GpuSteps::Pass pass{.width = static_cast<u32>(framebuffer.Extent().width),
+                            .height = static_cast<u32>(framebuffer.Extent().height),
+                            .num_colors = static_cast<u32>(color_targets.size()),
+                            .depth = static_cast<u32>(framebuffer.DepthFormat()),
+                            .samples = framebuffer.Samples()};
+        for (size_t index = 0; index < color_targets.size(); ++index) {
+            if (!framebuffer.HasColor(index) || !(pipeline.BoundColorTargets() >> index & 1U)) {
+                continue;
+            }
+            pass.colors[index] = static_cast<u32>(framebuffer.ColorFormat(index));
+            if (const auto* const image = framebuffer.ColorImage(index);
+                image != nullptr && pass.image == 0) {
+                pass.image = image->gpu_addr;
+            }
+        }
+        if (const auto* const image = framebuffer.DepthImage();
+            image != nullptr && pass.image == 0) {
+            pass.image = image->gpu_addr;
+        }
+        scheduler.Steps().SetPass(pass, pipeline.Key().unique_hashes[5]);
+    }
 
     if (!command_state.valid || state_tracker.TouchViewports()) {
         command_state.viewport = UpdateViewports(cmd);
