@@ -22,6 +22,7 @@
 #include "video_core/renderer_d3d12/d3d12_border_color.h"
 #include "video_core/renderer_d3d12/d3d12_descriptor_heap.h"
 #include "video_core/renderer_d3d12/d3d12_gc_readback.h"
+#include "video_core/renderer_d3d12/d3d12_light_textures.h"
 #include "video_core/renderer_d3d12/d3d12_reinterpreted_copies.h"
 #include "video_core/renderer_d3d12/d3d12_resource_allocator.h"
 #include "video_core/renderer_d3d12/d3d12_transfer_buffer_pool.h"
@@ -139,6 +140,14 @@ public:
     /// Moves the image out of its sparse heap into free space of a fuller one. The caller drops
     /// the image's views: their descriptors name the old resource.
     bool RelocateImage(Image& image);
+    /// SetLightTextures: the next image is one a shader samples, so it may be made without the
+    /// right to be a render target or a UAV. Only for the images the cache itself makes.
+    void NextImageIsSampled(bool sampled) noexcept {
+        next_image_sampled = sampled;
+    }
+    /// Before the image is drawn to or written by a shader. True when a light one was copied into
+    /// a full one: the caller drops the image's views, whose descriptors name the old resource.
+    bool AllowTargets(Image& image);
     /// The glitch page's array A/B (SetArrayOwnMemory, SetArrayRewrite) on one image, each
     /// frame while either is on. True when the image moved: the caller drops its views.
     bool ArrayExperiment(Image& image);
@@ -406,6 +415,11 @@ private:
     bool has_sparse_heaps{};
     u64 gc_pending_bytes{};
     u64 gc_peak_pending_bytes{};
+    LightTextures light_textures;
+    bool next_image_sampled{};
+    /// A game with multisampled colour copies its samples into plain images by drawing: from the
+    /// first one on, every image is made full.
+    bool multisampled_seen{};
     std::vector<RecycledImage> recycled_images;
     u64 recycled_image_bytes{};
     u64 recycled_frame{};
@@ -544,6 +558,8 @@ public:
     /// mark (by heap index) and keeps the copy; the old one goes once the GPU is done with it.
     /// False when nothing fits. Views made before the move still name the old resource.
     bool Relocate(const std::vector<bool>& avoid);
+    /// TextureCacheRuntime::AllowTargets. False when it was full already.
+    bool AllowTargets();
     /// Diagnostic: copies a placed resource into a committed one of its own (false when it
     /// already is one). Views made before the move still name the old resource.
     bool MoveToOwnMemory();
@@ -773,6 +789,9 @@ private:
     /// A placed render target or depth stencil whose heap memory another resource may have used:
     /// D3D12 requires an aliasing barrier and a discard before its first use.
     bool needs_placed_init{};
+    /// SetLightTextures: made without them, for this many bytes less.
+    D3D12_RESOURCE_FLAGS missing_flags{};
+    u64 light_saving{};
     /// SetImageRecycle: how the texture was asked for, to match a later image's request.
     bool recyclable{};
     D3D12_RESOURCE_DESC recycle_desc{};
@@ -1024,6 +1043,10 @@ void SetColorFeedbackBudget(u64 bytes);
 /// "image_recycle=1". Metroid Prime Remastered made and dropped about 240 small render targets a
 /// second in an area, 0.1-0.3 ms each (0.4.4.27).
 void SetImageRecycle(bool enabled);
+/// Uncompressed textures that are only sampled are made without the right to be render targets or
+/// UAVs where that takes less memory, and copied into a full one the first time they become one
+/// (LightTextures): "texture_light=1".
+void SetLightTextures(bool enabled);
 /// VideoCommon::astc_scan_direct and VideoCommon::texture_read_split.
 void SetTextureReadPaths(bool astc_scan_direct, bool read_split);
 /// VideoCommon::volume_slices.

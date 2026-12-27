@@ -139,17 +139,18 @@ template <typename Info, typename ReadHandle>
 void GatherStageViews(const Info& info, TextureCache& texture_cache, bool is_compute,
                       ReadHandle&& read_handle, ImageViewList& views, SamplerIdList& samplers,
                       DrawSamplerCache<VideoCommon::SamplerId>& sampler_cache) {
-    const auto add_image = [&](const auto& desc, bool blacklist) {
+    const auto add_image = [&](const auto& desc, bool blacklist, bool storage) {
         for (u32 index = 0; index < desc.count; ++index) {
             const auto handle = read_handle(desc, index);
-            views.push_back({.index = handle.first, .blacklist = blacklist, .id = {}});
+            views.push_back({.index = handle.first, .blacklist = blacklist, .id = {},
+                             .storage = storage});
         }
     };
     for (const auto& desc : info.texture_buffer_descriptors) {
-        add_image(desc, false);
+        add_image(desc, false, false);
     }
     for (const auto& desc : info.image_buffer_descriptors) {
-        add_image(desc, false);
+        add_image(desc, false, false);
     }
     for (const auto& desc : info.texture_descriptors) {
         for (u32 index = 0; index < desc.count; ++index) {
@@ -161,7 +162,7 @@ void GatherStageViews(const Info& info, TextureCache& texture_cache, bool is_com
         }
     }
     for (const auto& desc : info.image_descriptors) {
-        add_image(desc, desc.is_written);
+        add_image(desc, desc.is_written, true);
     }
 }
 
@@ -192,7 +193,7 @@ template <typename Info, typename ReadHandle>
     const size_t first_sampler = samplers.size();
     size_t next = 0;
     bool same = true;
-    const auto add = [&](const auto& desc, bool is_texture) {
+    const auto add = [&](const auto& desc, bool is_texture, bool storage = false) {
         for (u32 index = 0; same && index < desc.count; ++index) {
             const auto handle = read_handle(desc, index);
             const StageViewEntry* const entry = next < entries.size() ? &entries[next++] : nullptr;
@@ -203,7 +204,8 @@ template <typename Info, typename ReadHandle>
             if (!same) {
                 return;
             }
-            views.push_back({.index = handle.first, .blacklist = false, .id = entry->view});
+            views.push_back({.index = handle.first, .blacklist = false, .id = entry->view,
+                             .storage = storage});
             if (is_texture) {
                 samplers.push_back(entry->sampler);
             }
@@ -212,7 +214,7 @@ template <typename Info, typename ReadHandle>
     for (const auto& desc : info.texture_buffer_descriptors) add(desc, false);
     for (const auto& desc : info.image_buffer_descriptors) add(desc, false);
     for (const auto& desc : info.texture_descriptors) add(desc, true);
-    for (const auto& desc : info.image_descriptors) add(desc, false);
+    for (const auto& desc : info.image_descriptors) add(desc, false, true);
     if (same && next == entries.size()) {
         return true;
     }

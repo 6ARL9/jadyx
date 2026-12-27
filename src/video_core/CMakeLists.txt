@@ -551,6 +551,7 @@ if (ENABLE_D3D12)
         renderer_d3d12/d3d12_stage_bindings.cpp
         renderer_d3d12/d3d12_stage_bindings.h
         renderer_d3d12/d3d12_linked_shader_cache.h
+        renderer_d3d12/d3d12_light_textures.h
         renderer_d3d12/d3d12_live_pipeline_cache.h
         renderer_d3d12/d3d12_pso_blob_cache.cpp
         renderer_d3d12/d3d12_pso_blob_cache.h

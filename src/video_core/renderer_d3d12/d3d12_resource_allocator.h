@@ -74,6 +74,9 @@ public:
                                              D3D12_RESOURCE_STATES initial_state,
                                              bool cpu_writable, const std::vector<bool>& avoid);
     void DeferRelease(Resource&& resource);
+    /// Bytes Create would take from a heap for it; UINT64_MAX when the device refuses it.
+    [[nodiscard]] u64 PlacedSize(const D3D12_RESOURCE_DESC& desc,
+                                 HeapPacking::TexelBlock block) const;
     enum class TrimMode {
         KeepWarm, ///< Keep one warm empty heap per class, release the rest.
         Settled,  ///< Release heaps that stayed empty for a while; recent ones get reused.
@@ -109,6 +112,9 @@ public:
 private:
     struct State;
     struct SpareWorker;
+    /// Size and alignment of desc, at the small alignment when it fits (set in desc).
+    [[nodiscard]] D3D12_RESOURCE_ALLOCATION_INFO Placement(D3D12_RESOURCE_DESC& desc,
+                                                           HeapPacking::TexelBlock block) const;
     /// Create; with `in_used_heaps`, CreateInUsedHeaps.
     [[nodiscard]] Resource CreateImpl(const D3D12_RESOURCE_DESC& requested,
                                       D3D12_RESOURCE_STATES initial_state,

@@ -1430,7 +1430,13 @@ void GraphicsPipeline::Configure(bool is_indexed, const PipelineBindContext& con
     VideoCommon::ImageId depth_image;
     {
         VideoCore::Perf::LapTimer target_lap;
+        const u64 upgrades = texture_cache.TargetUpgrades();
         texture_cache.UpdateRenderTargets(false);
+        if (texture_cache.TargetUpgrades() != upgrades) {
+            // A texture this draw may sample was made a render target: its views are new.
+            texture_cache.FillImageViews(std::span(views.data(), views.size()), false,
+                                         has_images);
+        }
         target_lap.Lap(VideoCore::Perf::Counter::DrawUpdateTargetsNs);
         depth_image = texture_cache.GetFramebuffer()->DepthImageId();
         target_lap.Lap(VideoCore::Perf::Counter::DrawFramebufferNs);

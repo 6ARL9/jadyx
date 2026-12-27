@@ -141,6 +141,7 @@ struct ImageViewInOut {
     u32 index{};
     bool blacklist{};
     ImageViewId id{};
+    bool storage{}; ///< read or written as a storage image: the backend may need a UAV
 };
 
 struct AsyncDecodeContext {
@@ -287,6 +288,12 @@ public:
 
     /// Fill image_view_ids with the graphics/compute images in indices
     void FillImageViews(std::span<ImageViewInOut> views, bool compute, bool blacklist = true);
+
+    /// Changes when a render target took the place of an image that was only sampled: the views
+    /// resolved before then may be of the old one.
+    [[nodiscard]] u64 TargetUpgrades() const noexcept {
+        return target_upgrades;
+    }
 
     /// Handle feedback loops during draws.
     void CheckFeedbackLoop(std::span<const ImageViewInOut> views);
@@ -655,6 +662,9 @@ private:
     /// Drops every view of the image and the framebuffers using them; they are made again on
     /// next use, from the image's current resource.
     void ReleaseImageViews(Image& image);
+    /// Before the image is drawn to, or written by a shader: a backend that made it only to be
+    /// sampled makes it a full one now, and its views go.
+    void AllowTargets(ImageId image_id);
     /// Moves images the GC kept in sparse heaps into fuller ones, within the runtime's budget.
     void CompactSparseHeaps();
     bool ScaleUp(Image& image);
@@ -703,6 +713,8 @@ private:
     DAddr virtual_invalid_space{};
 
     bool has_deleted_images = false;
+    bool creating_target = false; ///< the image looked for is to be drawn to or written
+    u64 target_upgrades = 0;      ///< images AllowTargets replaced, dropping their views
     bool is_rescaling = false;
     u64 total_used_memory = 0;
     u64 minimum_memory;

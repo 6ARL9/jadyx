@@ -379,6 +379,32 @@ TextureResourceAllocator::Resource TextureResourceAllocator::Create(
     return CreateImpl(requested, initial_state, clear_value, texel_block, cpu_writable, false, {});
 }
 
+D3D12_RESOURCE_ALLOCATION_INFO TextureResourceAllocator::Placement(
+    D3D12_RESOURCE_DESC& desc, HeapPacking::TexelBlock block) const {
+    // Small sampled textures sit at 4 KiB instead of 64 KiB: icons, glyphs and LUTs each wasted
+    // most of a 64 KiB slot. The device may still refuse (a larger alignment or an invalid size),
+    // and the texture goes back to the default alignment.
+    if (desc.Alignment == 0 && small_texture_alignment.load(std::memory_order_relaxed) &&
+        HeapPacking::SmallPlacementCandidate(desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                                             (desc.Flags & RT_DS) != 0, desc.SampleDesc.Count,
+                                             desc.Width, desc.Height, block)) {
+        desc.Alignment = HeapPacking::small_alignment;
+        const D3D12_RESOURCE_ALLOCATION_INFO small =
+            device.Get()->GetResourceAllocationInfo(0, 1, &desc);
+        if (small.SizeInBytes != UINT64_MAX && small.Alignment == HeapPacking::small_alignment) {
+            return small;
+        }
+        desc.Alignment = 0;
+    }
+    return device.Get()->GetResourceAllocationInfo(0, 1, &desc);
+}
+
+u64 TextureResourceAllocator::PlacedSize(const D3D12_RESOURCE_DESC& requested,
+                                         HeapPacking::TexelBlock block) const {
+    D3D12_RESOURCE_DESC desc = requested;
+    return Placement(desc, block).SizeInBytes;
+}
+
 TextureResourceAllocator::Resource TextureResourceAllocator::CreateInUsedHeaps(
     const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_STATES initial_state, bool cpu_writable,
     const std::vector<bool>& avoid) {
@@ -389,25 +415,8 @@ TextureResourceAllocator::Resource TextureResourceAllocator::CreateImpl(
     const D3D12_RESOURCE_DESC& requested, D3D12_RESOURCE_STATES initial_state,
     const D3D12_CLEAR_VALUE* clear_value, HeapPacking::TexelBlock texel_block, bool cpu_writable,
     bool in_used_heaps, const std::vector<bool>& avoid) {
-    // Small sampled textures sit at 4 KiB instead of 64 KiB: icons, glyphs and LUTs each wasted
-    // most of a 64 KiB slot. The device may still refuse (a larger alignment or an invalid size),
-    // and the texture goes back to the default alignment.
     D3D12_RESOURCE_DESC desc = requested;
-    D3D12_RESOURCE_ALLOCATION_INFO info{UINT64_MAX, 0};
-    if (desc.Alignment == 0 && small_texture_alignment.load(std::memory_order_relaxed) &&
-        HeapPacking::SmallPlacementCandidate(desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-                                             (desc.Flags & RT_DS) != 0, desc.SampleDesc.Count,
-                                             desc.Width, desc.Height, texel_block)) {
-        desc.Alignment = HeapPacking::small_alignment;
-        info = device.Get()->GetResourceAllocationInfo(0, 1, &desc);
-        if (info.SizeInBytes == UINT64_MAX || info.Alignment != HeapPacking::small_alignment) {
-            desc.Alignment = 0;
-            info = {UINT64_MAX, 0};
-        }
-    }
-    if (info.SizeInBytes == UINT64_MAX) {
-        info = device.Get()->GetResourceAllocationInfo(0, 1, &desc);
-    }
+    const D3D12_RESOURCE_ALLOCATION_INFO info = Placement(desc, texel_block);
     if (info.SizeInBytes == UINT64_MAX || info.Alignment == 0) {
         return {};
     }

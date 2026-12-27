@@ -488,7 +488,12 @@ void TextureCache<P>::FillImageViews(std::span<ImageViewInOut> views, bool compu
             has_blacklisted = false;
         }
         for (ImageViewInOut& view : views) {
+            creating_target = view.storage;
             view.id = VisitImageView(view.index, compute);
+            creating_target = false;
+            if (view.storage && view.id != NULL_IMAGE_VIEW_ID) {
+                AllowTargets(slot_image_views[view.id].image_id);
+            }
             if (blacklist) {
                 if (view.blacklist && view.id != NULL_IMAGE_VIEW_ID) {
                     const ImageViewBase& image_view = slot_image_views[view.id];
@@ -499,6 +504,20 @@ void TextureCache<P>::FillImageViews(std::span<ImageViewInOut> views, bool compu
             }
         }
     } while (has_deleted_images || (blacklist && has_blacklisted));
+}
+
+template <class P>
+void TextureCache<P>::AllowTargets(ImageId image_id) {
+    if constexpr (requires(Image& image) { runtime.AllowTargets(image); }) {
+        if (!image_id) {
+            return;
+        }
+        Image& image = slot_images[image_id];
+        if (runtime.AllowTargets(image)) {
+            ReleaseImageViews(image);
+            ++target_upgrades;
+        }
+    }
 }
 
 template <class P>
@@ -1336,6 +1355,7 @@ bool TextureCache<P>::BlitImage(const Tegra::Engines::Fermi2D::Surface& dst,
     const ImageFlagBits dst_flags = slot_images[dst_id].flags;
     const u64 dst_tick = slot_images[dst_id].modification_tick;
     PrepareImage(dst_id, true, discard_dst);
+    AllowTargets(dst_id); // before any view of either: they may be the same image
 
     Image& dst_image = slot_images[dst_id];
     Image& src_image = slot_images[src_id];
@@ -2968,6 +2988,17 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
         }
         phase_timer.Lap(VideoCore::Perf::Counter::TextureCacheAstcScanNs);
     }
+    if constexpr (requires { runtime.NextImageIsSampled(true); }) {
+        // What was drawn before under another shape is likely to be drawn again under this one.
+        const auto drawn = [this](const auto& ids) {
+            return std::ranges::any_of(ids, [this](ImageId id) {
+                return True(slot_images[id].flags & ImageFlagBits::GpuModified);
+            });
+        };
+        runtime.NextImageIsSampled(!creating_target && !drawn(join_overlap_ids) &&
+                                   !drawn(join_left_aliased_ids) &&
+                                   !drawn(join_right_aliased_ids));
+    }
     const ImageId new_image_id = slot_images.insert(runtime, new_info, gpu_addr, cpu_addr);
     phase_timer.Lap(VideoCore::Perf::Counter::TextureCacheImageCreateNs);
     Image& new_image = slot_images[new_image_id];
@@ -3433,7 +3464,9 @@ std::optional<typename TextureCache<P>::BlitImages> TextureCache<P>::GetBlitImag
             }
             RelaxedOptions find_options{FIND_OPTIONS | RelaxedOptions::ForceBrokenViews};
             src_id = FindOrInsertImage(src_info, src_addr, find_options);
+            creating_target = true;
             dst_id = FindOrInsertImage(dst_info, dst_addr, find_options);
+            creating_target = false;
             if (has_deleted_images) {
                 continue;
             }
@@ -3450,7 +3483,9 @@ std::optional<typename TextureCache<P>::BlitImages> TextureCache<P>::GetBlitImag
             src_id = InsertImage(src_info, src_addr, RelaxedOptions{});
         }
         if (!dst_id) {
+            creating_target = true;
             dst_id = InsertImage(dst_info, dst_addr, RelaxedOptions{});
+            creating_target = false;
         }
     } while (has_deleted_images);
     if (!src_id || !dst_id) {
@@ -3470,7 +3505,9 @@ std::optional<typename TextureCache<P>::BlitImages> TextureCache<P>::GetBlitImag
         do {
             has_deleted_images = false;
             src_id = FindOrInsertImage(src_info, src_addr, RelaxedOptions{});
+            creating_target = true;
             dst_id = FindOrInsertImage(dst_info, dst_addr, RelaxedOptions{});
+            creating_target = false;
         } while (has_deleted_images);
         if (!src_id || !dst_id) {
             return std::nullopt;
@@ -3628,6 +3665,7 @@ ImageViewId TextureCache<P>::FindMipRenderTargetView(const ImageInfo& info, GPUV
     if (!image_id) {
         return ImageViewId{};
     }
+    AllowTargets(image_id);
     const SubresourceRange range{
         .base = base,
         .extent = {.levels = 1, .layers = info.resources.layers},
@@ -3640,15 +3678,18 @@ template <class P>
 ImageViewId TextureCache<P>::FindRenderTargetView(const ImageInfo& info, GPUVAddr gpu_addr) {
     ImageId image_id{};
     bool delete_state = has_deleted_images;
+    creating_target = true;
     do {
         has_deleted_images = false;
         image_id = FindOrInsertImage(info, gpu_addr);
         delete_state |= has_deleted_images;
     } while (has_deleted_images);
+    creating_target = false;
     has_deleted_images = delete_state;
     if (!image_id) {
         return NULL_IMAGE_VIEW_ID;
     }
+    AllowTargets(image_id);
     Image& image = slot_images[image_id];
     const ImageViewType view_type = RenderTargetImageViewType(info);
     SubresourceBase base;

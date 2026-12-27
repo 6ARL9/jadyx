@@ -350,6 +350,9 @@ struct BootConfig {
     /// "image_recycle=1": released placed textures kept for the next of their description
     /// (D3D12::SetImageRecycle).
     bool image_recycle{};
+    /// "texture_light=1": textures that are only sampled are made without the right to be render
+    /// targets, which takes less memory (D3D12::SetLightTextures).
+    bool texture_light{};
     /// "cpu_write_queue_entries=N": writes each guest CPU write queue holds (1024-32768; 0 keeps
     /// VideoCommon::CpuWriteQueue's 4096).
     u32 cpu_write_queue_entries{};

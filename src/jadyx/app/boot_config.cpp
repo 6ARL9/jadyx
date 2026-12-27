@@ -1181,6 +1181,12 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                           (config.cpu_write_merge ? "on" : "off"));
                 continue;
             }
+            if (line == "texture_light=0" || line == "texture_light=1") {
+                config.texture_light = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: textures only sampled made lighter "} +
+                          (config.texture_light ? "on" : "off"));
+                continue;
+            }
             if (line == "image_recycle=0" || line == "image_recycle=1") {
                 config.image_recycle = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: released textures recycled "} +

@@ -180,6 +180,7 @@ void SetLargeTextureKeep(u32 seconds) {
 
 namespace {
 std::atomic<bool> image_recycle{false};
+std::atomic<bool> light_textures_on{false};
 
 constexpr u64 RECYCLED_IMAGE_BYTES = 48ULL << 20;
 constexpr u64 RECYCLED_IMAGE_MAX = 4ULL << 20;
@@ -202,6 +203,14 @@ bool SameRequest(const D3D12_RESOURCE_DESC& a, const D3D12_RESOURCE_DESC& b) {
 
 void SetImageRecycle(bool enabled) {
     image_recycle.store(enabled, std::memory_order_relaxed);
+}
+
+void SetLightTextures(bool enabled) {
+    light_textures_on.store(enabled, std::memory_order_relaxed);
+}
+
+bool TextureCacheRuntime::AllowTargets(Image& image) {
+    return image.AllowTargets();
 }
 
 bool TextureCacheRuntime::KeepRecycledImage(RecycledImage&& entry) {
@@ -600,6 +609,11 @@ void TextureCacheRuntime::TickFrame() {
                      frame_time.Microseconds() / 1000,
                      unused_frames * frame_time.Microseconds() / 1000);
             LOG_INFO(Render, "D3D12: {}", texture_allocator.Census(6));
+            if (const auto& light = light_textures.GetStats(); light.created != 0) {
+                LOG_INFO(Render, "D3D12: light textures: {} made, {} became targets, the ones "
+                         "alive save {} MiB", light.created, light.upgraded,
+                         light.saved_now / 1_MiB);
+            }
         }
     }
     if (!pressure_sampled) {
@@ -782,10 +796,24 @@ bool TextureCacheRuntime::SupportsView(DXGI_FORMAT format, D3D12_FORMAT_SUPPORT1
                             (!wants_uav_store || RequiredTypedUavStore(format));
     return reported || guaranteed;
 }
+namespace {
+[[nodiscard]] TextureShape ShapeOf(const D3D12_RESOURCE_DESC& desc) {
+    return {.format = static_cast<u32>(desc.Format),
+            .dimension = static_cast<u32>(desc.Dimension),
+            .width = desc.Width,
+            .height = desc.Height,
+            .layers = desc.DepthOrArraySize,
+            .levels = desc.MipLevels};
+}
+} // Anonymous namespace
+
 Image::Image(TextureCacheRuntime& runtime_, const VideoCommon::ImageInfo& info_, GPUVAddr gpu_addr_,
              VAddr cpu_addr_, bool native_blocks)
     : VideoCommon::ImageBase{info_, gpu_addr_, cpu_addr_}, runtime{&runtime_},
       format{runtime_.Format(info_.format)} {
+    // Taken here: the images this one may make for itself are not the cache's.
+    const bool sampled_only = std::exchange(runtime->next_image_sampled, false) &&
+                              light_textures_on.load(std::memory_order_relaxed);
     // Padding a sampled BC image changes normalized coordinates, wrap boundaries and
     // every mip's virtual dimensions. Decode only these unsupported top-level extents,
     // using the existing decoded representation for BC arrays. Internal block-copy proxies
@@ -1047,7 +1075,7 @@ Image::Image(TextureCacheRuntime& runtime_, const VideoCommon::ImageInfo& info_,
         width = Common::AlignUp(width, block_w);
         height = Common::AlignUp(height, block_h);
     }
-    const D3D12_RESOURCE_DESC desc{
+    D3D12_RESOURCE_DESC desc{
         .Dimension = Dimension(info_.type), .Alignment = 0, .Width = width, .Height = height,
         .DepthOrArraySize = static_cast<u16>(info_.type == ImageType::e3D ? info_.size.depth
                                                                           : info_.resources.layers),
@@ -1056,6 +1084,28 @@ Image::Image(TextureCacheRuntime& runtime_, const VideoCommon::ImageInfo& info_,
         .SampleDesc = {.Count = info_.num_samples, .Quality = 0},
         .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN, .Flags = resource_flags,
     };
+    runtime->multisampled_seen |= is_color && is_msaa;
+    if (sampled_only && is_color && !is_msaa && !runtime->multisampled_seen &&
+        resource_flags != D3D12_RESOURCE_FLAG_NONE && !format.converted && !native_blocks &&
+        !alias_blocks && !decoder_writes_image && info_.type != ImageType::e1D) {
+        const HeapPacking::TexelBlock texel_block{
+            .bytes = VideoCore::Surface::BytesPerBlock(format.copy_format),
+            .width = block_w,
+            .height = block_h};
+        D3D12_RESOURCE_DESC light = desc;
+        light.Flags = D3D12_RESOURCE_FLAG_NONE;
+        const TextureShape shape = ShapeOf(desc);
+        light_saving = runtime->light_textures.Saving(shape, [&] {
+            const auto& allocator = runtime->texture_allocator;
+            return std::pair{allocator.PlacedSize(desc, texel_block),
+                             allocator.PlacedSize(light, texel_block)};
+        });
+        if (light_saving != 0) {
+            missing_flags = resource_flags;
+            desc = light;
+            runtime->light_textures.Created(shape, light_saving);
+        }
+    }
     {
         VideoCore::Perf::ScopedTimer timer{VideoCore::Perf::Counter::ResourceCreateUs,
                                            VideoCore::Perf::Counter::ResourcesCreated};
@@ -1115,7 +1165,7 @@ Image::Image(TextureCacheRuntime& runtime_, const VideoCommon::ImageInfo& info_,
         resource_allocation = std::move(allocated.allocation);
         // A recycled texture kept its memory to itself: nothing else was placed over it.
         needs_placed_init = allocated.placed && !recycled_texture &&
-                            (resource_flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET |
+                            (desc.Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET |
                                                D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0;
         if (alias_blocks && resource) {
             CreateBlockAlias(block_alias_desc);
@@ -1163,6 +1213,9 @@ void Image::ReleaseResources() {
         runtime->scheduler.DeferRelease(std::move(block_alias));
     }
     if (runtime && resource) {
+        if (light_saving != 0) {
+            runtime->light_textures.Released(std::exchange(light_saving, 0));
+        }
         bool kept = false;
         if (recyclable && resource_allocation && !cpu_writable && !block_alias &&
             image_recycle.load(std::memory_order_relaxed)) {
@@ -1232,6 +1285,8 @@ Image& Image::operator=(Image&& other) noexcept {
         footprint_format = other.footprint_format;
         state = other.state;
         needs_placed_init = other.needs_placed_init;
+        missing_flags = other.missing_flags;
+        light_saving = other.light_saving;
         recyclable = other.recyclable;
         recycle_desc = other.recycle_desc;
         recycle_block_bytes = other.recycle_block_bytes;
@@ -1760,6 +1815,57 @@ bool Image::Relocate(const std::vector<bool>& avoid) {
         LOG_INFO(Render, "D3D12: {} textures moved out of sparse heaps ({} MiB)", count,
                  total / 1_MiB);
     }
+    return true;
+}
+
+bool Image::AllowTargets() {
+    if (missing_flags == D3D12_RESOURCE_FLAG_NONE || !resource) return false;
+    D3D12_RESOURCE_DESC desc = resource->GetDesc();
+    desc.Alignment = 0;
+    desc.Flags = missing_flags;
+    auto full = runtime->texture_allocator.Create(desc, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!full.resource) {
+        // As for an image that cannot be made at all: drawing on without it corrupts the picture.
+        throw std::runtime_error(fmt::format(
+            "D3D12: no memory to turn image {} {}x{} into a render target", info.format,
+            desc.Width, desc.Height));
+    }
+    // What this image keeps in other formats was made without the flags too. The transition writes
+    // back whatever is only there.
+    Transition(D3D12_RESOURCE_STATE_COPY_SOURCE);
+    for (size_t index = 0; index < reinterpreted_sync.Count(); ++index) {
+        if (reinterpreted[index]) {
+            runtime->scheduler.DeferRelease(std::move(reinterpreted[index]));
+        }
+        if (reinterpreted_snapshots[index]) {
+            runtime->scheduler.DeferRelease(std::move(reinterpreted_snapshots[index]));
+        }
+    }
+    reinterpreted_sync = {};
+    auto* const commands = runtime->scheduler.CommandList();
+    if (full.placed) {
+        const D3D12_RESOURCE_BARRIER alias{
+            .Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING,
+            .Aliasing = {.pResourceBefore = nullptr, .pResourceAfter = full.resource.Get()}};
+        commands->ResourceBarrier(1, &alias);
+    }
+    // Copying the whole resource initializes a placed render target, every level and layer.
+    commands->CopyResource(full.resource.Get(), resource.Get());
+    const bool was_placed = resource_allocation != nullptr;
+    runtime->texture_allocator.DeferRelease(
+        {std::move(resource), std::move(resource_allocation), was_placed});
+    resource = std::move(full.resource);
+    resource_allocation = std::move(full.allocation);
+    cpu_writable = false;
+    untouched = false;
+    needs_placed_init = false;
+    state = D3D12_RESOURCE_STATE_COPY_DEST;
+    uav_work = 0;
+    left_uav_in_work = 0;
+    ++write_version;
+    recycle_desc.Flags = missing_flags;
+    missing_flags = D3D12_RESOURCE_FLAG_NONE;
+    runtime->light_textures.Upgraded(ShapeOf(desc), std::exchange(light_saving, 0));
     return true;
 }
 
