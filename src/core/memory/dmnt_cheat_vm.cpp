@@ -729,6 +729,24 @@ void DmntCheatVm::ResetState() {
     decode_success = true;
 }
 
+u64 DmntCheatVm::CheatId(const CheatEntry& cheat) {
+    // FNV-1a.
+    u64 hash = 0xcbf29ce484222325ULL;
+    const auto add = [&hash](u8 byte) { hash = (hash ^ byte) * 0x100000001b3ULL; };
+    for (const char letter : cheat.definition.readable_name) {
+        if (letter == '\0') {
+            break;
+        }
+        add(static_cast<u8>(letter));
+    }
+    for (u32 i = 0; i < cheat.definition.num_opcodes; ++i) {
+        for (u32 shift = 0; shift < 32; shift += 8) {
+            add(static_cast<u8>(cheat.definition.opcodes[i] >> shift));
+        }
+    }
+    return hash;
+}
+
 bool DmntCheatVm::LoadProgram(const std::vector<CheatEntry>& entries) {
     // Reset opcode count.
     num_opcodes = 0;
@@ -741,7 +759,9 @@ bool DmntCheatVm::LoadProgram(const std::vector<CheatEntry>& entries) {
                 return false;
             }
 
+            const u64 id = CheatId(entries[i]);
             for (std::size_t n = 0; n < entries[i].definition.num_opcodes; n++) {
+                program_cheats[num_opcodes] = id;
                 program[num_opcodes++] = entries[i].definition.opcodes[n];
             }
         }

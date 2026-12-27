@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <cstring>
 #include <locale>
 #include <string>
@@ -107,12 +108,16 @@ void StandardVmCallbacks::MemoryWriteUnsafe(VAddr address, const void* data, u64
 
     if (size <= 8) {
         u8 current[8]{};
-        if (process->GetMemory().ReadBlock(address, current, size) &&
-            std::memcmp(current, data, size) == 0 &&
+        const bool read = process->GetMemory().ReadBlock(address, current, size);
+        const bool code = IsCodeAddress(address);
+        if (read && CheatRestore() && !code && vm != nullptr) {
+            values.Write(vm->CurrentCheat(), address, current, data, size);
+        }
+        if (read && std::memcmp(current, data, size) == 0 &&
             !cheat_write_same.load(std::memory_order_relaxed)) {
             return;
         }
-        if (CheatRestore() && IsCodeAddress(address)) {
+        if (CheatRestore() && code) {
             writes.BeforeWrite(address, current, data, size);
         }
     }
@@ -143,6 +148,32 @@ CheatWrites::Result StandardVmCallbacks::RestoreWrites() {
         [process](VAddr address, const u8* data, size_t size) {
             if (process->GetMemory().WriteBlock(address, data, size)) {
                 Core::InvalidateInstructionCacheRange(process, address, size);
+            }
+        });
+}
+
+CheatValues::Result StandardVmCallbacks::TurnOffAllBut(const std::vector<CheatEntry>& next) {
+    auto* const process = this->GetProcess();
+    if (process == nullptr || values.Empty()) {
+        return {};
+    }
+    std::vector<u64> on;
+    for (const CheatEntry& cheat : next) {
+        if (cheat.enabled) {
+            on.push_back(DmntCheatVm::CheatId(cheat));
+        }
+    }
+    auto& memory = process->GetMemory();
+    return values.TurnOff(
+        [&on](u64 cheat) { return std::ranges::find(on, cheat) != on.end(); },
+        [&memory](VAddr address, u8* data, size_t size) {
+            if (memory.IsValidVirtualAddress(address)) {
+                memory.ReadBlock(address, data, size);
+            }
+        },
+        [&memory](VAddr address, const u8* data, size_t size) {
+            if (memory.IsValidVirtualAddress(address)) {
+                memory.WriteBlock(address, data, size);
             }
         });
 }
@@ -224,6 +255,7 @@ CheatEngine::CheatEngine(System& system_, std::vector<CheatEntry> cheats_,
     : vm{MakeCallbacks(system_, metadata, writes, callbacks)},
       cheats(std::move(cheats_)), core_timing{system_.CoreTiming()}, system{system_} {
     metadata.main_nso_build_id = build_id_;
+    callbacks->SetVm(vm);
 }
 
 CheatEngine::~CheatEngine() {
@@ -298,6 +330,13 @@ void CheatEngine::FrameCallback(std::chrono::nanoseconds ns_late) {
                      result.overflowed ? "; some writes were past the limit and stay" : "");
         }
         std::scoped_lock lock{cheats_mutex};
+        if (const CheatValues::Result result = callbacks->TurnOffAllBut(cheats);
+            result.restored != 0 || result.left != 0) {
+            LOG_INFO(CheatEngine,
+                     "Cheats turned off: {} of the game's values given back, {} left as the game "
+                     "has them now",
+                     result.restored, result.left);
+        }
         if (!vm.LoadProgram(cheats)) {
             LOG_ERROR(CheatEngine, "Enabled cheats need {} opcodes, more than the VM holds ({})",
                       EnabledOpcodeCount(cheats), DmntCheatVm::MaximumProgramOpcodeCount);
@@ -318,6 +357,7 @@ void CheatEngine::FrameCallback(std::chrono::nanoseconds ns_late) {
     }
 
     vm.Execute(metadata);
+    callbacks->EndTick();
 }
 
 } // namespace Core::Memory

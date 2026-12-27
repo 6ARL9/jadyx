@@ -14,6 +14,7 @@
 #include <vector>
 #include "common/common_types.h"
 #include "core/memory/cheat_text.h"
+#include "core/memory/cheat_values.h"
 #include "core/memory/dmnt_cheat_types.h"
 #include "core/memory/dmnt_cheat_vm.h"
 
@@ -36,9 +37,9 @@ namespace Core::Memory {
 /// one and the others in the code region) goes back to the game's own bytes when the cheat list
 /// changes, where the game has not changed them since. A cheat turned off stops writing but
 /// leaves its last values in memory; a patched instruction or a setting the game reads (a frame
-/// rate cap, a resolution) stays in effect until the game itself writes it. Writes into the heap
-/// stay: those are game state (health, money) the player keeps. The cheats still on write their
-/// bytes again in the same tick.
+/// rate cap, a resolution) stays in effect until the game itself writes it. The cheats still on
+/// write their bytes again in the same tick. What they wrote into the heap (health, money, the
+/// weapon in hand) goes back when the cheat that wrote it is turned off (CheatValues).
 void SetCheatRestore(bool enabled);
 
 /// boot.cfg "cheat_write_same=1": write what the cheats ask for even where memory holds it already,
@@ -138,6 +139,16 @@ public:
 
     /// Gives the game's code back its own bytes (cheat_restore); see CheatWrites::Restore.
     CheatWrites::Result RestoreWrites();
+    /// The list the VM runs next: what the cheats not in it wrote into the heap goes back.
+    CheatValues::Result TurnOffAllBut(const std::vector<CheatEntry>& next);
+
+    /// The VM whose callbacks these are: it knows which cheat is writing.
+    void SetVm(const DmntCheatVm& vm_) {
+        vm = &vm_;
+    }
+    void EndTick() {
+        values.EndTick();
+    }
 
 private:
     bool IsAddressInRange(VAddr address) const;
@@ -149,6 +160,8 @@ private:
     const CheatProcessMetadata& metadata;
     Core::System& system;
     CheatWrites& writes;
+    CheatValues values;
+    const DmntCheatVm* vm{};
     mutable Kernel::KProcess* cached_process{};
     mutable u64 cached_process_id{};
 };

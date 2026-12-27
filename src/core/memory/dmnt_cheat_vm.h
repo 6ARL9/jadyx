@@ -299,6 +299,14 @@ public:
     }
 
     bool LoadProgram(const std::vector<CheatEntry>& cheats);
+
+    /// CheatId of the cheat whose opcode the VM is executing; from a write callback.
+    [[nodiscard]] u64 CurrentCheat() const noexcept {
+        return instruction_ptr != 0 ? program_cheats[instruction_ptr - 1] : 0;
+    }
+    /// Names a cheat by what it is called and what it does: the same one with another number in it
+    /// is another.
+    [[nodiscard]] static u64 CheatId(const CheatEntry& cheat);
     void Execute(const CheatProcessMetadata& metadata);
 
     /// One opcode of a cheat as the VM reads it: its first word and how many words it takes.
@@ -318,6 +326,7 @@ private:
     std::size_t condition_depth = 0;
     bool decode_success = false;
     std::array<u32, MaximumProgramOpcodeCount> program{};
+    std::array<u64, MaximumProgramOpcodeCount> program_cheats{}; ///< CheatId, word by word
     std::array<u64, NumRegisters> registers{};
     std::array<u64, NumRegisters> saved_values{};
     std::array<u64, NumStaticRegisters> static_registers{};
