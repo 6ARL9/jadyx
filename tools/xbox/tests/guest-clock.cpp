@@ -148,6 +148,41 @@ int main() try {
             helped += stubborn.OnFrame(help, 90, interval, interval * 16'667, 30'000, 5000) == 50;
         }
         Expect(helped < 200, "a game that keeps falling is left alone");
+        // 32 ms of work that become 44 at the faster rate. The game goes up once it reads short
+        // frames and down after a few long ones, as in the heavy places of Tears of the Kingdom.
+        const auto contended = [&](double heavy_ms, double extra) {
+            FrameRateHelp learns;
+            u32 interval = 2, late = 0, quick = 0, percent = 85, climbs = 0;
+            for (double now = 0.0; now < 300'000.0;) {
+                const double work =
+                    now < 10'000.0 ? 15.0 : heavy_ms * (interval == 2 ? extra : 1.0);
+                const double frame = (std::max)(work, interval * 1000.0 / 60.0);
+                now += frame;
+                late = work * percent / 100.0 > 31.0 ? late + 1 : 0;
+                quick = work * percent / 100.0 < 22.0 ? quick + 1 : 0;
+                if (interval == 2 && late >= 12) { interval = 3; late = quick = 0; }
+                if (interval == 3 && quick >= 7) { interval = 2; late = quick = 0; ++climbs; }
+                percent = learns.OnFrame(help, 85, interval, static_cast<u32>(frame * 1000),
+                                         static_cast<u32>(work * 1000), 5000);
+            }
+            return climbs;
+        };
+        // It was 40 in five minutes, whatever the work.
+        for (const double heavy_ms : {28.0, 32.0, 36.0}) {
+            const u32 tries = contended(heavy_ms, 1.38);
+            Expect(tries >= 1 && tries <= 9, "a rate that does not hold is not tried over and over");
+        }
+        // One fall right after going up teaches nothing yet: it goes up again within seconds.
+        {
+            FrameRateHelp once;
+            for (u32 i = 0; i < 400; ++i) once.OnFrame(help, 90, 2, 33'333, 30'000, 5000);
+            for (u32 i = 0; i < 40; ++i) once.OnFrame(help, 90, 3, 50'000, 32'000, 5000);
+            for (u32 i = 0; i < 20; ++i) once.OnFrame(help, 90, 2, 45'000, 45'000, 5000);
+            u32 waited = 0;
+            while (waited < 1000 && once.OnFrame(help, 90, 3, 50'000, 33'000, 5000) != 50) ++waited;
+            Expect(waited < 60, "one fall alone is not held against it");
+        }
+        Expect(contended(32.0, 1.0) == 0, "one that holds is kept");
         FrameRateHelp steady;
         for (u32 i = 0; i < 2000; ++i)
             Expect(steady.OnFrame(help, 90, 3, 50'000, 20'000, 5000) == 90, "20 fps of its own");

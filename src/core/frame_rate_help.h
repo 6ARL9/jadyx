@@ -23,6 +23,11 @@ namespace Core::Timing {
 /// game up to its next free framebuffer and the thread that draws. A game that comes back and falls
 /// again at once is left alone for longer each time.
 ///
+/// The same frame takes longer at the faster rate, where all of the game's threads want the
+/// processor at once: 44 ms against 32 in the heavy places of Tears of the Kingdom. Taken for work
+/// that fits, those sent it up to 30 fps and back down within a second, 271 times in 23 minutes. So
+/// each fall says how much longer, and once there are a few in a row, that (`cost`) has to fit.
+///
 /// No clock or lock here: tools/xbox/tests/guest-clock.cpp covers it.
 class FrameRateHelp {
 public:
@@ -44,6 +49,15 @@ public:
     static constexpr u32 LONGEST_REST = 600;
     static constexpr u32 SHORT_STAY = 90;  ///< It fell again within this many frames.
     static constexpr u32 LONG_STAY = 300;
+    /// How much longer a frame takes at the faster rate, in percent of the slower one's.
+    static constexpr u32 NO_COST = 100;
+    static constexpr u32 MOST_COST = 145;
+    /// Falls in a row before the cost counts: one alone may be a slow second.
+    static constexpr u32 COST_FALLS = 3;
+    /// The cost comes down this much every COST_FRAMES at the slower rate, up to four times as many
+    /// after as many falls in a row: another place may not have it, and only trying tells.
+    static constexpr u32 COST_STEP = 5;
+    static constexpr u32 COST_FRAMES = 600;
 
     /// One queued frame. frame_us: since the last one; drawing_us and game_us: the part of it each
     /// stage worked. Returns the percent of real time the counter runs at until the next frame.
@@ -59,8 +73,18 @@ public:
         if (interval != current) {
             if (interval < current) {
                 stay = 0;
+                climb_work = work;
             } else if (current != 0 && stay < SHORT_STAY) {
                 rest = (std::min)((std::max)(rest * 2, FIRST_REST), LONGEST_REST);
+                falls = (std::min)(falls + 1, 4U);
+                if (climb_work != 0) {
+                    const u32 ratio = static_cast<u32>(
+                        std::clamp(u64{work} * 100 / climb_work, u64{NO_COST}, u64{MOST_COST}));
+                    learned = falls == 1 ? ratio : (learned + ratio) / 2;
+                    if (falls >= COST_FALLS) {
+                        cost = (std::max)(cost, learned);
+                    }
+                }
             }
             current = interval;
             since = 0;
@@ -68,8 +92,12 @@ public:
         }
         ++since;
         ++stay;
-        if (++seen[interval] >= LONG_STAY && stay >= LONG_STAY) {
+        ++seen[interval];
+        // Up there for good, which is not the same as long after it last went up.
+        if (since == LONG_STAY && stay == since) {
             rest = 0;
+            falls = 0;
+            cost = (cost + NO_COST) / 2;
         }
         if (!rules.Enabled()) {
             return base;
@@ -77,7 +105,14 @@ public:
         const u32 faster = interval - 1;
         if (faster != 0 && seen[faster] >= SHORT_STAY) {
             // At the slower rate of a game that has been at the faster one.
-            if (since <= rest || !Fits(faster)) {
+            if (since % (COST_FRAMES * (std::max)(falls, 1U)) == 0) {
+                cost = (std::max)(cost - (std::min)(cost, COST_STEP), NO_COST);
+            }
+            if (!Fits(faster, cost)) {
+                // Known to be too much: its counter keeps time, or it would go up by itself.
+                return cost > NO_COST ? (std::max)(base, 100U) : base;
+            }
+            if (since <= rest) {
                 return base;
             }
             ++helped;
@@ -101,8 +136,8 @@ public:
     }
 
 private:
-    [[nodiscard]] bool Fits(u32 interval) const {
-        return work <= u64{interval} * VSYNC_US * FITS_PERCENT / 100;
+    [[nodiscard]] bool Fits(u32 interval, u32 percent = 100) const {
+        return u64{work} * percent <= u64{interval} * VSYNC_US * FITS_PERCENT;
     }
 
     u32 work{};
@@ -111,6 +146,10 @@ private:
     u32 stay{};   ///< Frames since it last went up.
     u32 rest{};
     u32 helped{};
+    u32 cost{NO_COST};
+    u32 learned{NO_COST}; ///< What the last falls say it is.
+    u32 falls{};      ///< In a row, soon after going up; no more than four count.
+    u32 climb_work{}; ///< The work at the slower rate when it last went up.
     std::array<u32, 5> seen{}; ///< Frames at each interval.
 };
 
