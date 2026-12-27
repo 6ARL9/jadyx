@@ -73,5 +73,46 @@ int main() {
     put(0x410, 0xF9000000 | 0x640 / 8 << 10 | 21 << 5 | 19);
     put(0x420, 0xF9000000 | 0x638 / 8 << 10 | 20 << 5 | 19);     // of a page unknown
     CHECK(Stores(image, 0x10, 0x1000, 0x9638) == std::vector<std::size_t>{0x310});
+    // The functions that handle one kind of object, by the fields they use of it.
+    CHECK(ParseFields("s54.x30.w20") == std::vector<Field>{{'s', 0x54}, {'x', 0x30}, {'w', 0x20}});
+    for (const char* text : {"", "q10", "s", "s54.", "s54,x30", "s1000", "54"}) CHECK(!ParseFields(text));
+    std::vector<u8> program(0x4000);
+    image.swap(program);
+    const auto load = [](u32 size, bool vector, u32 offset, u32 base) {
+        return size << 30 | 0x39400000 | (vector ? 1u << 26 : 0u) | (offset >> size) << 10 | base << 5 | 9;
+    };
+    for (std::size_t at = 0x100; at < 0x200; at += 4) put(at, 0xD503201F);
+    for (std::size_t at = 0x300; at < 0x400; at += 4) put(at, 0xD503201F);
+    for (std::size_t at = 0x800; at < 0x1400; at += 4) put(at, 0xD503201F);
+    put(0x110, load(2, true, 0x54, 19));
+    put(0x118, load(3, false, 0x30, 19));
+    put(0x120, load(2, false, 0x20, 19) & ~0x400000u); // a store
+    put(0x124, load(2, false, 0x20, 19));              // the same field again
+    put(0x130, load(2, false, 0x54, 19));              // not the kind asked for
+    put(0x310, load(2, true, 0x54, 19));
+    put(0x314, load(3, false, 0x30, 20)); // another object
+    put(0x318, 0xB9000000 | 0x29400000 | (0x20 / 4) << 15 | 0 << 30 | 19 << 5); // not a pair at all
+    put(0x320, 0x29400000 | (0x20 / 4) << 15 | 10 << 10 | 19 << 5 | 9); // ldp w9, w10, [x19, #0x20]
+    put(0x324, 0x2D400000 | (0x50 / 4) << 15 | 1 << 10 | 19 << 5);      // ldp s0, s1, [x19, #0x50]
+    put(0x804, load(2, true, 0x54, 19));
+    put(0x1200, load(2, false, 0x20, 19)); // too far from it
+    const std::vector<Field> fields{{'s', 0x54}, {'x', 0x30}, {'w', 0x20}, {'w', 0x24}};
+    const auto users = Users(image, 0x10, 0x4000, fields, 3);
+    CHECK(users.size() == 2);
+    CHECK(users[0].first == 0x100 && users[0].last == 0x200 && users[0].fields == 3);
+    CHECK(users[1].first == 0x300 && users[1].last == 0x400 && users[1].fields == 3);
+    CHECK(Users(image, 0x10, 0x4000, fields, 4).empty());
+    CHECK(Users(image, 0x10, 0x4000, fields, 1).size() == 3);
+    const std::vector<Field> twice{{'s', 0x54}, {'w', 0x54}, {'x', 0x30}, {'w', 0x20}};
+    CHECK(Users(image, 0x10, 0x4000, twice, 1)[0].fields == 3); // one place counts once
+    // The values a function loads from the program's data.
+    const f32 fifty = 50.0f;
+    std::memcpy(image.data() + 0x3010, &fifty, 4);
+    put(0x150, 0x90000000 | (3 & 3) << 29 | (3 >> 2) << 5 | 8); // adrp x8, 0x3000
+    put(0x154, load(2, true, 0x10, 8));
+    put(0x158, load(2, true, 0x10, 11)); // of a page unknown
+    const auto constants = Constants(image, 0x100, 0x200);
+    CHECK(constants.size() == 1 && constants[0].at == 0x154 && constants[0].address == 0x3010);
+    CHECK(constants[0].value == 0x42480000);
     std::puts("PASS");
 }

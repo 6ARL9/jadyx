@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <cinttypes>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <span>
@@ -109,6 +110,30 @@ void LogCodeReferences(const Kernel::CodeSet& codeset) {
             bytes -= line;
         }
     };
+    // A function and its neighbours: those of one class are together.
+    const auto around = [&](std::size_t first, std::size_t last) {
+        constexpr std::size_t BEFORE_IT = 0x3000;
+        constexpr std::size_t AFTER_IT = 0x7000;
+        return std::pair{first >= begin + BEFORE_IT ? first - BEFORE_IT : begin,
+                         (std::min)(last + AFTER_IT, end)};
+    };
+    // Code, and the values it loads from the program's data as "<load>:<address>:<value>".
+    const auto log_code = [&](std::size_t from, std::size_t to) {
+        constexpr std::size_t VALUES_A_LINE = 256;
+        if (part_bytes_left < to - from) {
+            LOG_INFO(Loader, "Code references: no room for {:#x} bytes from {:#x}", to - from, from);
+            return;
+        }
+        log_part(from, to - from);
+        const auto values = CodeReferences::Constants(image, from, to);
+        for (std::size_t i = 0; i < values.size(); i += VALUES_A_LINE) {
+            std::string list;
+            for (std::size_t j = i; j < values.size() && j < i + VALUES_A_LINE; ++j) {
+                list += fmt::format(" {:x}:{:x}:{:x}", values[j].at, values[j].address, values[j].value);
+            }
+            LOG_INFO(Loader, "Code references: values loaded from {:#x} on:{}", from, list);
+        }
+    };
     while (!texts.empty()) {
         const std::size_t comma = (std::min)(texts.find(','), texts.size());
         const std::string text = texts.substr(0, comma);
@@ -150,6 +175,65 @@ void LogCodeReferences(const Kernel::CodeSet& codeset) {
                         logged_to = to;
                     }
                 }
+            }
+            continue;
+        }
+        // "around:<text>": the functions that use the string, with their neighbours.
+        if (constexpr std::string_view AROUND = "around:"; text.starts_with(AROUND)) {
+            constexpr std::size_t MOST_PLACES = 4;
+            const std::string_view name = std::string_view{text}.substr(AROUND.size());
+            std::vector<std::pair<std::size_t, std::size_t>> parts;
+            for (const auto& [at, call] :
+                 CodeReferences::Find(image, begin, end, CodeReferences::FindText(image, name))) {
+                const auto [first, last] = CodeReferences::FunctionAt(image, begin, end, at);
+                if (call || parts.size() == MOST_PLACES ||
+                    std::ranges::any_of(parts, [first = first, last = last](const auto& part) {
+                        return first >= part.first && last <= part.second;
+                    })) {
+                    continue;
+                }
+                LOG_INFO(Loader, "Code references: \"{}\" used by {:#x}+{:#x}", name, first, last - first);
+                parts.push_back(around(first, last));
+                log_code(parts.back().first, parts.back().second);
+            }
+            LOG_INFO(Loader, "Code references: around \"{}\": {} places", name, parts.size());
+            continue;
+        }
+        // "fields:<kind><offset>.<kind><offset>...+<least>": the functions that use so many of those
+        // members of one object, with the neighbours of the three that use the most.
+        if (constexpr std::string_view FIELDS = "fields:"; text.starts_with(FIELDS)) {
+            constexpr std::size_t PLACES = 3;
+            constexpr std::size_t MOST_USERS = 64;
+            const std::size_t plus = (std::min)(text.find('+'), text.size());
+            const auto fields = CodeReferences::ParseFields(
+                std::string_view{text}.substr(FIELDS.size(), (std::max)(plus, FIELDS.size()) - FIELDS.size()));
+            const u32 least = plus < text.size()
+                                  ? static_cast<u32>(std::strtoul(text.c_str() + plus + 1, nullptr, 10))
+                                  : 0;
+            if (!fields || least < 3) {
+                LOG_WARNING(Loader, "Code references: \"{}\" is not understood", text);
+                continue;
+            }
+            const auto users = CodeReferences::Users(image, begin, end, *fields, least);
+            std::string list;
+            for (std::size_t i = 0; i < users.size() && i < MOST_USERS; ++i) {
+                list += fmt::format(" {:#x}+{:#x} {}", users[i].first, users[i].last - users[i].first,
+                                    users[i].fields);
+            }
+            LOG_INFO(Loader, "Code references: {} functions use {} of the {} fields or more:{}",
+                     users.size(), least, fields->size(), list);
+            std::vector<std::pair<std::size_t, std::size_t>> parts;
+            for (std::size_t i = 0; i < users.size() && i < MOST_USERS; ++i) {
+                const auto& user = users[i];
+                if (std::ranges::any_of(parts, [&](const auto& part) {
+                        return user.first >= part.first && user.last <= part.second;
+                    })) {
+                    continue;
+                }
+                parts.push_back(parts.size() < PLACES
+                                    ? around(user.first, user.last)
+                                    : std::pair{user.first, user.last});
+                log_code(parts.back().first, parts.back().second);
             }
             continue;
         }

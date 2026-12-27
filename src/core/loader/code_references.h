@@ -8,6 +8,7 @@
 // of the loader so it can be tested on its own (tools/xbox/tests/code-references.cpp).
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cstddef>
 #include <cstring>
@@ -131,32 +132,53 @@ struct Reference {
     return found;
 }
 
+/// The function around `at`, as [first, last) offsets. It ends before the zero words that fill the
+/// gap after it, or where a return is followed by the entry of another.
+[[nodiscard]] inline std::pair<std::size_t, std::size_t> FunctionAt(std::span<const u8> image,
+                                                                    std::size_t begin,
+                                                                    std::size_t end,
+                                                                    std::size_t at) {
+    constexpr std::size_t MOST_BYTES = 0x8000; ///< to each side
+    const auto word = [&](std::size_t where) {
+        u32 value;
+        std::memcpy(&value, image.data() + where, 4);
+        return value;
+    };
+    const auto starts = [&](std::size_t where) {
+        const u32 before = word(where - 4);
+        if (before == 0) {
+            return true;
+        }
+        const u32 first = word(where);
+        const bool leaves = before == 0xD65F03C0 || (before & 0xFC000000) == 0x14000000;
+        const bool enters = (first & 0xFFC003FF) == 0xD10003FF || // sub sp, sp, #n
+                            (first & 0xFFC003E0) == 0xA98003E0 || // stp x, x, [sp, #-n]!
+                            (first & 0xFFC003E0) == 0x6D8003E0 || // stp d, d, [sp, #-n]!
+                            (first & 0xFFE00FE0) == 0xF8000FE0;   // str x, [sp, #-n]!
+        return where % 16 == 0 && leaves && enters;
+    };
+    std::size_t first = at;
+    while (first > begin && at - first < MOST_BYTES && !starts(first)) {
+        first -= 4;
+    }
+    std::size_t last = at + 4;
+    while (last + 4 <= end && last - at < MOST_BYTES && word(last) != 0 && !starts(last)) {
+        last += 4;
+    }
+    return {first, last};
+}
+
 /// The functions of [begin, end) that call one of `targets`, as [first, last) offsets in order and
-/// none twice, and those that call them in turn, `levels` deep. A function ends before the zero
-/// words that fill the gap after it, or where a return is followed by the entry of another.
+/// none twice, and those that call them in turn, `levels` deep.
 [[nodiscard]] inline std::vector<std::pair<std::size_t, std::size_t>> Callers(
     std::span<const u8> image, std::size_t begin, std::size_t end, std::size_t target,
     std::size_t levels) {
-    constexpr std::size_t MOST_BYTES = 0x8000; ///< of a function
     std::vector<std::pair<std::size_t, std::size_t>> found;
     end = (std::min)(end, image.size()) / 4 * 4;
     const auto word = [&](std::size_t at) {
         u32 value;
         std::memcpy(&value, image.data() + at, 4);
         return value;
-    };
-    const auto starts = [&](std::size_t at) {
-        const u32 before = word(at - 4);
-        if (before == 0) {
-            return true;
-        }
-        const u32 first = word(at);
-        const bool leaves = before == 0xD65F03C0 || (before & 0xFC000000) == 0x14000000;
-        const bool enters = (first & 0xFFC003FF) == 0xD10003FF || // sub sp, sp, #n
-                            (first & 0xFFC003E0) == 0xA98003E0 || // stp x, x, [sp, #-n]!
-                            (first & 0xFFC003E0) == 0x6D8003E0 || // stp d, d, [sp, #-n]!
-                            (first & 0xFFE00FE0) == 0xF8000FE0;   // str x, [sp, #-n]!
-        return at % 16 == 0 && leaves && enters;
     };
     std::vector<std::size_t> wanted{target};
     for (std::size_t level = 0; level < levels && !wanted.empty(); ++level) {
@@ -171,15 +193,8 @@ struct Reference {
             if (std::find(wanted.begin(), wanted.end(), callee) == wanted.end()) {
                 continue;
             }
-            std::size_t first = at;
-            while (first > begin && at - first < MOST_BYTES && !starts(first)) {
-                first -= 4;
-            }
-            std::size_t last = at + 4;
-            while (last + 4 <= end && last - at < MOST_BYTES && word(last) != 0 && !starts(last)) {
-                last += 4;
-            }
-            const std::pair function{first, last};
+            const std::pair function = FunctionAt(image, begin, end, at);
+            const std::size_t first = function.first;
             if (std::find(found.begin(), found.end(), function) == found.end()) {
                 found.push_back(function);
                 next.push_back(first);
@@ -222,6 +237,164 @@ struct Reference {
             }
             break;
         }
+    }
+    return found;
+}
+
+/// A member of an object: what a load or store of it moves (b, h, w or x of the general registers,
+/// s or d of the others) and where it is in the object.
+struct Field {
+    char kind;
+    u32 offset;
+    bool operator==(const Field&) const = default;
+};
+
+/// "s54.x30.w20": kinds and hexadecimal offsets.
+[[nodiscard]] inline std::optional<std::vector<Field>> ParseFields(std::string_view text) {
+    std::vector<Field> fields;
+    while (!text.empty()) {
+        Field field{.kind = text.front(), .offset = 0};
+        if (std::string_view{"bhwxsd"}.find(field.kind) == std::string_view::npos) {
+            return std::nullopt;
+        }
+        text.remove_prefix(1);
+        const auto [end, error] =
+            std::from_chars(text.data(), text.data() + text.size(), field.offset, 16);
+        if (error != std::errc{} || field.offset >= 0x1000) {
+            return std::nullopt;
+        }
+        text.remove_prefix(static_cast<std::size_t>(end - text.data()));
+        fields.push_back(field);
+        if (!text.empty()) {
+            if (text.front() != '.' || text.size() == 1) {
+                return std::nullopt;
+            }
+            text.remove_prefix(1);
+        }
+    }
+    return fields.empty() || fields.size() > 32 ? std::nullopt : std::optional{std::move(fields)};
+}
+
+struct User {
+    std::size_t first; ///< the function, as [first, last) offsets
+    std::size_t last;
+    u32 fields; ///< how many different ones it uses through one register within a short stretch
+};
+
+/// The functions of [begin, end) that use `least` or more of the fields of one object: those that
+/// use the most first.
+[[nodiscard]] inline std::vector<User> Users(std::span<const u8> image, std::size_t begin,
+                                             std::size_t end, std::span<const Field> fields,
+                                             u32 least) {
+    constexpr std::size_t STRETCH = 256 * 4;
+    std::vector<User> found;
+    end = (std::min)(end, image.size()) / 4 * 4;
+    // Where each base register last reached each field; two kinds at one place are one field.
+    std::vector<std::array<std::size_t, 32>> seen(fields.size());
+    std::vector<std::size_t> slots(fields.size());
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        slots[i] = static_cast<std::size_t>(
+            std::find_if(fields.begin(), fields.end(),
+                         [&](const Field& field) { return field.offset == fields[i].offset; }) -
+            fields.begin());
+    }
+    const auto use = [&](std::size_t at, u32 base, char kind, u32 offset) {
+        if (base == 31) {
+            return;
+        }
+        bool any = false;
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            if (fields[i] == Field{kind, offset}) {
+                seen[slots[i]][base] = at + 1;
+                any = true;
+            }
+        }
+        if (!any) {
+            return;
+        }
+        const auto count_from = [&](std::size_t from) {
+            u32 count = 0;
+            for (const auto& last : seen) {
+                count += last[base] > from && at + 1 - last[base] < STRETCH;
+            }
+            return count;
+        };
+        if (count_from(0) < least) {
+            return;
+        }
+        if (found.empty() || at >= found.back().last) {
+            const auto [first, last] = FunctionAt(image, begin, end, at);
+            if (count_from(first) >= least) {
+                found.push_back({first, last, count_from(first)});
+            }
+            return;
+        }
+        found.back().fields = (std::max)(found.back().fields, count_from(found.back().first));
+    };
+    for (std::size_t at = begin; at + 4 <= end; at += 4) {
+        u32 word;
+        std::memcpy(&word, image.data() + at, 4);
+        const u32 base = word >> 5 & 31;
+        const u32 size = word >> 30;
+        if ((word & 0x3F000000) == 0x39000000) { // one general register, unsigned offset
+            use(at, base, "bhwx"[size], (word >> 10 & 0xFFF) << size);
+        } else if ((word & 0x3F800000) == 0x3D000000 && size >= 2) { // one of the others
+            use(at, base, size == 2 ? 's' : 'd', (word >> 10 & 0xFFF) << size);
+        } else if ((word & 0x3A000000) == 0x28000000 && (word >> 23 & 3) == 2) { // a pair
+            const bool vector = (word >> 26 & 1) != 0;
+            const u32 scale = vector ? size + 2 : (size == 2 ? 3u : 2u);
+            const u32 offset = (word >> 15 & 0x7F) << scale;
+            if ((word >> 21 & 1) != 0 || (vector ? size > 1 : size == 3)) {
+                continue; // behind the object, or a kind no field has
+            }
+            const char kind = vector ? (size == 0 ? 's' : 'd') : (size == 2 ? 'x' : 'w');
+            use(at, base, kind, offset);
+            use(at, base, kind, offset + (1u << scale));
+        }
+    }
+    std::stable_sort(found.begin(), found.end(),
+                     [](const User& a, const User& b) { return a.fields > b.fields; });
+    return found;
+}
+
+struct Constant {
+    std::size_t at;      ///< the load
+    std::size_t address; ///< in the image
+    u64 value;
+};
+
+/// The values that [first, last) loads from fixed places of the image: ADRP and a load with the low
+/// bits soon after. The pointers among them are still what the file holds.
+[[nodiscard]] inline std::vector<Constant> Constants(std::span<const u8> image, std::size_t first,
+                                                     std::size_t last) {
+    constexpr std::size_t NEAR_WORDS = 64;
+    std::vector<Constant> found;
+    std::array<std::pair<std::size_t, std::size_t>, 32> pages{}; ///< at + 1, page
+    for (std::size_t at = first; at + 4 <= last; at += 4) {
+        u32 word;
+        std::memcpy(&word, image.data() + at, 4);
+        if ((word & 0x9F000000) == 0x90000000) {
+            const s64 count = static_cast<s64>(static_cast<u64>((word >> 5 & 0x7FFFF) << 2 |
+                                                                (word >> 29 & 3)) << 43) >> 43;
+            pages[word & 31] = {at + 1, static_cast<std::size_t>(
+                                            static_cast<s64>(at & ~std::size_t{0xFFF}) + count * 4096)};
+            continue;
+        }
+        const u32 size = word >> 30;
+        const bool general = (word & 0x3FC00000) == 0x39400000;
+        const bool other = (word & 0x3FC00000) == 0x3D400000 && size >= 2;
+        const auto& [set, page] = pages[word >> 5 & 31];
+        if ((!general && !other) || set == 0 || at + 1 - set > NEAR_WORDS * 4) {
+            continue;
+        }
+        const std::size_t bytes = std::size_t{1} << size;
+        const std::size_t address = page + ((word >> 10 & 0xFFF) << size);
+        if (address + bytes > image.size()) {
+            continue;
+        }
+        Constant constant{at, address, 0};
+        std::memcpy(&constant.value, image.data() + address, bytes);
+        found.push_back(constant);
     }
     return found;
 }
