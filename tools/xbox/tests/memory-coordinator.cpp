@@ -65,14 +65,18 @@ int main() {
     assert(p.relief > 0 && p.relief <= 256 * MiB); // then Permafrost's marks come down
     p = loop.Run(10000, 700);
     assert(p.relief == 912 * MiB && p.low == 512 * MiB); // never below the floor
-    assert(p.high == 768 * MiB && p.urgent == 384 * MiB && p.emergency == 192 * MiB);
-    assert(p.jit_stop == 384 * MiB && p.jit_release == 160 * MiB && p.jit_uncap == p.high);
+    assert(p.urgent == 384 * MiB && p.emergency == 192 * MiB);
+    // All given and still stalling: what is freed comes straight back, so little more than the low
+    // mark asks for is. The JIT waits for as much free memory as ever before it grows again.
+    assert(p.high == 560 * MiB && p.watch == 1024 * MiB);
+    assert(p.jit_stop == 384 * MiB && p.jit_release == 160 * MiB && p.jit_uncap == 768 * MiB);
     // Ordering kept at full relief: texture critical (384) <= urgent < low < high.
     assert(p.urgent <= p.low && p.low < p.high && p.high <= p.watch);
 
     // The stall ends: the yield ends, the relief holds, then eases slowly.
     p = loop.Run(10000, 0); // the smoothed stall takes ~4.5 s to fall from 700 to 8 ms/s
     assert(!p.yield && p.relief == 912 * MiB && p.texture_line == 0);
+    assert(p.high == 768 * MiB); // it frees ahead again
     p = loop.Run(20000, 0);
     assert(p.relief == 912 * MiB);          // still inside the 30 s hold
     p = loop.Run(10000, 0);
@@ -160,7 +164,7 @@ int main() {
         run(1000, 60, 700 * MiB);
         assert(plan.yield && !plan.texture_yield && plan.relief > 0); // at once, no grace
         run(3000, 60, 600 * MiB);
-        assert(plan.low == 512 * MiB && plan.high == 672 * MiB && !plan.texture_yield);
+        assert(plan.low == 512 * MiB && plan.high == 560 * MiB && !plan.texture_yield);
         // The load is over: the marks go back, no texture went.
         run(120000, 0, 560 * MiB);
         assert(!plan.yield && plan.relief == 0 && !plan.texture_yield);

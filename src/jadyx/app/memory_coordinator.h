@@ -71,6 +71,8 @@ public:
         u64 relief_floor_ms{120000};
         /// Free memory goes to a stalled guest before the textures yield.
         bool free_first{};
+        /// How far above the low mark Permafrost frees while it stalls with the whole relief given.
+        u64 stalled_margin{48 * MiB};
         /// free_first: how long the stall must outlast the full relief before the textures yield.
         u64 texture_grace_ms{6000};
     };
@@ -168,7 +170,14 @@ private:
         p.relief = std::min(relief, MaxRelief());
         p.low = config.low - p.relief;
         p.high = std::max(config.high > p.relief ? config.high - p.relief : 0, p.low);
-        p.watch = std::max(config.watch > p.relief ? config.watch - p.relief : 0, p.high);
+        const u64 high_mark = p.high;
+        // The whole relief given and it still stalls: what goes to disk comes straight back (nine
+        // of ten granules, 100 MiB a second, at the end of a session of Tears of the Kingdom that
+        // fell to 8 frames a second). Only as much goes as the low mark needs, and a little more.
+        if (yield && MaxRelief() != 0 && p.relief == MaxRelief()) {
+            p.high = std::min(p.high, p.low + config.stalled_margin);
+        }
+        p.watch = std::max(config.watch > p.relief ? config.watch - p.relief : 0, high_mark);
         p.urgent = std::min(std::max(p.low / 2, 384 * MiB), p.low);
         p.emergency = std::min(std::max(p.low / 4, 192 * MiB), p.urgent);
         // As before: the JIT stops growing where Permafrost turns urgent, gives back below its
@@ -177,7 +186,7 @@ private:
         // would stay so, cleared and compiled again each time it fills.
         p.jit_stop = p.urgent;
         p.jit_release = std::max(p.low * 3 / 16, 160 * MiB);
-        p.jit_uncap = std::max(p.low, std::min(1024 * MiB, p.high));
+        p.jit_uncap = std::max(p.low, std::min(1024 * MiB, high_mark));
         p.yield = yield;
         p.stall_us_per_s = static_cast<u64>(stall);
         if (config.free_first) {

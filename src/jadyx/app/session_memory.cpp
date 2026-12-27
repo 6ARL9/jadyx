@@ -150,11 +150,13 @@ void SessionMemory::RunHostTrim(std::stop_token stop) {
         }
         // Short of memory the passes run back to back while they give memory back. A
         // pass that found little slows down: reading the whole emulated DRAM every
-        // ~1.5 s took a tenth of a core and the cache the guest cores share with it.
+        // ~1.5 s took a tenth of a core and the cache the guest cores share with it. Short of
+        // memory too: Tears of the Kingdom was read at 300 MiB a second, a tenth of its frames,
+        // for the 5 MiB found every ten seconds.
         const bool low = trim_low.load(std::memory_order_relaxed);
         const bool active = last_pass_released >= TRIM_ACTIVE_PASS;
         std::this_thread::sleep_for(
-            std::chrono::milliseconds(low ? (active ? 20 : 100) : active ? 100 : 500));
+            std::chrono::milliseconds(low ? (active ? 20 : 400) : active ? 100 : 500));
     }
 }
 
