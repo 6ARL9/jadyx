@@ -4,6 +4,9 @@
 // SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <atomic>
+#include <chrono>
+
 #include "common/logging.h"
 #include "core/core.h"
 #include "core/core_timing.h"
@@ -44,11 +47,20 @@ namespace Service::HID {
 
 // Updating period for each HID device.
 // Period time is obtained by measuring the number of samples in a second on HW using a homebrew
-// Correct npad_update_ns is 4ms this is overclocked to lower input lag
-constexpr auto npad_update_ns = std::chrono::nanoseconds{1 * 1000 * 1000};    // (1ms, 1000Hz)
+// Of the pads, 4 ms; 1 ms, the default here, lowers the input lag. See SetPadSamplePeriod.
+constexpr u32 DEFAULT_PAD_SAMPLE_MS = 1;
 constexpr auto default_update_ns = std::chrono::nanoseconds{4 * 1000 * 1000}; // (4ms, 1000Hz)
 constexpr auto mouse_keyboard_update_ns = std::chrono::nanoseconds{8 * 1000 * 1000}; // (8ms, 125Hz)
 constexpr auto motion_update_ns = std::chrono::nanoseconds{5 * 1000 * 1000};         // (5ms, 200Hz)
+
+namespace {
+std::atomic<u32> pad_sample_ms{DEFAULT_PAD_SAMPLE_MS};
+} // Anonymous namespace
+
+void SetPadSamplePeriod(u32 milliseconds) {
+    pad_sample_ms.store(milliseconds == 0 ? DEFAULT_PAD_SAMPLE_MS : milliseconds,
+                        std::memory_order_relaxed);
+}
 
 ResourceManager::ResourceManager(Core::System& system_,
                                  std::shared_ptr<HidFirmwareSettings> settings)
@@ -251,7 +263,9 @@ void ResourceManager::InitializeHidCommonSampler() {
     sleep_button->SetAppletResource(applet_resource, &shared_mutex);
     capture_button->SetAppletResource(applet_resource, &shared_mutex);
 
-    system.CoreTiming().ScheduleLoopingEvent(npad_update_ns, npad_update_ns, npad_update_event);
+    const auto pad_period = std::chrono::milliseconds{pad_sample_ms.load(std::memory_order_relaxed)};
+    LOG_INFO(Service_HID, "The game's pads are sampled every {} ms", pad_period.count());
+    system.CoreTiming().ScheduleLoopingEvent(pad_period, pad_period, npad_update_event);
     system.CoreTiming().ScheduleLoopingEvent(default_update_ns, default_update_ns,
                                              default_update_event);
     system.CoreTiming().ScheduleLoopingEvent(mouse_keyboard_update_ns, mouse_keyboard_update_ns,

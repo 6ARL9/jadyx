@@ -202,6 +202,37 @@ void LogWatchedButtons(const PadState& state) {
     }
 }
 
+std::atomic<bool> pad_log{false}; ///< SetPadLog
+
+/// What reaches the game: every press and release with where the sticks are, and the sticks alone
+/// every two seconds while one is pushed.
+void LogPadForGame(const PadState& state, const PadState& applied) {
+    static u32 lines = 0;
+    static std::chrono::steady_clock::time_point last{};
+    if (!pad_log.load(std::memory_order_relaxed) || lines >= 6000) {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    const bool pushed = state.left_x != 0.0f || state.left_y != 0.0f || state.right_x != 0.0f ||
+                        state.right_y != 0.0f;
+    const bool pressed = state.buttons != applied.buttons;
+    if (!pressed && (!pushed || now - last < std::chrono::seconds{2})) {
+        return;
+    }
+    last = now;
+    ++lines;
+    std::string down;
+    for (const auto& [name, button] : BUTTON_NAMES) {
+        if ((state.buttons & Bit(button)) != 0) {
+            down += down.empty() ? "" : "+";
+            down += name;
+        }
+    }
+    LOG_INFO(Input, "Pad for the game: {} | left {:.2f} {:.2f}, right {:.2f} {:.2f}",
+             down.empty() ? "nothing pressed" : down, state.left_x, state.left_y, state.right_x,
+             state.right_y);
+}
+
 /// Sends what changed from `applied` to `state` to one virtual_gamepad port.
 void ApplyPadState(InputCommon::VirtualGamepad& gamepad, std::size_t port, const PadState& state,
                    const PadState& applied) {
@@ -873,6 +904,10 @@ SupportedControllerStyles SupportedStyles(const Core::HID::HIDCore& hid) {
 }
 } // namespace
 
+void SetPadLog(bool enabled) {
+    pad_log.store(enabled, std::memory_order_relaxed);
+}
+
 void ApplyControllerStyleSettings(ConsoleControllerStyle style) {
     auto& players = Settings::values.players.GetValue();
     const bool handheld = style == ConsoleControllerStyle::Handheld;
@@ -1511,6 +1546,7 @@ void GamepadInput::Run(std::stop_token stop) {
         const StylePad styled = MapPadToStyle(
             {state.buttons, state.left_x, state.left_y, state.right_x, state.right_y}, style);
         state = {styled.buttons, styled.left_x, styled.left_y, styled.right_x, styled.right_y};
+        LogPadForGame(state, applied);
         if (state != applied) {
             // Player 1 and the handheld controller both mirror the pad; only one is connected.
             for (const std::size_t port : {PLAYER, HANDHELD_PORT}) {

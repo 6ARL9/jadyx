@@ -115,6 +115,9 @@ struct GameMotion {
 GameMotion LoadGameMotion(u64 program_id);
 bool SaveGameMotion(u64 program_id, const GameMotion& motion);
 
+/// boot.cfg "pad_log=1": the buttons and sticks the game gets go to the log.
+void SetPadLog(bool enabled);
+
 /// Player 1 / handheld settings for `style` (before HIDCore().ReloadInputDevices()). Handheld
 /// connects Eden's handheld controller instead of player 1 and undocks the console, like Eden's
 /// own input settings; Auto starts as a Pro Controller.

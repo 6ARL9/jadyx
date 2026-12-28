@@ -56,6 +56,11 @@ class NpadGcVibrationDevice;
 class NpadVibrationDevice;
 struct HandheldConfig;
 
+/// How often the pads' state is sampled for the game, from the next game on; 0 for the default,
+/// 1 ms. A console takes 4 ms. A game that reads the samples since its last frame (the state holds
+/// the last 16) gets 8 of them at 30 fps on a console, and all 16 at 1 ms.
+void SetPadSamplePeriod(u32 milliseconds);
+
 class ResourceManager {
 
 public:
