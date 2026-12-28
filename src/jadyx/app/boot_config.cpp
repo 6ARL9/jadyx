@@ -541,6 +541,20 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 }
                 continue;
             }
+            if (line.starts_with("wake_distance=")) {
+                const std::string value = line.substr(14);
+                if (value == "0") {
+                    config.wake_distance.clear();
+                    WriteDiag("boot.cfg: creatures wake at the game's own distance");
+                } else if (auto rules = Core::Placement::WakeDistance::Parse(value)) {
+                    config.wake_distance = std::move(*rules);
+                    WriteDiag("boot.cfg: creatures wake at this percent of the game's distance: " +
+                              value);
+                } else {
+                    WriteDiag("boot.cfg: invalid wake_distance (Start_of_name:100-300,... or 0), ignored");
+                }
+                continue;
+            }
             if (line.starts_with("actor_first_px=")) {
                 namespace Actors = FileSys::ActorDistance;
                 const std::string value = line.substr(15);
@@ -639,6 +653,20 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 WriteDiag(std::string{"boot.cfg: a stalled guest gets "} +
                           (config.coordinator_free_first ? "free memory" : "the textures' memory") +
                           " first");
+                continue;
+            }
+            if (line.starts_with("texture_save_idle_s=")) {
+                const std::string_view value = std::string_view{line}.substr(line.find('=') + 1);
+                u32 parsed{};
+                const auto result =
+                    std::from_chars(value.data(), value.data() + value.size(), parsed);
+                if (result.ec == std::errc{} && result.ptr == value.data() + value.size() &&
+                    parsed <= 600U) {
+                    config.texture_save_idle_s = parsed;
+                    WriteDiag("boot.cfg: " + line);
+                } else {
+                    WriteDiag("boot.cfg: IGNORED out of range " + line);
+                }
                 continue;
             }
             if (line.starts_with("texture_idle_s=") || line.starts_with("system_trim_free_mib=")) {

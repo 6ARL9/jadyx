@@ -29,6 +29,7 @@ add_library(core STATIC
     placement_help.cpp
     placement_help.h
     placement_help_task.h
+    wake_distance.h
     launch_params.h
     crypto/aes_util.cpp
     crypto/aes_util.h

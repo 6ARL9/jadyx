@@ -408,7 +408,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     SetRomDiskCacheMiB(config.rom_cache_mib);
     Service::FileSystem::storage_read_pacing.store(config.read_pacing, std::memory_order_relaxed);
     FileSys::ActorDistance::Configure(config.actor_distance);
-    Core::Placement::Configure(config.placement_help);
+    Core::Placement::Configure(config.placement_help, config.wake_distance);
     Loader::SetCodeReferences(config.guest_code_refs);
     Loader::SetDistanceFloor(config.actor_distance_floor);
     Tegra::Texture::SetParallelUnswizzle(config.parallel_unswizzle);
@@ -551,6 +551,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     D3D12::SetTextureAgeByTime(config.texture_age_by_time);
     D3D12::SetTextureEvictByNeed(config.texture_evict_by_need);
     D3D12::SetTextureIdleSeconds(config.texture_idle_s);
+    D3D12::SetTextureSaveIdleSeconds(config.texture_save_idle_s);
     D3D12::SetSystemTrimFreeMib(config.system_trim_free_mib);
     D3D12::SetFrameGenMode(config.frame_gen.value_or(global_graphics.frame_gen ? D3D12::FrameGenMode::Auto
                                                                                 : D3D12::FrameGenMode::Off));

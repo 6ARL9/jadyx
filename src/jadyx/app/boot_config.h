@@ -14,6 +14,7 @@
 #include "core/file_sys/actor_distance.h"
 #include "core/frame_rate_help.h"
 #include "core/hle/kernel/core_lending.h"
+#include "core/wake_distance.h"
 #include "jadyx/app/boot_renderer_decls.h"
 #include "jadyx/input/uwp_input.h"
 #include "jadyx/settings/graphics_settings.h"
@@ -542,6 +543,9 @@ struct BootConfig {
     /// "placement_help=Animal_,...": starts of the names of the kinds of actor that show up by
     /// their distance alone in that game (Core::Placement::Helper). None by default.
     std::vector<std::string> placement_help;
+    /// "wake_distance=Enemy_:150,...": the distance at which the creatures of that game wake up, in
+    /// percent of its own, by the starts of their names (Core::Placement::WakeDistance).
+    std::vector<Core::Placement::WakeRule> wake_distance;
     /// "tiny_reads_exact=1" (VideoCore::SetTinyReadsExact).
     bool tiny_reads_exact{};
     /// "exact_gpu_reads=0|1", over the game's own setting (VideoCore::SetExactGpuReads).
@@ -791,6 +795,9 @@ struct BootConfig {
     /// "texture_idle_s=N" (30-3600, 0 off): clean textures nobody used for N seconds go before
     /// anything is short (D3D12::SetTextureIdleSeconds).
     u32 texture_idle_s{};
+    /// "texture_save_idle_s=N" (3-600, 0 off): images the GPU wrote and nobody used for N seconds are
+    /// saved to the guest's memory and dropped when memory is short (D3D12::SetTextureSaveIdleSeconds).
+    u32 texture_save_idle_s{};
     /// "system_trim_free_mib=N" (0-640): free app memory at which the system empties the working
     /// set; the textures give way before it (D3D12::SetSystemTrimFreeMib).
     u32 system_trim_free_mib{};
