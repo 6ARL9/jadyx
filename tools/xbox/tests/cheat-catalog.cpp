@@ -99,6 +99,15 @@ int main() {
 
         const auto none = ParseCheatDbTitle(json, "FFFFFFFFFFFFFFFF");
         check(none && none->cheats.empty() && none->builds.size() == 2);
+        // Jadyx's own cheats follow the database's: one cheat that parses whole, in its game only.
+        check(OwnCheats("01002B00111A2000", "FFFFFFFFFFFFFFFF").empty());
+        check(OwnCheats("FFFFFFFFFFFFFFFF", "C3CF52BF2B05D731").empty());
+        const std::string joined = "[A]\n04000000 000AA550 1E201000\n" +
+                                   std::string{OwnCheats("01002B00111A2000", "C3CF52BF2B05D731")};
+        const auto own = Core::Memory::TextCheatParser{}.Parse(joined);
+        check(own.size() == 3 && own[1].definition.num_opcodes == 3 && own[2].definition.num_opcodes == 9);
+        check(Core::Memory::CheatName(own[2]).ends_with(")") && Core::Memory::CheatNumbers(own[2]).size() == 1 &&
+              Core::Memory::CheatNumbers(own[2])[0].value == 0 && Core::Memory::CheatNumbers(own[2])[0].width == 4);
         check(!ParseCheatDbTitle(R"({"55EE1A69145DE04E": {"[A]": 5}})", "55EE1A69145DE04E"));
         check(!ParseCheatDbTitle(R"({"55EE1A69145DE04E": {"[A]": "x"})", "55EE1A69145DE04E"));
         check(!ParseCheatDbTitle("404: Not Found", "55EE1A69145DE04E"));

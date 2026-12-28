@@ -189,4 +189,17 @@ std::optional<CheatDbTitle> ParseCheatDbTitle(std::string_view json, std::string
     return title;
 }
 
+std::string_view OwnCheats(std::string_view title_id, std::string_view build_id) {
+    // Age of Calamity 1.0.0: after running for a while the character breaks into a dash. What the
+    // game seems to count until then (the database's "Quick Dash" fills that value up) stays at zero.
+    if (title_id == "01002B00111A2000" && build_id == "C3CF52BF2B05D731") {
+        return "\n[Correr a velocidad normal (sin el impulso autom\xC3\xA1tico)]\n"
+               "580F0000 0251B618\n"
+               "580F1000 00000138\n"
+               "780F0000 00000128\n"
+               "640F0000 00000000 00000000\n";
+    }
+    return {};
+}
+
 } // namespace Jadyx::Cheats

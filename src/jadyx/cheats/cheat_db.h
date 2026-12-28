@@ -31,4 +31,8 @@ struct CheatDbTitle {
 /// when the text is not such a file.
 std::optional<CheatDbTitle> ParseCheatDbTitle(std::string_view json, std::string_view build_id);
 
+/// Jadyx's own cheats for a build of a game, as the text of a cheats file; they are listed after the
+/// database's. Empty for any other game.
+std::string_view OwnCheats(std::string_view title_id, std::string_view build_id);
+
 } // namespace Jadyx::Cheats

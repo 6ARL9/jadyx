@@ -67,6 +67,7 @@ void Run(std::shared_ptr<CheatSession::Shared> shared, CheatGame game, std::file
             for (auto& credit : title->credits)
                 if (std::find(result.credits.begin(), result.credits.end(), credit) == result.credits.end())
                     result.credits.push_back(std::move(credit));
+            if (category == CheatCategory::Gameplay) title->cheats += OwnCheats(title_id, build_id);
             if (!title->cheats.empty() && !InstallDbCheats(title_dir, category, game.build_id, title->cheats))
                 LOG_WARNING(Frontend, "Cheats database: could not write the cheats of {}", title_id);
         }
