@@ -298,7 +298,7 @@ void Owner::ReleaseLoaded() {
 bool Owner::DropUnused() {
     // Long enough to have been through what the game usually runs: a visit to its title screen
     // would leave next to nothing, all of it to compile again while playing.
-    constexpr auto shortest = std::chrono::minutes{10};
+    constexpr auto shortest = std::chrono::minutes{5};
     auto& p = profile;
     const auto started = std::exchange(warmed_at, std::nullopt); // once per session
     if (!started || std::chrono::steady_clock::now() - *started < shortest || p.loaded.empty() ||
