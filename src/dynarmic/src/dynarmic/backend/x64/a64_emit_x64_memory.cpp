@@ -585,6 +585,25 @@ void A64EmitX64::EmitReadWithEntry(A64EmitContext& ctx, IR::Inst* inst) {
     const void* const routine = WholeAccess(false, bitsize, vaddr.getIdx(), value_idx);
     SharedLabel other = ctx.GenSharedLabel(), end = ctx.GenSharedLabel();
 
+    if constexpr (bitsize == 32 || bitsize == 64) {
+        if (ctx.IsVectorLoad(inst)) {
+            const Xbyak::Xmm result = ctx.reg_alloc.ScratchXmm(code);
+            code.test(entry, entry);
+            code.jz(*other, code.T_NEAR);
+            EmitVectorLoad<bitsize>(code, result, entry + vaddr);
+            code.L(*end);
+
+            ctx.deferred_emits.emplace_back([=, this] {
+                code.L(*other);
+                code.call(routine);
+                EmitVectorFromGpr<bitsize>(code, result, value_idx);
+                code.jmp(*end, code.T_NEAR);
+            });
+            ctx.reg_alloc.DefineValue(code, inst, result);
+            return;
+        }
+    }
+
     code.test(entry, entry);
     code.jz(*other, code.T_NEAR);
     EmitReadMemoryMov<bitsize>(code, value_idx, entry + vaddr, false);

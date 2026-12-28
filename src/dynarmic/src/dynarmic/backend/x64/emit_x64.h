@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <memory>
@@ -72,6 +73,13 @@ struct EmitContext {
     boost::container::stable_vector<Xbyak::Label>& shared_labels;
     /// See A64::UserConfig::scalars_in_vector_registers.
     bool scalars_in_xmm = false;
+    /// Loads whose value only goes to the lowest element of an emulated vector register: they leave
+    /// it in a host one, with zeros above.
+    std::vector<const IR::Inst*> vector_loads;
+
+    [[nodiscard]] bool IsVectorLoad(const IR::Inst* inst) const noexcept {
+        return std::find(vector_loads.begin(), vector_loads.end(), inst) != vector_loads.end();
+    }
 };
 
 class EmitX64 {

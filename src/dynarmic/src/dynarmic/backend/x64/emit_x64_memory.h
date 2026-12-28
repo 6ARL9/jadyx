@@ -330,6 +330,27 @@ const void* EmitReadMemoryMov(BlockOfCode& code, int value_idx, const Xbyak::Reg
     }
 }
 
+/// A plain load of 32 or 64 bits into the lowest element of a vector register, zeros above.
+template<std::size_t bitsize>
+void EmitVectorLoad(BlockOfCode& code, const Xbyak::Xmm& result, const Xbyak::RegExp& addr) {
+    static_assert(bitsize == 32 || bitsize == 64);
+    if constexpr (bitsize == 32) {
+        code.movss(result, code.dword[addr]);
+    } else {
+        code.movsd(result, code.qword[addr]);
+    }
+}
+
+/// The same from the general register the slower ways to memory leave it in.
+template<std::size_t bitsize>
+void EmitVectorFromGpr(BlockOfCode& code, const Xbyak::Xmm& result, int value_idx) {
+    if constexpr (bitsize == 32) {
+        code.movd(result, Xbyak::Reg32{value_idx});
+    } else {
+        code.movq(result, Xbyak::Reg64{value_idx});
+    }
+}
+
 template<std::size_t bitsize>
 const void* EmitWriteMemoryMov(BlockOfCode& code, const Xbyak::RegExp& addr, int value_idx, bool ordered) {
     if (ordered) {

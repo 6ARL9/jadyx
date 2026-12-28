@@ -93,6 +93,28 @@ void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
     SharedLabel abort = ctx.GenSharedLabel(), end = ctx.GenSharedLabel();
     const bool expects = !fastmem_marker && ExpectsEntry(ordered, inst);
 
+    // Where it is on its way to an emulated vector register, straight into a host one. The slower
+    // ways leave it in the general register all the same.
+    constexpr bool can_be_vector = bitsize == 32 || bitsize == 64;
+    const bool to_vector = can_be_vector && !fastmem_marker && !ordered && ctx.IsVectorLoad(inst);
+    const Xbyak::Xmm vector = to_vector ? ctx.reg_alloc.ScratchXmm(code) : Xbyak::Xmm{0};
+    const auto load = [this, to_vector, vector, value_idx](const Xbyak::RegExp& addr, bool as_ordered) {
+        if constexpr (can_be_vector) {
+            if (to_vector) {
+                EmitVectorLoad<bitsize>(code, vector, addr);
+                return;
+            }
+        }
+        EmitReadMemoryMov<bitsize>(code, value_idx, addr, as_ordered);
+    };
+    const auto called = [this, to_vector, vector, value_idx] {
+        if constexpr (can_be_vector) {
+            if (to_vector) {
+                EmitVectorFromGpr<bitsize>(code, vector, value_idx);
+            }
+        }
+    };
+
     if (fastmem_marker) {
         // Use fastmem
         bool require_abort_handling = false;
@@ -119,14 +141,16 @@ void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
     } else if (const void* thunk = PageTableThunk(ordered, expects, false, bitsize, vaddr.getIdx(), value_idx)) {
         // Shared lookup: a 5 byte call instead of ~85 bytes of lookup and fallback in each block.
         code.call(thunk);
+        called();
     } else if (const void* const routine = ShortFormThunk(ordered, false, bitsize, vaddr.getIdx(), value_idx)) {
         const Xbyak::Reg64 tmp = bitsize == 128 ? ctx.reg_alloc.ScratchGpr(code) : Xbyak::Reg64{value_idx};
         const auto src_ptr = EmitShortLookup(bitsize, *abort, vaddr, tmp, false, expects);
-        EmitReadMemoryMov<bitsize>(code, value_idx, src_ptr, false);
+        load(src_ptr, false);
 
         ctx.deferred_emits.emplace_back([=, this] {
             code.L(*abort);
             code.call(routine);
+            called();
             code.jmp(*end);
         });
     } else {
@@ -135,19 +159,20 @@ void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
         SharedLabel other = expects ? ctx.GenSharedLabel() : nullptr;
         Xbyak::Reg64 page;
         const auto src_ptr = EmitVAddrLookup(code, ctx, bitsize, *abort, vaddr, false, other, &page);
-        EmitReadMemoryMov<bitsize>(code, value_idx, src_ptr, ordered);
+        load(src_ptr, ordered);
 
         ctx.deferred_emits.emplace_back([=, this, &ctx] {
             // First: the check for a misaligned address falls through to here.
             code.L(*abort);
             code.call(wrapped_fn);
+            called();
             EmitCheckMemoryAbort(ctx, inst, end);
             code.jmp(*end, code.T_NEAR);
             if (expects) {
                 code.L(*other);
                 code.test(page, page);
                 code.jz(*abort, code.T_NEAR);
-                EmitReadMemoryMov<bitsize>(code, value_idx, page + vaddr, false);
+                load(page + vaddr, false);
                 code.jmp(*end, code.T_NEAR);
             }
         });
@@ -156,6 +181,8 @@ void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
 
     if constexpr (bitsize == 128) {
         ctx.reg_alloc.DefineValue(code, inst, Xbyak::Xmm{value_idx});
+    } else if (to_vector) {
+        ctx.reg_alloc.DefineValue(code, inst, vector);
     } else {
         ctx.reg_alloc.DefineValue(code, inst, Xbyak::Reg64{value_idx});
     }

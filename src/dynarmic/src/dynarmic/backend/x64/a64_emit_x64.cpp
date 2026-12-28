@@ -80,6 +80,31 @@ A64EmitX64::A64EmitX64(BlockOfCode& code, A64::UserConfig conf, A64EmitX64Hooks 
 
 A64EmitX64::~A64EmitX64() = default;
 
+namespace {
+/// See EmitContext::vector_loads.
+void FindVectorLoads(A64EmitContext& ctx) {
+    for (const IR::Inst& inst : ctx.block.instructions) {
+        if (inst.GetOpcode() != IR::Opcode::ZeroExtendLongToQuad || inst.GetArg(0).IsImmediate()) {
+            continue;
+        }
+        const IR::Inst* load = inst.GetArg(0).GetInst();
+        const bool word = load->GetOpcode() == IR::Opcode::ZeroExtendWordToLong;
+        if (word) {
+            if (load->UseCount() != 1 || load->GetArg(0).IsImmediate()) {
+                continue;
+            }
+            load = load->GetArg(0).GetInst();
+        }
+        const IR::Opcode opcode = load->GetOpcode();
+        if (load->UseCount() == 1 &&
+            (word ? opcode == IR::Opcode::A64ReadMemory32 || opcode == IR::Opcode::A64ReadWithEntry32
+                  : opcode == IR::Opcode::A64ReadMemory64 || opcode == IR::Opcode::A64ReadWithEntry64)) {
+            ctx.vector_loads.push_back(load);
+        }
+    }
+}
+} // Anonymous namespace
+
 A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block, bool unused) noexcept {
     if (conf.very_verbose_debugging_output) [[unlikely]] {
         std::puts(IR::DumpBlock(block).c_str());
@@ -100,6 +125,9 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block, bool unused) noex
 
     A64EmitContext ctx{conf, reg_alloc, block, shared_labels};
     ctx.scalars_in_xmm = conf.scalars_in_vector_registers && code.HasHostFeature(HostFeature::SSE41);
+    if (ctx.scalars_in_xmm) {
+        FindVectorLoads(ctx);
+    }
 
     // Start emitting.
     const bool count_bytes = JitProfile::enabled.load(std::memory_order_relaxed);
