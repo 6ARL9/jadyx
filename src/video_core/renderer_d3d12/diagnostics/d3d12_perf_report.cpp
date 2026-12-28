@@ -1130,6 +1130,23 @@ void RendererD3D12::ReportPerfWindow(u32 frames, double total_ms) {
                  Ms(delta, Counter::QueryBlockingWaitUs),
                  query_waits != 0 ? Ms(delta, Counter::QueryBlockingWaitUs) / query_waits : 0.0);
     }
+    {
+        const auto get = [&](Counter counter) { return VideoCore::Perf::Get(delta, counter); };
+        const auto kib = [&](Counter counter) { return get(counter) / 1024; };
+        LOG_INFO(Render,
+                 "D3D12 buffers brought up to date for draws: constants {} times ({} copies, {} KiB), "
+                 "storage {} ({}, {} KiB), others {} ({}, {} KiB), written by the commands {} | constants not streamed: {} too "
+                 "large, {} hardly changing, {} with bytes of the GPU, {} with others in their page; "
+                 "{} streamed next to such bytes",
+                 get(Counter::UniformUploads), get(Counter::UniformUploadCopies),
+                 kib(Counter::UniformUploadBytes), get(Counter::StorageUploads),
+                 get(Counter::StorageUploadCopies), kib(Counter::StorageUploadBytes),
+                 get(Counter::OtherUploads), get(Counter::OtherUploadCopies),
+                 kib(Counter::OtherUploadBytes), get(Counter::InlineUploads),
+                 get(Counter::UniformsLarge),
+                 get(Counter::UniformsCached), get(Counter::UniformsGpuBytes),
+                 get(Counter::UniformsGpuPage), get(Counter::UniformsExact));
+    }
     if (const u64 decodes = VideoCore::Perf::Get(delta, Counter::VideoDecodes),
         vic = VideoCore::Perf::Get(delta, Counter::VicFrames),
         vic_empty = VideoCore::Perf::Get(delta, Counter::VicNoFrame);

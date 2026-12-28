@@ -1488,10 +1488,25 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
     if constexpr (requires { runtime.UniformNeedsPadding(size); }) {
         needs_padding = runtime.UniformNeedsPadding(size);
     }
-    const bool use_fast_buffer = needs_alignment_stream
-        || (has_host_buffer
-            && (size <= channel_state->uniform_buffer_skip_cache_size || needs_padding)
-            && !memory_tracker.IsRegionGpuModified(device_addr, size));
+    const bool small_enough = size <= channel_state->uniform_buffer_skip_cache_size || needs_padding;
+    bool use_fast_buffer = needs_alignment_stream || (has_host_buffer && small_enough);
+    if (use_fast_buffer && !needs_alignment_stream &&
+        memory_tracker.IsRegionGpuModified(device_addr, size)) {
+        // The tracker answers for whole pages. Guest memory holds the constants unless the GPU
+        // wrote some of these bytes: with others of the page alone, a game that updates its
+        // constants before every draw had them copied into the buffer each time, between two
+        // transitions that wait for the draws before.
+        using VideoCore::Perf::Counter;
+        const bool holds_gpu_bytes = IsRegionGpuModified(device_addr, size);
+        use_fast_buffer = !holds_gpu_bytes && VideoCore::ExactUniformBuffers();
+        VideoCore::Perf::Add(use_fast_buffer   ? Counter::UniformsExact
+                             : holds_gpu_bytes ? Counter::UniformsGpuBytes
+                                               : Counter::UniformsGpuPage, 1);
+    } else if (has_host_buffer && !use_fast_buffer) {
+        VideoCore::Perf::Add(size > DEFAULT_SKIP_CACHE_SIZE ? VideoCore::Perf::Counter::UniformsLarge
+                                                            : VideoCore::Perf::Counter::UniformsCached,
+                             1);
+    }
     if (use_fast_buffer) {
         if constexpr (IS_OPENGL) {
             if (runtime.HasFastBufferSubData()) {
@@ -2489,6 +2504,20 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
     if (total_size_bytes == 0) {
         return true;
     }
+    {
+        using VideoCore::Perf::Counter;
+        const bool uniform = geo_role == GeoHunt::Role::Uniform;
+        const bool storage = geo_role == GeoHunt::Role::Storage;
+        VideoCore::Perf::Add(uniform   ? Counter::UniformUploads
+                             : storage ? Counter::StorageUploads
+                                       : Counter::OtherUploads, 1);
+        VideoCore::Perf::Add(uniform   ? Counter::UniformUploadCopies
+                             : storage ? Counter::StorageUploadCopies
+                                       : Counter::OtherUploadCopies, upload_copies.size());
+        VideoCore::Perf::Add(uniform   ? Counter::UniformUploadBytes
+                             : storage ? Counter::StorageUploadBytes
+                                       : Counter::OtherUploadBytes, total_size_bytes);
+    }
     const std::span<BufferCopy> copies_span(upload_copies.data(), upload_copies.size());
     UploadMemory(buffer, total_size_bytes, largest_copy, copies_span);
     any_buffer_uploaded = true;
@@ -2832,7 +2861,13 @@ bool BufferCache<P>::InlineMemory(DAddr dest_address, size_t copy_size,
     if (!IsRegionGpuModified(aligned_start, aligned_end - aligned_start)) {
         return false;
     }
+    if (VideoCore::ExactUniformBuffers() && !IsRegionGpuModified(dest_address, copy_size)) {
+        // Only others of its pages: as any write of the CPU there (WriteMemory, the caller's next
+        // step), it waits for what reads it. See BindHostGraphicsUniformBuffer.
+        return false;
+    }
 
+    VideoCore::Perf::Add(VideoCore::Perf::Counter::InlineUploads, 1);
     InlineMemoryImplementation(dest_address, copy_size, inlined_buffer);
 
     return true;

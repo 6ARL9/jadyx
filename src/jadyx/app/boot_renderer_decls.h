@@ -15,6 +15,10 @@ namespace VideoCore {
 class RendererBase;
 }
 
+namespace Service::HID {
+void SetPadSamplePeriod(u32 milliseconds); // hid_core/resource_manager.h
+}
+
 namespace D3D12 {
 // renderer_d3d12.h; its includes need Mesa's headers, which only video_core sees.
 void SetTracedFrame(u32 frame, u32 count);

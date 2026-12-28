@@ -25,6 +25,7 @@ public:
     virtual void Work(GpuSteps::Kind kind, ID3D12Resource* target) = 0;
     /// Other render targets were bound.
     virtual void TargetsSet() = 0;
+    virtual void Barriers(UINT count, const D3D12_RESOURCE_BARRIER* barriers) = 0;
 
 protected:
     ~StepObserver() = default;
@@ -104,6 +105,9 @@ public:
             }
         }
         NoteWork(GpuSteps::Kind::Barrier, nullptr);
+        if (steps) {
+            steps->Barriers(count, barriers);
+        }
         Array("ResourceBarrier", barriers, count,
               [count](List* list, const D3D12_RESOURCE_BARRIER* copy) {
                   list->ResourceBarrier(count, copy);

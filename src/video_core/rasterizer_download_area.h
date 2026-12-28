@@ -53,6 +53,19 @@ inline void SetGuestLockSpinUs(u32 microseconds) {
     guest_lock_spin_us.store(microseconds, std::memory_order_relaxed);
 }
 
+/// boot.cfg "uniform_exact=1": a draw's constants next to bytes the GPU wrote, but free of them, are
+/// still streamed from guest memory instead of brought up to date in their buffer before the draw,
+/// and what the commands write next to such bytes waits for the draw that reads it.
+inline std::atomic<bool> exact_uniform_buffers{false};
+
+inline bool ExactUniformBuffers() {
+    return exact_uniform_buffers.load(std::memory_order_relaxed);
+}
+
+inline void SetExactUniformBuffers(bool enabled) {
+    exact_uniform_buffers.store(enabled, std::memory_order_relaxed);
+}
+
 /// boot.cfg "download_slices=1": the fence thread lands the GPU's buffer writes in guest memory
 /// DOWNLOAD_SLICE_BYTES at a time and lets the cache locks go between slices. Each fence downloads
 /// every buffer range the GPU wrote; Bayonetta 3 writes 10-15 MiB a frame while playing, and

@@ -803,6 +803,14 @@ struct BootConfig {
     /// "gpu_hot_spots=N": N bursts of a second, spread over the heavy frames of the session, in
     /// which the GPU thread is sampled 1000 times a second; the stacks go to the log.
     u32 gpu_hot_spots{};
+    /// "pad_sample_ms=N" (1-16, 0 the default): how often the game's pads are sampled for it
+    /// (Service::HID::SetPadSamplePeriod).
+    u32 pad_sample_ms{};
+    /// "pad_log=1": the buttons and sticks the game gets go to the log (Jadyx::SetPadLog).
+    bool pad_log{};
+    /// "uniform_exact=1": constants next to bytes the GPU wrote are still streamed
+    /// (VideoCore::SetExactUniformBuffers).
+    bool uniform_exact{};
     /// "gpu_steps=N[,ms]": up to N single frames of the session, taken apart and only while a frame
     /// costs the GPU `ms` or more, are timed step by step on the GPU and go to the log
     /// (D3D12::SetGpuSteps). No other frame is touched.

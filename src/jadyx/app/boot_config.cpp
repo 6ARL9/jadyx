@@ -750,6 +750,22 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 WriteDiag("boot.cfg: " + line);
                 continue;
             }
+            if (line.starts_with("pad_sample_ms=")) {
+                config.pad_sample_ms = (std::min)(
+                    static_cast<u32>(std::strtoul(line.c_str() + 14, nullptr, 10)), 16u);
+                WriteDiag("boot.cfg: " + line);
+                continue;
+            }
+            if (line == "pad_log=0" || line == "pad_log=1") {
+                config.pad_log = line.back() == '1';
+                WriteDiag("boot.cfg: " + line);
+                continue;
+            }
+            if (line == "uniform_exact=0" || line == "uniform_exact=1") {
+                config.uniform_exact = line.back() == '1';
+                WriteDiag("boot.cfg: " + line);
+                continue;
+            }
             if (line == "memory_census=0" || line == "memory_census=1") {
                 config.memory_census = line.back() == '1';
                 WriteDiag("boot.cfg: " + line);

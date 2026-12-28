@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <vector>
 
 #include "video_core/renderer_d3d12/d3d12_command_stream.h"
@@ -40,6 +41,7 @@ public:
     }
 
     void Work(GpuSteps::Kind kind, ID3D12Resource* target) override;
+    void Barriers(UINT count, const D3D12_RESOURCE_BARRIER* barriers) override;
     void TargetsSet() override {
         pass = {};
         shader = 0;
@@ -58,6 +60,10 @@ private:
     ComPtr<ID3D12Resource> readback;
     const u64* data{};
     std::vector<GpuSteps::Step> steps;
+    /// Of the frame's barriers: a buffer to be copied into, back from it, of its writes by shaders,
+    /// others of buffers, and those of images.
+    enum BarrierKind : u32 { ToCopy, FromCopy, ShaderWrites, OtherBuffer, OfImage, BARRIER_KINDS };
+    std::array<u32, BARRIER_KINDS> barrier_kinds{};
     GpuSteps::Pass pass{};
     u64 shader{};
     u64 compute_shader{};

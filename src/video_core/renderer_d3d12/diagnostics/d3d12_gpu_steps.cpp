@@ -80,6 +80,30 @@ void GpuStepTimer::Work(GpuSteps::Kind kind, ID3D12Resource* target) {
     steps.push_back(step);
 }
 
+void GpuStepTimer::Barriers(UINT count, const D3D12_RESOURCE_BARRIER* barriers) {
+    if (state != State::Recording) {
+        return;
+    }
+    for (UINT i = 0; i < count; ++i) {
+        const D3D12_RESOURCE_BARRIER& barrier = barriers[i];
+        const bool transition = barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        ID3D12Resource* const resource = transition ? barrier.Transition.pResource
+                                         : barrier.Type == D3D12_RESOURCE_BARRIER_TYPE_UAV
+                                             ? barrier.UAV.pResource
+                                             : nullptr;
+        const bool buffer = resource != nullptr &&
+                            resource->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
+        const auto shader_writes = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        ++barrier_kinds[!buffer        ? OfImage
+                        : !transition ? ShaderWrites
+                        : barrier.Transition.StateAfter == D3D12_RESOURCE_STATE_COPY_DEST ? ToCopy
+                        : barrier.Transition.StateBefore == D3D12_RESOURCE_STATE_COPY_DEST ? FromCopy
+                        : barrier.Transition.StateAfter == shader_writes ||
+                                barrier.Transition.StateBefore == shader_writes ? ShaderWrites
+                                                                                : OtherBuffer];
+    }
+}
+
 void GpuStepTimer::ListEnds() {
     Work(GpuSteps::Kind::Between, nullptr);
 }
@@ -113,6 +137,7 @@ void GpuStepTimer::Tick() {
             return;
         }
         steps.clear();
+        barrier_kinds = {};
         full = false;
         pass = {};
         shader = compute_shader = 0;
@@ -155,6 +180,10 @@ void GpuStepTimer::Report() {
     for (const std::string& line : GpuSteps::Describe(steps, times)) {
         LOG_INFO(Render, "D3D12 GPU steps, frame {}: {}", taken, line);
     }
+    LOG_INFO(Render, "D3D12 GPU steps, frame {}: barriers of buffers: {} to copy into, {} back from it, "
+             "{} of shader writes, {} others; of images: {}", taken, barrier_kinds[ToCopy],
+             barrier_kinds[FromCopy], barrier_kinds[ShaderWrites], barrier_kinds[OtherBuffer],
+             barrier_kinds[OfImage]);
 }
 
 } // namespace D3D12

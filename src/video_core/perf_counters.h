@@ -330,6 +330,21 @@ enum class Counter : size_t {
     BufferLandSlices,       ///< download_slices: times it let the cache locks go between slices
     BufferDownloadBytes,    ///< GPU buffer writes queued for download at fences
     BufferDownloadSkippedBytes, ///< buffer_downloads=read: GPU writes left on the GPU (unread pages)
+    UniformUploads,         ///< copies into the buffers a draw's constants are read from: how many
+    UniformUploadCopies,    ///< and of how many pieces
+    UniformUploadBytes,
+    StorageUploads,         ///< the same into its storage buffers
+    StorageUploadCopies,
+    StorageUploadBytes,
+    OtherUploads,           ///< and into everything else (vertices, indices, compute, DMA)
+    OtherUploadCopies,
+    OtherUploadBytes,
+    InlineUploads,          ///< writes of the command stream copied into a buffer at once
+    UniformsLarge,          ///< constants read from their buffer: too many to stream
+    UniformsCached,         ///< ...because they hardly ever change
+    UniformsGpuBytes,       ///< ...because the GPU wrote some of them
+    UniformsGpuPage,        ///< ...because the GPU wrote others in their page
+    UniformsExact,          ///< streamed although it did (uniform_exact)
     SampledFrames,          ///< frames whose phases were timed (gpu_profile_every)
     SampledDraws,           ///< and what they drew
     SampledFrameUs,         ///< and how long they took
