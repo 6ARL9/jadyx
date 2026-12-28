@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 #include "common/common_types.h"
 #include "core/memory/cheat_text.h"
@@ -151,6 +152,8 @@ public:
     }
 
 private:
+    /// What a cheat that writes to Loader::RunSpeed::SWITCH does.
+    void WriteRunSpeed(u32 percent);
     bool IsAddressInRange(VAddr address) const;
     /// The game's code: its main module and the code region the others are in.
     bool IsCodeAddress(VAddr address) const;
@@ -162,6 +165,7 @@ private:
     CheatWrites& writes;
     CheatValues values;
     const DmntCheatVm* vm{};
+    std::optional<u64> run_speed_cheat; ///< the one whose speed counts, until the list changes
     mutable Kernel::KProcess* cached_process{};
     mutable u64 cached_process_id{};
 };

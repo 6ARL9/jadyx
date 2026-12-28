@@ -31,6 +31,7 @@
 #include "core/hle/kernel/k_thread.h"
 #include "core/loader/code_references.h"
 #include "core/loader/distance_floor.h"
+#include "core/loader/run_speed.h"
 #include "core/loader/nso.h"
 #include "core/memory.h"
 
@@ -305,6 +306,31 @@ void ApplyDistanceFloor(Kernel::CodeSet& codeset, const NSOHeader& header, std::
     LOG_INFO(Loader, "Distance floor: {} from {} of {} reads of the game's factor, {} bytes of room:{}",
              floor, result.patched, result.reads, room, places);
 }
+
+/// See run_speed.h. Changes nothing the game runs: the cheats that use it are off by default.
+void PrepareRunSpeed(Kernel::CodeSet& codeset, const NSOHeader& header, std::size_t code_end) {
+    constexpr std::array<u8, 8> GAME_BUILD{0xC3, 0xCF, 0x52, 0xBF, 0x2B, 0x05, 0xD7, 0x31};
+    RunSpeed::Current::Set(std::nullopt);
+    if (!std::equal(GAME_BUILD.begin(), GAME_BUILD.end(), header.build_id.begin())) {
+        return;
+    }
+    const auto& code = codeset.CodeSegment();
+    const std::size_t room = code.offset + code.size - code_end;
+    const std::span<u8> image{codeset.memory.data(), codeset.memory.size()};
+    const auto found = RunSpeed::Find(image, code.offset, code_end);
+    std::string list;
+    for (std::size_t i = 0; i < (std::min<std::size_t>)(found.size(), 8); ++i) {
+        list += fmt::format(" {:#x}", found[i]);
+    }
+    const auto first = RunSpeed::Choose(found);
+    const auto places = first ? RunSpeed::Prepare(image, code_end, room, *first) : std::nullopt;
+    RunSpeed::Current::Set(places);
+    LOG_INFO(Loader, "Run speed: {} places like the game's:{}; {} ({} bytes of room)", found.size(), list,
+             places ? fmt::format("ready at {:#x}", *first)
+             : first ? std::string{"no room to use them"}
+                     : std::string{"not known which, left alone"},
+             room);
+}
 } // Anonymous namespace
 
 void SetDistanceFloor(f32 floor) {
@@ -511,8 +537,10 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
 
     if (name == "main" && load_into_process) {
         LogCodeReferences(codeset);
-        ApplyDistanceFloor(codeset, nso_header,
-                           module_start + nso_header.segments[0].location + nso_header.segments[0].size);
+        const std::size_t code_end =
+            module_start + nso_header.segments[0].location + nso_header.segments[0].size;
+        ApplyDistanceFloor(codeset, nso_header, code_end);
+        PrepareRunSpeed(codeset, nso_header, code_end);
     }
 
     // Load codeset for current process

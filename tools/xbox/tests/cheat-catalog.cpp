@@ -3,6 +3,7 @@
 // Build with src/core/memory/cheat_text.cpp and src/jadyx/cheats/cheat_db.cpp.
 #include <cstdio>
 #include <cstdlib>
+#include "core/loader/run_speed.h"
 #include "jadyx/cheats/cheat_catalog.h"
 #include "jadyx/cheats/cheat_db.h"
 
@@ -105,9 +106,17 @@ int main() {
         const std::string joined = "[A]\n04000000 000AA550 1E201000\n" +
                                    std::string{OwnCheats("01002B00111A2000", "C3CF52BF2B05D731")};
         const auto own = Core::Memory::TextCheatParser{}.Parse(joined);
-        check(own.size() == 3 && own[1].definition.num_opcodes == 3 && own[2].definition.num_opcodes == 9);
-        check(Core::Memory::CheatName(own[2]).ends_with(")") && Core::Memory::CheatNumbers(own[2]).size() == 1 &&
-              Core::Memory::CheatNumbers(own[2])[0].value == 0 && Core::Memory::CheatNumbers(own[2])[0].width == 4);
+        check(own.size() == 5);
+        for (const auto& [index, percent] : {std::pair{2, 87u}, {3, 75u}, {4, 62u}}) {
+            const auto numbers = Core::Memory::CheatNumbers(own[index]);
+            check(own[index].definition.num_opcodes == 3 && numbers.size() == 1 &&
+                  numbers[0].value == percent && numbers[0].width == 4 &&
+                  Core::Memory::CheatName(own[index]).ends_with("(activa solo una)"));
+            // The address the engine looks for, from the program's start.
+            const auto& words = own[index].definition.opcodes;
+            check(((u64{words[0]} & 0xFF) << 32 | words[1]) == Loader::RunSpeed::SWITCH &&
+                  words[0] >> 8 == 0x040000);
+        }
         check(!ParseCheatDbTitle(R"({"55EE1A69145DE04E": {"[A]": 5}})", "55EE1A69145DE04E"));
         check(!ParseCheatDbTitle(R"({"55EE1A69145DE04E": {"[A]": "x"})", "55EE1A69145DE04E"));
         check(!ParseCheatDbTitle("404: Not Found", "55EE1A69145DE04E"));

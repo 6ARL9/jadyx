@@ -1187,6 +1187,7 @@ add_library(core STATIC
     loader/nro.h
     loader/code_references.h
     loader/distance_floor.h
+    loader/run_speed.h
     loader/nso.cpp
     loader/nso.h
     loader/nsp.cpp

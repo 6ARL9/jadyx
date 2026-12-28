@@ -24,6 +24,7 @@
 #include "core/hle/kernel/svc_types.h"
 #include "core/hle/service/hid/hid_server.h"
 #include "core/hle/service/sm/sm.h"
+#include "core/loader/run_speed.h"
 #include "core/memory.h"
 #include "core/memory/cheat_engine.h"
 #include "hid_core/resource_manager.h"
@@ -97,7 +98,33 @@ void StandardVmCallbacks::MemoryReadUnsafe(VAddr address, void* data, u64 size) 
     process->GetMemory().ReadBlock(address, data, size);
 }
 
+void StandardVmCallbacks::WriteRunSpeed(u32 percent) {
+    // Of several cheats that ask for a speed the first one counts, or the code would change back and
+    // forth at every tick.
+    const u64 cheat = vm != nullptr ? vm->CurrentCheat() : 0;
+    if (run_speed_cheat && *run_speed_cheat != cheat) {
+        return;
+    }
+    const auto places = ::Loader::RunSpeed::Current::Get();
+    if (!run_speed_cheat) {
+        run_speed_cheat = cheat;
+        LOG_INFO(CheatEngine, "Run speed: {} % {}", percent,
+                 places ? "asked for" : "asked for, but this game's places are not known");
+    }
+    if (places) {
+        for (const auto& [at, word] : ::Loader::RunSpeed::Words(*places, percent)) {
+            MemoryWriteUnsafe(metadata.main_nso_extents.base + at, &word, sizeof(word));
+        }
+    }
+}
+
 void StandardVmCallbacks::MemoryWriteUnsafe(VAddr address, const void* data, u64 size) {
+    if (address == metadata.main_nso_extents.base + ::Loader::RunSpeed::SWITCH && size == sizeof(u32)) {
+        u32 percent;
+        std::memcpy(&percent, data, sizeof(percent));
+        WriteRunSpeed(percent);
+        return;
+    }
     auto* const process = this->GetProcess();
 
     // Skip invalid memory write address
@@ -153,6 +180,7 @@ CheatWrites::Result StandardVmCallbacks::RestoreWrites() {
 }
 
 CheatValues::Result StandardVmCallbacks::TurnOffAllBut(const std::vector<CheatEntry>& next) {
+    run_speed_cheat.reset();
     auto* const process = this->GetProcess();
     if (process == nullptr || values.Empty()) {
         return {};
