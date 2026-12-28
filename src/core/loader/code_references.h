@@ -357,6 +357,88 @@ struct User {
     return found;
 }
 
+/// Where the program calls a function of another module: the few instructions that jump to it.
+struct Import {
+    std::size_t at; ///< of that stub in the image, what its callers branch to
+    std::string_view name;
+};
+
+/// The imports whose name contains `text`, from the program's own tables (the MOD0 header, then the
+/// dynamic section, the symbols and the PLT's relocations), and their stubs in [begin, end).
+[[nodiscard]] inline std::vector<Import> Imports(std::span<const u8> image, std::size_t begin,
+                                                 std::size_t end, std::string_view text) {
+    constexpr std::size_t MOST = 32;
+    constexpr u64 STRTAB = 5, SYMTAB = 6, STRSZ = 10, PLTRELSZ = 2, JMPREL = 23;
+    constexpr std::size_t DYNAMIC_ENTRIES = 256;
+    std::vector<Import> found;
+    end = (std::min)(end, image.size()) / 4 * 4;
+    const auto fetch = [&]<typename T>(std::size_t at, T& value) {
+        if (at > image.size() || sizeof(T) > image.size() - at) {
+            return false;
+        }
+        std::memcpy(&value, image.data() + at, sizeof(T));
+        return true;
+    };
+    u32 mod = 0, magic = 0, dynamic = 0;
+    if (text.empty() || !fetch(4, mod) || !fetch(mod, magic) || magic != 0x30444F4D ||
+        !fetch(std::size_t{mod} + 4, dynamic)) {
+        return found;
+    }
+    std::array<u64, 24> table{};
+    for (std::size_t i = 0; i < DYNAMIC_ENTRIES; ++i) {
+        u64 tag = 0, value = 0;
+        const std::size_t at = std::size_t{mod} + dynamic + i * 16;
+        if (!fetch(at, tag) || !fetch(at + 8, value) || tag == 0) {
+            break;
+        }
+        if (tag < table.size()) {
+            table[tag] = value;
+        }
+    }
+    if (table[JMPREL] == 0 || table[STRTAB] >= image.size()) {
+        return found;
+    }
+    const std::size_t names_end = table[STRTAB] + (std::min<u64>)(table[STRSZ], image.size() - table[STRTAB]);
+    std::vector<std::pair<std::size_t, std::string_view>> slots;
+    for (std::size_t at = table[JMPREL]; at < table[JMPREL] + table[PLTRELSZ] && slots.size() < MOST; at += 24) {
+        u64 slot = 0, info = 0;
+        u32 name = 0;
+        if (!fetch(at, slot) || !fetch(at + 8, info) || !fetch(table[SYMTAB] + (info >> 32) * 24, name) ||
+            name >= names_end - table[STRTAB]) {
+            break;
+        }
+        const std::size_t first = table[STRTAB] + name;
+        const auto last = std::find(image.begin() + first, image.begin() + names_end, u8{0});
+        const std::string_view whole{reinterpret_cast<const char*>(image.data()) + first,
+                                     static_cast<std::size_t>(last - image.begin()) - first};
+        if (whole.find(text) != std::string_view::npos) {
+            slots.emplace_back(static_cast<std::size_t>(slot), whole);
+        }
+    }
+    // adrp x16, page; ldr x17, [x16, #low]; add x16, x16, #low; br x17
+    for (std::size_t at = begin; at + 16 <= end && !slots.empty(); at += 4) {
+        u32 adrp, load, jump;
+        std::memcpy(&adrp, image.data() + at, 4);
+        std::memcpy(&load, image.data() + at + 4, 4);
+        std::memcpy(&jump, image.data() + at + 12, 4);
+        if ((adrp & 0x9F00001F) != 0x90000010 || (load & 0xFFC003FF) != 0xF9400211 ||
+            jump != 0xD61F0220) {
+            continue;
+        }
+        const s64 pages = static_cast<s64>(static_cast<u64>((adrp >> 5 & 0x7FFFF) << 2 |
+                                                            (adrp >> 29 & 3)) << 43) >> 43;
+        const std::size_t slot = static_cast<std::size_t>(
+                                     static_cast<s64>(at & ~std::size_t{0xFFF}) + pages * 4096) +
+                                 (load >> 10 & 0xFFF) * 8;
+        for (const auto& [address, name] : slots) {
+            if (address == slot) {
+                found.push_back({at, name});
+            }
+        }
+    }
+    return found;
+}
+
 struct Constant {
     std::size_t at;      ///< the load
     std::size_t address; ///< in the image

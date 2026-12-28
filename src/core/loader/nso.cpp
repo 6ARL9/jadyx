@@ -159,6 +159,35 @@ void LogCodeReferences(const Kernel::CodeSet& codeset) {
             }
             continue;
         }
+        // "import:<text>+<levels>": the functions that call those of the system whose name contains
+        // the text, whole, and those that call them in turn.
+        if (constexpr std::string_view IMPORT = "import:"; text.starts_with(IMPORT)) {
+            const std::size_t plus = (std::min)(text.find('+'), text.size());
+            const std::string_view name =
+                std::string_view{text}.substr(IMPORT.size(), (std::max)(plus, IMPORT.size()) - IMPORT.size());
+            const std::size_t levels =
+                plus < text.size() ? std::strtoul(text.c_str() + plus + 1, nullptr, 10) : 1;
+            const auto imports = CodeReferences::Imports(image, begin, end, name);
+            LOG_INFO(Loader, "Code references: {} imports named \"{}\"", imports.size(), name);
+            std::vector<std::pair<std::size_t, std::size_t>> logged;
+            for (const auto& import_ : imports) {
+                const auto functions = CodeReferences::Callers(image, begin, end, import_.at,
+                                                               (std::min<std::size_t>)(levels, 3));
+                std::string list;
+                for (const auto& [first, last] : functions) {
+                    list += fmt::format(" {:#x}+{:#x}", first, last - first);
+                }
+                LOG_INFO(Loader, "Code references: {} at {:#x}, {} functions:{}", import_.name,
+                         import_.at, functions.size(), list);
+                for (const auto& function : functions) {
+                    if (std::ranges::find(logged, function) == logged.end()) {
+                        logged.push_back(function);
+                        log_code(function.first, function.second);
+                    }
+                }
+            }
+            continue;
+        }
         // "writers:0x<offset>+0x<bytes>": the code from shortly before each place that stores there.
         if (constexpr std::string_view WRITERS = "writers:"; text.starts_with(WRITERS)) {
             if (const auto of = CodeReferences::ParsePart(std::string_view{text}.substr(WRITERS.size()))) {

@@ -114,5 +114,44 @@ int main() {
     const auto constants = Constants(image, 0x100, 0x200);
     CHECK(constants.size() == 1 && constants[0].at == 0x154 && constants[0].address == 0x3010);
     CHECK(constants[0].value == 0x42480000);
+    // A function of the system: its name in the program's tables, its stub, and who calls that.
+    std::vector<u8> module_image(0x4000);
+    image.swap(module_image);
+    const auto put64 = [&](std::size_t at, u64 value) { std::memcpy(image.data() + at, &value, 8); };
+    CHECK(Imports(image, 0x100, 0x1000, "GetNpad").empty());
+    put(4, 0x2000);
+    put(0x2000, 0x30444F4D);
+    put(0x2004, 0x100); // the dynamic section, from the header on
+    const u64 dynamic[][2]{{5, 0x2800}, {10, 0x100}, {6, 0x2A00}, {23, 0x2C00}, {2, 48}, {0, 0}};
+    for (std::size_t i = 0; i < 6; ++i) {
+        put64(0x2100 + i * 16, dynamic[i][0]);
+        put64(0x2108 + i * 16, dynamic[i][1]);
+    }
+    std::memcpy(image.data() + 0x2801, "nnSleep", 8);
+    std::memcpy(image.data() + 0x2810, "nnGetNpadStates", 16);
+    put(0x2A00 + 24, 1);
+    put(0x2A00 + 48, 0x10);
+    put64(0x2C00, 0x3010);
+    put64(0x2C08, u64{1} << 32 | 1026);
+    put64(0x2C18, 0x3018);
+    put64(0x2C20, u64{2} << 32 | 1026);
+    const auto stub = [&](std::size_t at, u32 slot) {
+        address(at, 8, 0x3000 + slot, 16);
+        put(at + 4, 0xF9400211 | slot / 8 << 10);
+        put(at + 12, 0xD61F0220);
+    };
+    stub(0x900, 0x10);
+    stub(0x910, 0x18);
+    const auto imports = Imports(image, 0x100, 0x1000, "GetNpad");
+    CHECK(imports.size() == 1 && imports[0].at == 0x910 && imports[0].name == "nnGetNpadStates");
+    CHECK(Imports(image, 0x100, 0x1000, "nn").size() == 2);
+    CHECK(Imports(image, 0x100, 0x1000, "").empty());
+    for (std::size_t at = 0x200; at < 0x240; at += 4) put(at, 0xD503201F);
+    put(0x210, 0x94000000 | (0x910 - 0x210) / 4);
+    const auto calling = Callers(image, 0x100, 0x1000, imports[0].at, 1);
+    CHECK(calling.size() == 1 && calling[0].first == 0x200 && calling[0].second == 0x240);
+    // Tables that point outside the program end the search.
+    put64(0x2138, 0xFFFFFFFFFFFFFFF0);
+    CHECK(Imports(image, 0x100, 0x1000, "GetNpad").empty());
     std::puts("PASS");
 }
