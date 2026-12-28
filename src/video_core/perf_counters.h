@@ -233,6 +233,11 @@ enum class Counter : size_t {
     IndirectMacroCpu,         ///< drawn directly from arguments read on the CPU
     IndirectMacroCpuWritten,  ///< of those, arguments the GPU had written (read back with a flush)
     IndirectMacroCpuZero,     ///< of those, draws with no instances
+    IndirectDraws,            ///< every draw whose arguments stay on the GPU, those macros' or not
+    IndirectDrawsCounted,     ///< of those, with the number of draws on the GPU too
+    IndirectDrawsGuest,       ///< indirect_direct: read from the guest's memory, without copies
+    IndirectDrawsShort,       ///< indirect_direct: through our buffer in copies that wait for none
+    IndirectDrawsNumbers,     ///< a shader read the draw's first vertex, base instance or index
     // Sample counts (occlusion queries) written back to guest memory.
     OcclusionResults,         ///< results written
     OcclusionResultsZero,     ///< of those, zero samples passed

@@ -1083,6 +1083,16 @@ void RendererD3D12::ReportPerfWindow(u32 frames, double total_ms) {
              VideoCore::Perf::Get(delta, Counter::IndirectMacroCpu),
              VideoCore::Perf::Get(delta, Counter::IndirectMacroCpuWritten),
              VideoCore::Perf::Get(delta, Counter::IndirectMacroCpuZero));
+    if (const u64 gpu_draws = VideoCore::Perf::Get(delta, Counter::IndirectDraws); gpu_draws != 0) {
+        LOG_INFO(Render,
+                 "D3D12 indirect draws: {} ({} with their count on the GPU): {} from the guest's "
+                 "memory, {} through the short record, the rest rebuilt; {} with shaders that read "
+                 "the draw's numbers",
+                 gpu_draws, VideoCore::Perf::Get(delta, Counter::IndirectDrawsCounted),
+                 VideoCore::Perf::Get(delta, Counter::IndirectDrawsGuest),
+                 VideoCore::Perf::Get(delta, Counter::IndirectDrawsShort),
+                 VideoCore::Perf::Get(delta, Counter::IndirectDrawsNumbers));
+    }
     {
         const u64 results = VideoCore::Perf::Get(delta, Counter::OcclusionResults);
         const u64 latency_us = VideoCore::Perf::Get(delta, Counter::OcclusionResultLatencyUs);

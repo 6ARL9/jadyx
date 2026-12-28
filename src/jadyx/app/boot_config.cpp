@@ -789,6 +789,11 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 WriteDiag("boot.cfg: " + line);
                 continue;
             }
+            if (line == "indirect_direct=0" || line == "indirect_direct=1") {
+                config.indirect_direct = line.back() == '1';
+                WriteDiag("boot.cfg: " + line);
+                continue;
+            }
             if (line == "uniform_exact=0" || line == "uniform_exact=1") {
                 config.uniform_exact = line.back() == '1';
                 WriteDiag("boot.cfg: " + line);

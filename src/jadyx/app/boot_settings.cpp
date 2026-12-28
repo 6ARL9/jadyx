@@ -252,6 +252,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     VideoCore::SetDownloadSlices(config.download_slices);
     VideoCore::SetBufferDownloadsRead(config.buffer_downloads_read);
     VideoCore::SetExactUniformBuffers(config.uniform_exact);
+    VideoCore::SetDirectIndirectDraws(config.indirect_direct);
     Service::HID::SetPadSamplePeriod(config.pad_sample_ms);
     SetPadLog(config.pad_log);
     if (config.cpu_probe) Jadyx::RunCpuProbe(WriteDiag);

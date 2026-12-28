@@ -11,8 +11,10 @@
 #include "video_core/gpu.h"
 #include "video_core/memory_manager.h"
 #include "video_core/perf_counters.h"
+#include "video_core/rasterizer_download_area.h"
 #include "video_core/renderer_d3d12/d3d12_draw_metrics.h"
 #include "video_core/renderer_d3d12/d3d12_guest_lock_gate.h"
+#include "video_core/renderer_d3d12/d3d12_indirect_path.h"
 #include "video_core/renderer_d3d12/d3d12_rasterizer.h"
 #include "video_core/renderer_d3d12/d3d12_resource_utils.h"
 #include "video_core/renderer_d3d12/d3d12_scheduler.h"
@@ -203,20 +205,69 @@ void RasterizerD3D12::DrawIndirect() {
     }
     std::array<D3D12_VIEWPORT, Maxwell::NumViewports> viewports{};
     const ViewportState viewport_state = ComputeViewports(viewports);
-    indirect_words.assign(static_cast<size_t>(draw_count) * record_words + 1, 0);
-    for (u32 draw = 0; draw < draw_count; ++draw) {
-        u32* const record = indirect_words.data() + static_cast<size_t>(draw) * record_words;
-        record[2] = params.is_indexed ? 1 : 0;
-        record[3] = viewport_state.yz_flip_mask;
-        record[4] = draw;
-    }
-    const IndirectArgumentRing::Range range = indirect_args.Upload(indirect_words);
-    CommandStream* const cmd = scheduler.CommandList();
     buffer->Transition(D3D12_RESOURCE_STATE_GENERIC_READ);
+    Buffer* count_buffer = nullptr;
+    u32 count_src = 0;
+    if (params.include_count) {
+        const auto count = buffer_cache.GetDrawIndirectCount();
+        count_buffer = count.first;
+        count_src = count.second;
+        if (count_buffer->Handle()) {
+            count_buffer->Transition(D3D12_RESOURCE_STATE_GENERIC_READ);
+        }
+    }
+    // GENERIC_READ includes INDIRECT_ARGUMENT; a buffer this draw writes stays a UAV instead.
+    const auto readable = [](const Buffer* from) {
+        return from && from->Handle() && from->CurrentState() == D3D12_RESOURCE_STATE_GENERIC_READ;
+    };
+    const bool reads_numbers = pipeline->ReadsDrawNumbers();
+    IndirectPath path = ChooseIndirectPath({
+        .enabled = VideoCore::DirectIndirectDraws() && !full && !glitch_capture,
+        .indexed = params.is_indexed,
+        .include_count = params.include_count,
+        .reads_numbers = reads_numbers,
+        .args_readable = readable(buffer),
+        .count_readable = readable(count_buffer),
+        .max_draws = draw_count,
+        .args_offset = offset,
+        .count_offset = count_src,
+        .stride = guest_stride,
+    });
+    ID3D12CommandSignature* const plain_signature =
+        path == IndirectPath::Guest ? indirect_args.PlainSignature(params.is_indexed) : nullptr;
+    if (path == IndirectPath::Guest && !plain_signature) {
+        path = IndirectPath::Rebuilt;
+    }
+    VideoCore::Perf::Add(VideoCore::Perf::Counter::IndirectDraws, 1);
+    if (params.include_count) {
+        VideoCore::Perf::Add(VideoCore::Perf::Counter::IndirectDrawsCounted, 1);
+    }
+    if (reads_numbers) {
+        VideoCore::Perf::Add(VideoCore::Perf::Counter::IndirectDrawsNumbers, 1);
+    }
+    CommandStream* const cmd = scheduler.CommandList();
+    IndirectArgumentRing::Range range{};
+    if (path == IndirectPath::Rebuilt) {
+        indirect_words.assign(static_cast<size_t>(draw_count) * record_words + 1, 0);
+        for (u32 draw = 0; draw < draw_count; ++draw) {
+            u32* const record = indirect_words.data() + static_cast<size_t>(draw) * record_words;
+            record[2] = params.is_indexed ? 1 : 0;
+            record[3] = viewport_state.yz_flip_mask;
+            record[4] = draw;
+        }
+        range = indirect_args.Upload(indirect_words);
+    } else if (path == IndirectPath::Short) {
+        // The three words the CPU knows, between those copied below.
+        const std::array<u32, 3> known{params.is_indexed ? 1u : 0u, viewport_state.yz_flip_mask, 0u};
+        range = indirect_args.UploadPart(record_size, 2 * sizeof(u32), known);
+        VideoCore::Perf::Add(VideoCore::Perf::Counter::IndirectDrawsShort, 1);
+    } else {
+        VideoCore::Perf::Add(VideoCore::Perf::Counter::IndirectDrawsGuest, 1);
+    }
     if (glitch_capture) [[unlikely]] {
         GlitchIndirectArgs(params, glitch_args, buffer, offset);
     }
-    for (u32 draw = 0; draw < draw_count; ++draw) {
+    for (u32 draw = 0; draw < draw_count && path != IndirectPath::Guest; ++draw) {
         const u64 src = offset + draw * guest_stride;
         const u64 dst = range.offset + draw * record_size;
         cmd->CopyBufferRegion(range.buffer, dst, buffer->Handle(),
@@ -225,15 +276,13 @@ void RasterizerD3D12::DrawIndirect() {
                               buffer->Handle(), src, guest_words * sizeof(u32));
     }
     const u64 count_offset = range.offset + draw_count * record_size;
-    if (params.include_count) {
-        const auto [count_buffer, count_src] = buffer_cache.GetDrawIndirectCount();
-        if (count_buffer->Handle()) {
-            count_buffer->Transition(D3D12_RESOURCE_STATE_GENERIC_READ);
-            cmd->CopyBufferRegion(range.buffer, count_offset, count_buffer->Handle(), count_src,
-                                  sizeof(u32));
-        }
+    if (path == IndirectPath::Rebuilt && count_buffer && count_buffer->Handle()) {
+        cmd->CopyBufferRegion(range.buffer, count_offset, count_buffer->Handle(), count_src,
+                              sizeof(u32));
     }
-    indirect_args.Ready(range);
+    if (path != IndirectPath::Guest) {
+        indirect_args.Ready(range);
+    }
 
     const DrawParams draw_params{
         .num_vertices = 0,
@@ -264,9 +313,18 @@ void RasterizerD3D12::DrawIndirect() {
                                                     guest_samples ? guest_samples->index : 0)
                            : std::nullopt;
         DrawStencilFaces(*pipeline, maxwell3d->draw_manager.draw_state.topology, [&] {
-            cmd->ExecuteIndirect(signature, draw_count, range.buffer, range.offset,
-                                 params.include_count ? range.buffer : nullptr,
-                                 params.include_count ? count_offset : 0);
+            if (path == IndirectPath::Rebuilt) {
+                cmd->ExecuteIndirect(signature, draw_count, range.buffer, range.offset,
+                                     params.include_count ? range.buffer : nullptr,
+                                     params.include_count ? count_offset : 0);
+                return;
+            }
+            const bool guest = path == IndirectPath::Guest;
+            cmd->ExecuteIndirect(guest ? plain_signature : signature, draw_count,
+                                 guest ? buffer->Handle() : range.buffer,
+                                 guest ? offset : range.offset,
+                                 params.include_count ? count_buffer->Handle() : nullptr,
+                                 params.include_count ? count_src : 0);
         });
         if (guest_samples) [[unlikely]] {
             query_runtime.EndIsolatedOcclusion();
@@ -302,8 +360,10 @@ void RasterizerD3D12::DrawIndirect() {
                     .lost_slots = lost_slots,
                     .count = static_cast<u32>(params.max_draw_counts)});
     }
-    // The command signature wrote the runtime data constants: the next draw sets them again.
-    command_state.root_args.valid = false;
+    if (path != IndirectPath::Guest) {
+        // The command signature wrote the runtime data constants: the next draw sets them again.
+        command_state.root_args.valid = false;
+    }
     if (full) {
         CaptureFullBuffers(full_buffers, true);
         CaptureFullImages(full_views, framebuffer, true);

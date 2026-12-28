@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <span>
 #include <vector>
 
@@ -18,7 +19,8 @@ class StagingBufferPool;
 /// indirect records cannot be used in place: every draw also has to set the runtime-data root
 /// constants spirv_to_dxil reads (first vertex, base instance...), and a command signature takes
 /// those from the same record, ahead of the draw arguments. So the records are rebuilt here with
-/// GPU copies, which also sees arguments the guest wrote from shaders.
+/// GPU copies, which also sees arguments the guest wrote from shaders. (Shaders that read none of
+/// those constants can do without: IndirectPath::Guest.)
 ///
 /// Default-heap chunks, reused once the GPU is past the list that last wrote them.
 class IndirectArgumentRing {
@@ -39,6 +41,12 @@ public:
     /// Like Allocate, filled with words first (the values the CPU knows). The caller's copies over
     /// them are ordered after the fill.
     [[nodiscard]] Range Upload(std::span<const u32> words);
+    /// Like Allocate, with words written at `at` bytes: the caller's copies must keep off them, and
+    /// wait for nothing.
+    [[nodiscard]] Range UploadPart(u64 size, u64 at, std::span<const u32> words);
+    /// Command signature of a draw that sets no root constants, for records that are the guest's own;
+    /// null if D3D12 refused it.
+    [[nodiscard]] ID3D12CommandSignature* PlainSignature(bool indexed);
     /// Moves the range's buffer to INDIRECT_ARGUMENT once its copies are recorded.
     void Ready(const Range& range);
     /// Moves the range's buffer to COPY_SOURCE, so diagnostics can copy the records back.
@@ -63,6 +71,8 @@ private:
     StagingBufferPool& staging;
     std::vector<Chunk> chunks;
     size_t current{};
+    std::array<ComPtr<ID3D12CommandSignature>, 2> plain_signatures; ///< by whether it is indexed
+    std::array<bool, 2> plain_tried{};
 };
 
 } // namespace D3D12

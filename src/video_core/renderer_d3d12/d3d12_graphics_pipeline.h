@@ -363,6 +363,21 @@ public:
         return attributes;
     }
 
+    /// Whether a shader reads what only the draw's arguments tell: its first vertex, base instance or
+    /// index. (An instance's number is counted from the base instance, so it needs none of them.)
+    [[nodiscard]] bool ReadsDrawNumbers() const noexcept {
+        using Shader::IR::Attribute;
+        for (const auto& bound : stage_infos) {
+            if (bound && (bound->loads[Attribute::VertexId] || bound->loads[Attribute::BaseVertex] ||
+                          bound->loads[Attribute::BaseInstance] || bound->loads[Attribute::DrawID])) {
+                return true;
+            }
+        }
+        // Transform feedback in the shader and emulated tessellation number their vertices.
+        return layout.TransformFeedbackConstantsIndex() != PipelineLayout::NO_TABLE ||
+               layout.TessEmulationIndex() != PipelineLayout::NO_TABLE || layout.StreamOutput();
+    }
+
     [[nodiscard]] GraphicsPipeline* Next(const GraphicsPipelineCacheKey& current_key) noexcept {
         if (key == current_key) {
             return this;

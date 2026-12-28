@@ -563,6 +563,7 @@ if (ENABLE_D3D12)
         renderer_d3d12/d3d12_log.h
         renderer_d3d12/d3d12_indirect_buffer.cpp
         renderer_d3d12/d3d12_indirect_buffer.h
+        renderer_d3d12/d3d12_indirect_path.h
         renderer_d3d12/d3d12_maxwell_to_d3d12.cpp
         renderer_d3d12/d3d12_maxwell_to_d3d12.h
         renderer_d3d12/d3d12_memory_import_probe.cpp

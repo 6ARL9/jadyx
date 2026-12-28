@@ -113,6 +113,42 @@ IndirectArgumentRing::Range IndirectArgumentRing::Upload(std::span<const u32> wo
     return range;
 }
 
+IndirectArgumentRing::Range IndirectArgumentRing::UploadPart(u64 size, u64 at,
+                                                             std::span<const u32> words) {
+    const StagingBufferRef upload = staging.Request(words.size_bytes(), MemoryUsage::Upload);
+    std::memcpy(upload.mapped_span.data(), words.data(), words.size_bytes());
+    const Range range = Allocate(size);
+    scheduler.CommandList()->CopyBufferRegion(range.buffer, range.offset + at, upload.buffer,
+                                              upload.offset, words.size_bytes());
+    return range;
+}
+
+ID3D12CommandSignature* IndirectArgumentRing::PlainSignature(bool indexed) {
+    const size_t index = indexed ? 1 : 0;
+    if (!plain_tried[index]) {
+        plain_tried[index] = true;
+        const D3D12_INDIRECT_ARGUMENT_DESC argument{
+            .Type = indexed ? D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED
+                            : D3D12_INDIRECT_ARGUMENT_TYPE_DRAW,
+        };
+        const D3D12_COMMAND_SIGNATURE_DESC desc{
+            .ByteStride = static_cast<UINT>(indexed ? sizeof(D3D12_DRAW_INDEXED_ARGUMENTS)
+                                                    : sizeof(D3D12_DRAW_ARGUMENTS)),
+            .NumArgumentDescs = 1,
+            .pArgumentDescs = &argument,
+            .NodeMask = 0,
+        };
+        // No root signature: it changes no root arguments.
+        const HRESULT hr = device.Get()->CreateCommandSignature(
+            &desc, nullptr, IID_PPV_ARGS(&plain_signatures[index]));
+        if (FAILED(hr)) {
+            LOG_ERROR(Render, "D3D12: CreateCommandSignature of a plain draw failed (0x{:08X})",
+                      static_cast<u32>(hr));
+        }
+    }
+    return plain_signatures[index].Get();
+}
+
 void IndirectArgumentRing::Ready(const Range& range) {
     if (Chunk* const chunk = ChunkOf(range.buffer)) {
         Transition(*chunk, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);

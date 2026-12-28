@@ -66,6 +66,18 @@ inline void SetExactUniformBuffers(bool enabled) {
     exact_uniform_buffers.store(enabled, std::memory_order_relaxed);
 }
 
+/// boot.cfg "indirect_direct=1": indirect draws take their arguments from the guest's memory where
+/// they can, instead of from a record rebuilt for each (renderer_d3d12/d3d12_indirect_path.h).
+inline std::atomic<bool> direct_indirect_draws{false};
+
+inline bool DirectIndirectDraws() {
+    return direct_indirect_draws.load(std::memory_order_relaxed);
+}
+
+inline void SetDirectIndirectDraws(bool enabled) {
+    direct_indirect_draws.store(enabled, std::memory_order_relaxed);
+}
+
 /// boot.cfg "download_slices=1": the fence thread lands the GPU's buffer writes in guest memory
 /// DOWNLOAD_SLICE_BYTES at a time and lets the cache locks go between slices. Each fence downloads
 /// every buffer range the GPU wrote; Bayonetta 3 writes 10-15 MiB a frame while playing, and

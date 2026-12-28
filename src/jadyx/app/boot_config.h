@@ -824,6 +824,9 @@ struct BootConfig {
     /// "uniform_exact=1": constants next to bytes the GPU wrote are still streamed
     /// (VideoCore::SetExactUniformBuffers).
     bool uniform_exact{};
+    /// "indirect_direct=1": indirect draws take their arguments from the guest's memory where they
+    /// can (VideoCore::SetDirectIndirectDraws).
+    bool indirect_direct{};
     /// "gpu_steps=N[,ms]": up to N single frames of the session, taken apart and only while a frame
     /// costs the GPU `ms` or more, are timed step by step on the GPU and go to the log
     /// (D3D12::SetGpuSteps). No other frame is touched.
