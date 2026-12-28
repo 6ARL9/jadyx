@@ -76,6 +76,9 @@ struct BootConfig {
     /// "jit_scalars=1": floats stay in the vector registers between operations
     /// (Dynarmic::A64::UserConfig::scalars_in_vector_registers).
     bool jit_scalars{};
+    /// "jit_plain_acquire=1": the game's load-acquires do not take the value away from the other
+    /// cores (Dynarmic::A64::UserConfig::plain_ordered_loads).
+    bool jit_plain_acquire{};
     /// "jit_profile_used=1": of the blocks prepared at boot, the ones the game no longer runs leave
     /// its profile, so the next boot does not prepare them (Core::JitPrewarm::AgeRecords).
     bool jit_profile_used{};

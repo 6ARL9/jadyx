@@ -346,6 +346,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
               (config.jit_copy_free ? ", copies in free registers" : "") +
               (config.jit_forward ? ", narrow writes forwarded" : "") +
               (config.jit_scalars ? ", floats kept in vector registers" : "") +
+              (config.jit_plain_acquire ? ", plain load-acquires" : "") +
               (config.jit_frame_pointer ? "" : ", no frame pointer") +
               (config.jit_profile_used ? ", unused blocks leave the profile" : ""));
     D3D12::SetTracedFrame(config.traced_frame, config.traced_frames);
@@ -382,6 +383,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
         .copy_to_free_register = config.jit_copy_free,
         .forward_narrow_writes = config.jit_forward,
         .scalars_in_vector_registers = config.jit_scalars,
+        .plain_ordered_loads = config.jit_plain_acquire,
         .frame_pointer = config.jit_frame_pointer,
         .track_used_blocks = config.jit_profile_used,
     });

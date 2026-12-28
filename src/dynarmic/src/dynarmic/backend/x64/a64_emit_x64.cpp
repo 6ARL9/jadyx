@@ -63,6 +63,7 @@ FP::FPCR A64EmitContext::FPCR(bool fpcr_controlled) const {
 
 A64EmitX64::A64EmitX64(BlockOfCode& code, A64::UserConfig conf, A64EmitX64Hooks hooks)
         : EmitX64(code), conf(conf), hooks{std::move(hooks)} {
+    code.plain_ordered_loads = conf.plain_ordered_loads;
     GenMemory128Accessors();
     GenFastmemFallbacks();
     GenPageTableThunks();

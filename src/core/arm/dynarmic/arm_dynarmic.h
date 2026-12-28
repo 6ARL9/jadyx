@@ -64,6 +64,7 @@ struct JitTranslation {
     bool copy_to_free_register{};
     bool forward_narrow_writes{};
     bool scalars_in_vector_registers{};
+    bool plain_ordered_loads{};
     bool frame_pointer{true};
     bool track_used_blocks{};
 };

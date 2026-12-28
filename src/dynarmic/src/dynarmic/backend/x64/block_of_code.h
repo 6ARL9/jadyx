@@ -46,6 +46,9 @@ public:
     BlockOfCode(const BlockOfCode&) = delete;
     ~BlockOfCode();
 
+    /// See A64::UserConfig::plain_ordered_loads.
+    bool plain_ordered_loads = false;
+
     /// Call when external emitters have finished emitting their preludes.
     void PreludeComplete();
 

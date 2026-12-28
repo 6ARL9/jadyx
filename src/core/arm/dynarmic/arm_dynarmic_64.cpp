@@ -362,6 +362,7 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
     config.copy_to_free_register = g_jit_translation.copy_to_free_register;
     config.forward_narrow_writes = g_jit_translation.forward_narrow_writes;
     config.scalars_in_vector_registers = g_jit_translation.scalars_in_vector_registers;
+    config.plain_ordered_loads = g_jit_translation.plain_ordered_loads;
     config.frame_pointer = g_jit_translation.frame_pointer;
     config.track_used_blocks = g_jit_translation.track_used_blocks;
 

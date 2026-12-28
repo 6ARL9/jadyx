@@ -261,7 +261,7 @@ template<>
 
 template<std::size_t bitsize>
 const void* EmitReadMemoryMov(BlockOfCode& code, int value_idx, const Xbyak::RegExp& addr, bool ordered) {
-    if (ordered) {
+    if (ordered && (bitsize == 128 || !code.plain_ordered_loads)) {
         if constexpr (bitsize != 128) {
             code.xor_(Xbyak::Reg32(value_idx), Xbyak::Reg32(value_idx));
         } else {

@@ -93,7 +93,7 @@ struct Callbacks final : Dynarmic::A64::UserCallbacks {
 struct Way {
     const char* name;
     std::uint32_t reuse{};
-    bool stores{true}, copy{}, forward{}, frame{true}, scalars{};
+    bool stores{true}, copy{}, forward{}, frame{true}, scalars{}, acquire{};
 };
 
 struct Core {
@@ -127,6 +127,7 @@ struct Core {
         config.forward_narrow_writes = way.forward;
         config.frame_pointer = way.frame;
         config.scalars_in_vector_registers = way.scalars;
+        config.plain_ordered_loads = way.acquire;
         jit = std::make_unique<Dynarmic::A64::Jit>(config);
         cb.jit = jit.get();
     }
@@ -190,7 +191,9 @@ constexpr std::array Ways{
     Way{.name = "narrow writes forwarded", .forward = true},
     Way{.name = "no frame pointer", .frame = false},
     Way{.name = "floats in vector registers", .scalars = true},
-    Way{.name = "all", .reuse = 256, .copy = true, .forward = true, .frame = false, .scalars = true},
+    Way{.name = "plain load-acquires", .acquire = true},
+    Way{.name = "as before, all", .reuse = 256, .copy = true, .forward = true, .frame = false},
+    Way{.name = "all", .reuse = 256, .copy = true, .forward = true, .frame = false, .scalars = true, .acquire = true},
 };
 
 void Compare(std::size_t programs, std::size_t inline_budget) {

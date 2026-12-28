@@ -74,7 +74,7 @@ private:
     u32 Memory() {
         const u32 kind = Pick(10);
         if (kind < 3) {
-            return Pair();
+            return Pick(6) == 0 ? Ordered() : Pair();
         }
         const Form form = AnyForm();
         const u32 head = form.size << 30 | 0x7u << 27 | form.vector << 26 | form.opc << 22;
@@ -91,6 +91,12 @@ private:
         }
         constexpr u32 options[]{2, 3, 6}; // UXTW, LSL, SXTW
         return head | 1u << 21 | 24u << 16 | options[Pick(3)] << 13 | Pick(2) << 12 | 2u << 10 | tail;
+    }
+
+    /// LDAR, STLR of a byte to a double word, at the base itself.
+    u32 Ordered() {
+        const u32 load = Pick(3) != 0 ? 1u : 0u;
+        return Pick(4) << 30 | 0x089FFC00 | load << 22 | AnyBase() << 5 | Data();
     }
 
     u32 Pair() {
@@ -118,7 +124,7 @@ private:
         const u32 sf = Pick(2) << 31;
         const u32 cond = Pick(14) << 12;
         const u32 type = Pick(2) << 22; // S or D
-        switch (Pick(42)) {
+        switch (Pick(44)) {
         case 0: // ADD, SUB immediate
             return sf | Pick(2) << 30 | 0x11000000 | Pick(4096) << 10 | n << 5 | d;
         case 1: // the base moves
@@ -207,6 +213,11 @@ private:
             constexpr u32 ops[]{0x5E21D800, 0x7E21D800, 0x5EA1B800, 0x5EA1D800, 0x7EA1D800};
             return ops[Pick(5)] | type | n << 5 | d;
         }
+        case 41: // INS of an element from a general register, of a double word from another vector
+            return Pick(2) ? 0x4E041C00 | Pick(4) << 19 | n << 5 | d
+                           : 0x6E080400 | Pick(2) << 20 | Pick(2) << 14 | n << 5 | d;
+        case 42: // DUP of an element, to a scalar double word and to all
+            return Pick(2) ? 0x5E080400 | Pick(2) << 20 | n << 5 | d : 0x4E040400 | Pick(4) << 19 | n << 5 | d;
         case 40: // FMUL, FMLA by an element
             return (Pick(2) ? 0x5F809000 : 0x5F801000) | Pick(2) << 21 | m << 16 | Pick(2) << 11 | n << 5 | d;
         default: // FMOV Dd, Dn and Sd, Sn

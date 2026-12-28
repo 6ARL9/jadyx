@@ -227,6 +227,12 @@ struct UserConfig {
     /// each of them goes through a general register on its way from and to its emulated one.
     bool scalars_in_vector_registers = false;
 
+    /// Load-acquires of up to 64 bits are plain loads. On x64 those are never reordered with a later
+    /// access, nor with an earlier store-release, which is an exchange here: all the guest is
+    /// promised. False: each is a locked read-modify-write, which takes the cache line away from
+    /// every other core that polls the same value.
+    bool plain_ordered_loads = false;
+
     /// Blocks keep the host's frame pointer, for profilers that walk stacks with it.
     bool frame_pointer = true;
 

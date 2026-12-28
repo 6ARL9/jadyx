@@ -212,17 +212,22 @@ void EmitX64::EmitVectorGetElement16(EmitContext& ctx, IR::Inst* inst) {
     ctx.reg_alloc.DefineValue(code, inst, dest);
 }
 
-/// The lowest element of a vector, left in a vector register: the operand of a scalar operation.
-/// Whatever the vector holds above it stays there. A use of it as an integer moves it out.
-static void EmitLowestElement(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, Argument& vector) {
-    if (ctx.reg_alloc.IsLastUse(vector)) {
+/// An element of a vector, left in the lowest one of a vector register: the operand of a scalar
+/// operation. What is above it there is left over. A use of it as an integer moves it out.
+template<size_t esize>
+static void EmitElementInXmm(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, Argument& vector, u8 index) {
+    if (index == 0 && ctx.reg_alloc.IsLastUse(vector)) {
         const Xbyak::Xmm result = ctx.reg_alloc.UseScratchXmm(code, vector);
         ctx.reg_alloc.DefineValue(code, inst, result);
         return;
     }
     const Xbyak::Xmm source = ctx.reg_alloc.UseXmm(code, vector);
     const Xbyak::Xmm result = ctx.reg_alloc.ScratchXmm(code);
-    code.movaps(result, source);
+    if (index == 0) {
+        code.movaps(result, source);
+    } else {
+        code.pshufd(result, source, esize == 64 ? 0b01'00'11'10 : index);
+    }
     ctx.reg_alloc.DefineValue(code, inst, result);
 }
 
@@ -231,8 +236,8 @@ void EmitX64::EmitVectorGetElement32(EmitContext& ctx, IR::Inst* inst) {
     ASSERT(args[1].IsImmediate());
     const u8 index = args[1].GetImmediateU8();
 
-    if (index == 0 && ctx.scalars_in_xmm) {
-        EmitLowestElement(code, ctx, inst, args[0]);
+    if (ctx.scalars_in_xmm) {
+        EmitElementInXmm<32>(code, ctx, inst, args[0], index);
         return;
     }
 
@@ -255,8 +260,8 @@ void EmitX64::EmitVectorGetElement64(EmitContext& ctx, IR::Inst* inst) {
     ASSERT(args[1].IsImmediate());
     const u8 index = args[1].GetImmediateU8();
 
-    if (index == 0 && ctx.scalars_in_xmm) {
-        EmitLowestElement(code, ctx, inst, args[0]);
+    if (ctx.scalars_in_xmm) {
+        EmitElementInXmm<64>(code, ctx, inst, args[0], index);
         return;
     }
 
@@ -331,9 +336,14 @@ void EmitX64::EmitVectorSetElement32(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     ASSERT(args[1].IsImmediate());
     const u8 index = args[1].GetImmediateU8();
+    const bool element_in_xmm = ctx.scalars_in_xmm && args[2].IsInXmm(ctx.reg_alloc);
     auto const source_vector = ctx.reg_alloc.UseScratchXmm(code, args[0]);
 
-    if (code.HasHostFeature(HostFeature::SSE41)) {
+    if (element_in_xmm) {
+        const Xbyak::Xmm source_elem = ctx.reg_alloc.UseXmm(code, args[2]);
+        code.insertps(source_vector, source_elem, u8(index << 4));
+        ctx.reg_alloc.DefineValue(code, inst, source_vector);
+    } else if (code.HasHostFeature(HostFeature::SSE41)) {
         const Xbyak::Reg32 source_elem = ctx.reg_alloc.UseGpr(code, args[2]).cvt32();
 
         code.pinsrd(source_vector, source_elem, index);
@@ -354,9 +364,18 @@ void EmitX64::EmitVectorSetElement64(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     ASSERT(args[1].IsImmediate());
     const u8 index = args[1].GetImmediateU8();
+    const bool element_in_xmm = ctx.scalars_in_xmm && args[2].IsInXmm(ctx.reg_alloc);
     auto const source_vector = ctx.reg_alloc.UseScratchXmm(code, args[0]);
 
-    if (code.HasHostFeature(HostFeature::SSE41)) {
+    if (element_in_xmm) {
+        const Xbyak::Xmm source_elem = ctx.reg_alloc.UseXmm(code, args[2]);
+        if (index == 0) {
+            code.movsd(source_vector, source_elem);
+        } else {
+            code.movlhps(source_vector, source_elem);
+        }
+        ctx.reg_alloc.DefineValue(code, inst, source_vector);
+    } else if (code.HasHostFeature(HostFeature::SSE41)) {
         const Xbyak::Reg64 source_elem = ctx.reg_alloc.UseGpr(code, args[2]);
 
         code.pinsrq(source_vector, source_elem, index);

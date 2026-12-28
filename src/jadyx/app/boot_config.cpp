@@ -1131,6 +1131,7 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                                    : line.starts_with("jit_copy_free=")       ? &config.jit_copy_free
                                    : line.starts_with("jit_forward=")         ? &config.jit_forward
                                    : line.starts_with("jit_scalars=")         ? &config.jit_scalars
+                                   : line.starts_with("jit_plain_acquire=")   ? &config.jit_plain_acquire
                                    : line.starts_with("jit_frame_pointer=")   ? &config.jit_frame_pointer
                                    : line.starts_with("jit_profile_used=")    ? &config.jit_profile_used
                                                                               : nullptr;
