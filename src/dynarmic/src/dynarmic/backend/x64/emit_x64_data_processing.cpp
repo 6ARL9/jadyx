@@ -1524,6 +1524,15 @@ void EmitX64::EmitZeroExtendHalfToLong(EmitContext& ctx, IR::Inst* inst) {
 
 void EmitX64::EmitZeroExtendWordToLong(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (ctx.scalars_in_xmm && args[0].IsInXmm(ctx.reg_alloc)) {
+        // What scalar floating point left there, on its way to an emulated vector register: all of
+        // the host's register above it is zeroed, for EmitZeroExtendLongToQuad.
+        const Xbyak::Xmm source = ctx.reg_alloc.UseXmm(code, args[0]);
+        const Xbyak::Xmm result = ctx.reg_alloc.ScratchXmm(code);
+        code.insertps(result, source, 0b0000'1110);
+        ctx.reg_alloc.DefineValue(code, inst, result);
+        return;
+    }
     const Xbyak::Reg64 result = ctx.reg_alloc.UseScratchGpr(code, args[0]);
     code.mov(result.cvt32(), result.cvt32());  // x64 zeros upper 32 bits on a 32-bit move
     ctx.reg_alloc.DefineValue(code, inst, result);
@@ -1537,8 +1546,13 @@ void EmitX64::EmitZeroExtendLongToQuad(EmitContext& ctx, IR::Inst* inst) {
         code.movq(result, source);
         ctx.reg_alloc.DefineValue(code, inst, result);
     } else {
+        // Of a word, the register holds nothing else whichever way it got there.
+        const bool is_word = ctx.scalars_in_xmm && !inst->GetArg(0).IsImmediate() &&
+                             inst->GetArg(0).GetInst()->GetOpcode() == IR::Opcode::ZeroExtendWordToLong;
         const Xbyak::Xmm result = ctx.reg_alloc.UseScratchXmm(code, args[0]);
-        code.movq(result, result);
+        if (!is_word) {
+            code.movq(result, result);
+        }
         ctx.reg_alloc.DefineValue(code, inst, result);
     }
 }

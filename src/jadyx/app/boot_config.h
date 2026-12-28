@@ -73,6 +73,9 @@ struct BootConfig {
     bool jit_copy_free{};
     bool jit_forward{};
     bool jit_frame_pointer{true};
+    /// "jit_scalars=1": floats stay in the vector registers between operations
+    /// (Dynarmic::A64::UserConfig::scalars_in_vector_registers).
+    bool jit_scalars{};
     /// "jit_profile_used=1": of the blocks prepared at boot, the ones the game no longer runs leave
     /// its profile, so the next boot does not prepare them (Core::JitPrewarm::AgeRecords).
     bool jit_profile_used{};

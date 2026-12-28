@@ -212,12 +212,29 @@ void EmitX64::EmitVectorGetElement16(EmitContext& ctx, IR::Inst* inst) {
     ctx.reg_alloc.DefineValue(code, inst, dest);
 }
 
+/// The lowest element of a vector, left in a vector register: the operand of a scalar operation.
+/// Whatever the vector holds above it stays there. A use of it as an integer moves it out.
+static void EmitLowestElement(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, Argument& vector) {
+    if (ctx.reg_alloc.IsLastUse(vector)) {
+        const Xbyak::Xmm result = ctx.reg_alloc.UseScratchXmm(code, vector);
+        ctx.reg_alloc.DefineValue(code, inst, result);
+        return;
+    }
+    const Xbyak::Xmm source = ctx.reg_alloc.UseXmm(code, vector);
+    const Xbyak::Xmm result = ctx.reg_alloc.ScratchXmm(code);
+    code.movaps(result, source);
+    ctx.reg_alloc.DefineValue(code, inst, result);
+}
+
 void EmitX64::EmitVectorGetElement32(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     ASSERT(args[1].IsImmediate());
     const u8 index = args[1].GetImmediateU8();
 
-    // TODO: DefineValue directly on Argument for index == 0
+    if (index == 0 && ctx.scalars_in_xmm) {
+        EmitLowestElement(code, ctx, inst, args[0]);
+        return;
+    }
 
     const Xbyak::Reg32 dest = ctx.reg_alloc.ScratchGpr(code).cvt32();
 
@@ -238,8 +255,12 @@ void EmitX64::EmitVectorGetElement64(EmitContext& ctx, IR::Inst* inst) {
     ASSERT(args[1].IsImmediate());
     const u8 index = args[1].GetImmediateU8();
 
+    if (index == 0 && ctx.scalars_in_xmm) {
+        EmitLowestElement(code, ctx, inst, args[0]);
+        return;
+    }
+
     if (index == 0) {
-        // TODO: DefineValue directly on Argument for index == 0
         const Xbyak::Reg64 dest = ctx.reg_alloc.ScratchGpr(code).cvt64();
         auto const source = ctx.reg_alloc.UseXmm(code, args[0]);
         code.movq(dest, source);

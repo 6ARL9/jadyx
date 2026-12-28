@@ -117,7 +117,8 @@ private:
         const u32 m = Data();
         const u32 sf = Pick(2) << 31;
         const u32 cond = Pick(14) << 12;
-        switch (Pick(27)) {
+        const u32 type = Pick(2) << 22; // S or D
+        switch (Pick(42)) {
         case 0: // ADD, SUB immediate
             return sf | Pick(2) << 30 | 0x11000000 | Pick(4096) << 10 | n << 5 | d;
         case 1: // the base moves
@@ -174,6 +175,40 @@ private:
             return 0x4E208400 | Pick(4) << 22 | m << 16 | n << 5 | d;
         case 25: // FADDP scalar, ZIP1
             return Pick(2) ? 0x7E30D800 | n << 5 | d : 0x4E803800 | m << 16 | n << 5 | d;
+        case 26: // FMUL, FDIV, FADD, FSUB, FMAX, FMIN, FMAXNM, FMINNM, FNMUL
+        case 27:
+        case 28:
+        case 29:
+            return 0x1E200800 | type | Pick(9) << 12 | m << 16 | n << 5 | d;
+        case 30: // FMOV, FABS, FNEG, FSQRT
+        case 31:
+            return 0x1E204000 | type | Pick(4) << 15 | n << 5 | d;
+        case 32: // FMADD, FMSUB, FNMADD, FNMSUB
+            return 0x1F000000 | type | Pick(2) << 21 | m << 16 | Pick(2) << 15 | Data() << 10 | n << 5 | d;
+        case 33: // FCVT between S and D
+            return (Pick(2) ? 0x1E22C000 : 0x1E624000) | n << 5 | d;
+        case 34: { // FRINTN, P, M, Z, A, X, I
+            constexpr u32 modes[]{0, 1, 2, 3, 4, 6, 7};
+            return 0x1E244000 | type | modes[Pick(7)] << 15 | n << 5 | d;
+        }
+        case 35: // SCVTF, UCVTF from a general register
+            return sf | 0x1E220000 | type | Pick(2) << 16 | n << 5 | d;
+        case 36: { // FCVTZS, FCVTZU, FCVTMS, FCVTAS to a general register
+            constexpr u32 ops[]{0x1E380000, 0x1E390000, 0x1E300000, 0x1E240000};
+            return sf | ops[Pick(4)] | type | n << 5 | d;
+        }
+        case 37: // FCCMP
+            return 0x1E200400 | type | m << 16 | cond | n << 5 | Pick(16);
+        case 38: { // FMULX, FRECPS, FRSQRTS, FCMEQ, FABD scalar
+            constexpr u32 ops[]{0x5E20DC00, 0x5E20FC00, 0x5EA0FC00, 0x5E20E400, 0x7EA0D400};
+            return ops[Pick(5)] | type | m << 16 | n << 5 | d;
+        }
+        case 39: { // SCVTF, UCVTF, FCVTZS, FRECPE, FRSQRTE scalar
+            constexpr u32 ops[]{0x5E21D800, 0x7E21D800, 0x5EA1B800, 0x5EA1D800, 0x7EA1D800};
+            return ops[Pick(5)] | type | n << 5 | d;
+        }
+        case 40: // FMUL, FMLA by an element
+            return (Pick(2) ? 0x5F809000 : 0x5F801000) | Pick(2) << 21 | m << 16 | Pick(2) << 11 | n << 5 | d;
         default: // FMOV Dd, Dn and Sd, Sn
             return 0x1E204000 | Pick(2) << 22 | n << 5 | d;
         }

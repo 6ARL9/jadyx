@@ -63,6 +63,7 @@ struct JitTranslation {
     bool page_table_reuse_stores{true};
     bool copy_to_free_register{};
     bool forward_narrow_writes{};
+    bool scalars_in_vector_registers{};
     bool frame_pointer{true};
     bool track_used_blocks{};
 };

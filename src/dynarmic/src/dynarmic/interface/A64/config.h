@@ -223,6 +223,10 @@ struct UserConfig {
     /// extended in a host register. False: it goes through the emulated state in memory.
     bool forward_narrow_writes = false;
 
+    /// The operands and results of scalar floating point stay in the host's vector registers. False:
+    /// each of them goes through a general register on its way from and to its emulated one.
+    bool scalars_in_vector_registers = false;
+
     /// Blocks keep the host's frame pointer, for profilers that walk stacks with it.
     bool frame_pointer = true;
 

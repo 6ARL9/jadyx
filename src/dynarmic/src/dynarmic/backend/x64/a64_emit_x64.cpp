@@ -98,6 +98,7 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block, bool unused) noex
     }(), any_xmm, conf.copy_to_free_register};
 
     A64EmitContext ctx{conf, reg_alloc, block, shared_labels};
+    ctx.scalars_in_xmm = conf.scalars_in_vector_registers && code.HasHostFeature(HostFeature::SSE41);
 
     // Start emitting.
     const bool count_bytes = JitProfile::enabled.load(std::memory_order_relaxed);

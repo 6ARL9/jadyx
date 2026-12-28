@@ -70,6 +70,8 @@ struct EmitContext {
     RegAlloc& reg_alloc;
     IR::Block& block;
     boost::container::stable_vector<Xbyak::Label>& shared_labels;
+    /// See A64::UserConfig::scalars_in_vector_registers.
+    bool scalars_in_xmm = false;
 };
 
 class EmitX64 {

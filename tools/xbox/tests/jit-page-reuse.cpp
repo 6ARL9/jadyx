@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // How 64-bit guest code is translated (jit_page_reuse, jit_copy_free, jit_forward,
-// jit_frame_pointer): the same random programs, on memory partly missing from the page table, must
+// jit_frame_pointer, jit_scalars): the same random programs, on memory partly missing from the page table, must
 // leave the same registers and memory with and without each of them. Then how long a loop takes.
 // Runs the production UWP Dynarmic library. Build like jit-prewarm.cpp.
 
@@ -93,7 +93,7 @@ struct Callbacks final : Dynarmic::A64::UserCallbacks {
 struct Way {
     const char* name;
     std::uint32_t reuse{};
-    bool stores{true}, copy{}, forward{}, frame{true};
+    bool stores{true}, copy{}, forward{}, frame{true}, scalars{};
 };
 
 struct Core {
@@ -126,6 +126,7 @@ struct Core {
         config.copy_to_free_register = way.copy;
         config.forward_narrow_writes = way.forward;
         config.frame_pointer = way.frame;
+        config.scalars_in_vector_registers = way.scalars;
         jit = std::make_unique<Dynarmic::A64::Jit>(config);
         cb.jit = jit.get();
     }
@@ -188,7 +189,8 @@ constexpr std::array Ways{
     Way{.name = "copies in free registers", .copy = true},
     Way{.name = "narrow writes forwarded", .forward = true},
     Way{.name = "no frame pointer", .frame = false},
-    Way{.name = "all", .reuse = 256, .copy = true, .forward = true, .frame = false},
+    Way{.name = "floats in vector registers", .scalars = true},
+    Way{.name = "all", .reuse = 256, .copy = true, .forward = true, .frame = false, .scalars = true},
 };
 
 void Compare(std::size_t programs, std::size_t inline_budget) {
@@ -315,12 +317,44 @@ const std::vector<std::uint32_t> Loop{
     Svc,
 };
 
-void Time() {
+// The kind of loop games spend most in: a few floats of an object read, one computed from the other,
+// limited and written back.
+std::vector<std::uint32_t> Floats() {
+    enum : std::uint32_t { Mul = 0x1E200800, Add = 0x1E202800, Sub = 0x1E203800 };
+    std::vector<std::uint32_t> code{
+        0x2D400680, // ldp s0, s1, [x20]
+        0x2D410E82, // ldp s2, s3, [x20, #8]
+    };
+    const auto op = [&](std::uint32_t what, std::uint32_t d, std::uint32_t n, std::uint32_t m) {
+        code.push_back(what | m << 16 | n << 5 | d);
+    };
+    op(Mul, 4, 0, 1);
+    op(Mul, 5, 2, 3);
+    op(Add, 4, 4, 5);
+    op(Sub, 6, 0, 2);
+    op(Mul, 6, 6, 4);
+    op(Add, 7, 1, 6);
+    op(Mul, 7, 7, 5);
+    op(Sub, 8, 4, 7);
+    op(Mul, 9, 8, 8);
+    op(Add, 9, 9, 6);
+    code.push_back(0x1E2A2120);      // fcmp s9, s10
+    code.push_back(0x1E2AAD2B);      // fcsel s11, s9, s10, ge
+    op(Mul, 12, 11, 4);
+    op(Add, 12, 12, 8);
+    code.push_back(0x2D04268C);      // stp s12, s9, [x20, #32]
+    code.push_back(0xD100075A);      // sub x26, x26, #1
+    code.push_back(0xB5000000 | (std::uint32_t(-std::int32_t(code.size())) & 0x7FFFF) << 5 | 26); // cbnz x26
+    code.push_back(Svc);
+    return code;
+}
+
+void Time(const char* name, const std::vector<std::uint32_t>& code) {
     Dynarmic::SetInlineAccessBudget(std::size_t{448} << 20);
-    constexpr std::uint64_t Turns = 4000000;
+    constexpr std::uint64_t Turns = 3000000;
     std::vector<std::unique_ptr<Core>> cores;
     for (const Way& way : Ways) {
-        cores.push_back(std::make_unique<Core>(way, Loop));
+        cores.push_back(std::make_unique<Core>(way, code));
         cores.back()->Map(0xFFFF, 0xFFFF);
     }
     std::array<double, Ways.size()> best;
@@ -346,11 +380,11 @@ void Time() {
     }
     for (std::size_t w = 0; w < cores.size(); ++w) {
         if (!Same(*cores[0], *cores[w])) {
-            std::cerr << "FAIL loop, " << Ways[w].name << "\n";
+            std::cerr << "FAIL " << name << ", " << Ways[w].name << "\n";
             Report(*cores[0], *cores[w]);
             std::exit(1);
         }
-        std::cout << "loop, " << Ways[w].name << ": " << best[w] << " ns a turn, "
+        std::cout << name << ", " << Ways[w].name << ": " << best[w] << " ns a turn, "
                   << 100.0 * best[w] / best[0] << " %\n";
     }
 }
@@ -361,6 +395,7 @@ int main(int argc, char** argv) {
     const std::size_t programs = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 6000;
     Compare(programs, std::size_t{448} << 20);
     Compare(programs / 2, 0);
-    Time();
+    Time("an object's update", Loop);
+    Time("floats", Floats());
     return 0;
 }
