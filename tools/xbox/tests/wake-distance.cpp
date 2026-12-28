@@ -4,8 +4,10 @@
 // game's own value counts again when it fills the table anew, and nothing is written elsewhere.
 // g++ -std=c++20 -I src tools/xbox/tests/wake-distance.cpp && ./a.out
 #undef NDEBUG
+#include <algorithm>
 #include <cassert>
 #include <iostream>
+#include <string_view>
 #include "core/wake_distance.h"
 using namespace Core::Placement;
 namespace {
@@ -66,13 +68,25 @@ int main() {
                       [&](const std::string& line) { log.push_back(line); }};
     Round(wake);
     assert(game.writes == 0 && log.empty()); // the game has no table yet
+    for (u32 i = 0; i < 1000; ++i) wake.Tick();
+    assert(log.size() == 1 && log[0] == "waking distances: no table of kinds yet (manager 0x0, objects 0x0)");
+    log.clear();
     game.loaded = true;
     const auto before = game.heap;
     Round(wake);
     assert(game.Wakes(0) == 90.0f && game.Wakes(1) == 100.0f && game.Wakes(2) == 40.0f);
     assert(game.Wakes(3) == 700.0f && game.Wakes(4) == 0.0f && game.Wakes(5) == 150.0f);
-    assert(game.Wakes(5999) == 20.0f && game.writes == 4 && log.size() == 4);
-    assert(log[0] == "Enemy_Bokoblin_Junior wakes at 60 m, now 90 (created at 200 m)");
+    assert(game.Wakes(5999) == 20.0f && game.writes == 4);
+    // Four changes, the rows of the six kinds that are ours (four at most of each start), and what a
+    // whole time over the table found: as many as changed it, not one each time.
+    const auto count = [&](std::string_view start) {
+        return std::count_if(log.begin(), log.end(), [&](const std::string& l) { return l.starts_with(start); });
+    };
+    assert(count("kind Enemy_") == 4 && count("kind Animal_") == 2 && count("kind ") == 6);
+    assert(count("waking distances: 7 kinds with a name, 6 of ours, 4 changed, 0 unreadable, "
+                 "everything at 5 m: unknown; metres (kinds): 0 (1) 10 (1) 50 (1) 60 (1) 120 (1) 700 (1)") == 1);
+    assert(count("Enemy_Bokoblin_Junior wakes at 60 m, now 90 (created at 200 m)") == 1 && log.size() == 11);
+    assert(count("kind Enemy_Bokoblin_Junior: +216=200 +256=60") == 1);
     // Only those four numbers changed.
     std::size_t changed = 0;
     for (std::size_t i = 0; i + 4 <= before.size(); i += 4) changed += std::memcmp(&before[i], &game.heap[i], 4) != 0;
@@ -80,11 +94,30 @@ int main() {
     Round(wake);
     Round(wake);
     assert(game.writes == 4 && game.Wakes(0) == 90.0f); // once, not again and again
+    assert(log.size() == 11);                           // nor in the log
     // The game fills a place with another kind, and one again with its own value.
     game.Set(0, "Enemy_Moriblin_Junior", 40.0f);
     game.Wakes(1) = 50.0f;
     game.Set(5, "Weapon_Bow_001", 150.0f);
     Round(wake);
     assert(game.Wakes(0) == 60.0f && game.Wakes(1) == 100.0f && game.Wakes(5) == 150.0f && game.writes == 6);
+    // The log ends, whatever the game does with its table.
+    for (u32 i = 0; i < 400; ++i) {
+        game.Set(100 + i, "Animal_Horse", static_cast<f32>(i % 200));
+        Round(wake);
+    }
+    assert(log.size() < 200);
+    // A table with nothing of ours says so.
+    Game other;
+    other.loaded = true;
+    other.Ref<u64>(Game::MANAGER + Layout::MANAGER_OBJECTS) = Game::OBJECTS;
+    other.Set(0, "Weapon_Sword_001", 40.0f);
+    std::vector<std::string> said;
+    WakeDistance none{other.Access(), Game::IMAGE, *WakeDistance::Parse("Enemy_:150"),
+                      [&](const std::string& line) { said.push_back(line); }};
+    Round(none);
+    Round(none);
+    assert(other.writes == 0 && said.size() == 1);
+    assert(said[0].starts_with("waking distances: 1 kinds with a name, 0 of ours, 0 changed"));
     std::puts("wake-distance PASS");
 }
