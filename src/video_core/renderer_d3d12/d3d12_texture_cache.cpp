@@ -470,10 +470,9 @@ bool TextureCacheRuntime::PrepareGcDownload(Image& image,
                                            StagingBufferRef& map) {
     const VideoCore::FrameTrace::ScopedSpan trace_prepare{
         VideoCore::FrameTrace::Event::TextureGcPrepare, image.gpu_addr};
-    constexpr u64 PendingBudget = 8ULL * 1024 * 1024;
-    constexpr u64 RecoveryHeadroom = 64ULL * 1024 * 1024;
+    constexpr u64 PendingBudget = GC_PENDING_BUDGET;
     const bool recover_now = pressure_snapshot.app_limit != 0 &&
-                             pressure_snapshot.AppFree() < RecoveryHeadroom;
+                             pressure_snapshot.AppFree() < GC_RECOVERY_HEADROOM;
     auto& pending = image.gc_readback;
     if (pending && (pending->modification_tick != image.modification_tick ||
                     pending->write_version != image.write_version ||
@@ -584,6 +583,14 @@ bool TextureCacheRuntime::PrepareGcDownload(Image& image,
 
 void TextureCacheRuntime::CompleteGcDownload(Image& image) {
     image.gc_readback.reset();
+}
+bool TextureCacheRuntime::HasGcDownload(const Image& image) const noexcept {
+    return image.gc_readback != nullptr;
+}
+bool TextureCacheRuntime::CanQueueGcDownload(const Image& image) const noexcept {
+    const bool recover_now = pressure_snapshot.app_limit != 0 &&
+                             pressure_snapshot.AppFree() < GC_RECOVERY_HEADROOM;
+    return !recover_now && image.unswizzled_size_bytes <= GC_QUEUED_LARGEST && image.CanTransfer();
 }
 void TextureCacheRuntime::TickFrame() {
     ++gc_frame;
@@ -723,6 +730,8 @@ std::optional<VideoCommon::TextureGcPolicy> TextureCacheRuntime::GetTextureGcPol
                 frame_time.Microseconds());
         }
         unused_frames = policy.min_age;
+        policy.save_age = SaveAge(texture_save_idle_s.load(std::memory_order_relaxed),
+                                  frame_time.Microseconds());
         return policy;
     };
     // Yielding to the guest: below Critical the yield's shorter age applies, over the cap or not.

@@ -159,6 +159,23 @@ inline void SetTextureEvictByNeed(bool enabled) {
                               UnusedTimeForNeed(wanted > free ? wanted - free : 0) / frame_us);
     return policy;
 }
+/// boot.cfg "texture_save_idle_s=N": short of memory or over the textures' cap, images the GPU wrote and
+/// nobody used for N seconds are saved to the guest's memory and dropped, as many as fit in the
+/// time of a pass (VideoCommon::GcSaves). Tears of the Kingdom draws its ground into such images: in the
+/// first minutes some 400 of them, 230 MiB, stayed long after their use because only one or two a
+/// second could go, and the game's own memory went to disk for want of the room. 0: off.
+inline std::atomic<u32> texture_save_idle_s{0};
+inline void SetTextureSaveIdleSeconds(u32 seconds) {
+    texture_save_idle_s.store(seconds == 0 ? 0 : std::clamp<u32>(seconds, 3, 600),
+                              std::memory_order_relaxed);
+}
+/// TextureGcPolicy::save_age for that, in frames `frame_us` apart; never few enough for the GPU to be
+/// still at work with the image.
+[[nodiscard]] constexpr u64 SaveAge(u32 seconds, u64 frame_us) {
+    if (seconds == 0) return 0;
+    frame_us = frame_us == 0 ? 33'334 : std::clamp<u64>(frame_us, 8'000, 250'000);
+    return std::max<u64>(u64{seconds} * 1'000'000 / frame_us, 12);
+}
 /// boot.cfg "texture_idle_s=N": clean textures nobody used for N seconds go although nothing is
 /// short yet, a few at a time. Free memory never stays free: the guest's went to disk to keep some,
 /// the textures grew into it, and in a session of Breath of the Wild they went from 770 to 1440

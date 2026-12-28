@@ -41,6 +41,7 @@
 #include "video_core/present_diag.h"
 #include "video_core/surface.h"
 #include "video_core/texture_cache/descriptor_table.h"
+#include "video_core/texture_cache/gc_saves.h"
 #include "video_core/texture_cache/gc_walk.h"
 #include "video_core/texture_cache/image_base.h"
 #include "video_core/texture_cache/image_info.h"
@@ -667,6 +668,12 @@ private:
     void AllowTargets(ImageId image_id);
     /// Moves images the GC kept in sparse heaps into fuller ones, within the runtime's budget.
     void CompactSparseHeaps();
+
+    /// Drops an image the GC chose. saved: its contents went to the guest's memory just before.
+    void EvictUnused(ImageId image_id, bool saved);
+
+    /// TextureGcPolicy::save_age: images the GPU wrote and nobody used for `age` frames.
+    void SaveUnusedTargets(u64 age, u64 budget_us);
     bool ScaleUp(Image& image);
     bool ScaleDown(Image& image);
     u64 GetScaledImageSizeBytes(const ImageBase& image);
@@ -828,6 +835,11 @@ private:
     GcWalk gc_sparse_walk;
     GcWalk gc_walk;
     GcWalk gc_aggressive_walk;
+    GcWalk gc_saves_walk;
+    GcSaves<ImageId> gc_saves;
+    struct {
+        u64 saved, saved_bytes, covered, covered_bytes, us;
+    } diag_saves{};
     u64 diag_sparse_evicted = 0;
     /// An image the GC evicted that the guest asks for again soon after is a reload: its
     /// upload is paid twice. Counts and bytes measure what a smarter eviction order could save.

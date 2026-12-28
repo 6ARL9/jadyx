@@ -18,5 +18,8 @@ struct TextureGcPolicy {
     bool count_kept{true};
     /// An aggressive pass that still keeps what came back soon after an eviction (gc_keep_until).
     bool keep_reloads{};
+    /// Images the GPU wrote that nobody used for so many frames are saved to the guest's memory and
+    /// dropped, as many as fit in time_budget_us (gc_saves.h). 0: only through max_downloads.
+    u64 save_age{};
 };
 }

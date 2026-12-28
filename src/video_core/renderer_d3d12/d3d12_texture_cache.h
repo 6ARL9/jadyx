@@ -121,6 +121,12 @@ public:
     bool PrepareGcDownload(Image& image, std::span<const VideoCommon::BufferImageCopy> copies,
                            StagingBufferRef& map);
     void CompleteGcDownload(Image& image);
+    [[nodiscard]] bool HasGcDownload(const Image& image) const noexcept;
+    /// Whether PrepareGcDownload would queue a copy of it, and so never wait for the GPU.
+    [[nodiscard]] bool CanQueueGcDownload(const Image& image) const noexcept;
+    [[nodiscard]] bool GcDownloadsFull() const noexcept {
+        return gc_pending_bytes + GC_QUEUED_LARGEST > GC_PENDING_BUDGET;
+    }
     void ReleaseGcReadback(StagingBufferRef& map);
     void TickFrame();
     [[nodiscard]] CacheMemorySnapshot BeginMemoryGuardFrame() {
@@ -415,6 +421,12 @@ private:
     bool has_sparse_heaps{};
     u64 gc_pending_bytes{};
     u64 gc_peak_pending_bytes{};
+    /// Readback memory that images on their way out of the cache may take in all, and each of those
+    /// that CanQueueGcDownload lets through.
+    static constexpr u64 GC_PENDING_BUDGET = 8ULL * 1024 * 1024;
+    static constexpr u64 GC_QUEUED_LARGEST = 2ULL * 1024 * 1024;
+    /// With less free than this, an image is waited for: its memory is needed now.
+    static constexpr u64 GC_RECOVERY_HEADROOM = 64ULL * 1024 * 1024;
     LightTextures light_textures;
     bool next_image_sampled{};
     /// A game with multisampled colour copies its samples into plain images by drawing: from the

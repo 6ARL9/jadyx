@@ -181,6 +181,7 @@ void TextureCache<P>::RunGarbageCollector() {
     bool sparse_only = false;
     bool count_kept = true;
     bool keep_reloads = false;
+    u64 save_age = 0;
     const auto Configure = [&](bool allow_aggressive) {
         high_priority_mode = total_used_memory >= expected_memory;
         aggressive_mode = allow_aggressive && total_used_memory >= critical_memory;
@@ -196,6 +197,7 @@ void TextureCache<P>::RunGarbageCollector() {
                 time_budget_us = policy->time_budget_us;
                 downloads_left = policy->max_downloads;
                 keep_reloads = policy->keep_reloads;
+                save_age = policy->save_age;
                 // Under pressure with a time budget, the images kept do not use up the iterations
                 // either (TextureGcPolicy::count_kept).
                 count_kept = time_budget_us == 0 || (!high_priority_mode && policy->count_kept);
@@ -205,7 +207,7 @@ void TextureCache<P>::RunGarbageCollector() {
     using VideoCommon::GcVisit;
     const auto Cleanup = [this, &num_iterations, &high_priority_mode, &aggressive_mode,
                           &downloads_left, &backend_policy, &count_kept, &keep_reloads,
-                          &sparse_only](ImageId image_id) {
+                          &sparse_only, &save_age](ImageId image_id) {
         if (num_iterations == 0) {
             return GcVisit::Stop;
         }
@@ -230,7 +232,7 @@ void TextureCache<P>::RunGarbageCollector() {
             ++diag_large_kept;
             return GcVisit::Kept;
         }
-        const bool must_download = IsDownloadable(image) && False(image.flags & ImageFlagBits::BadOverlap);
+        bool must_download = IsDownloadable(image) && False(image.flags & ImageFlagBits::BadOverlap);
         if ((!aggressive_mode && True(image.flags & ImageFlagBits::CostlyLoad)) ||
             (!high_priority_mode && !sparse_only && must_download)) {
             ++diag_gc[must_download ? 2 : 3];
@@ -239,6 +241,15 @@ void TextureCache<P>::RunGarbageCollector() {
         if (must_download && downloads_left == 0) {
             ++diag_gc[2];
             return GcVisit::Kept;
+        }
+        if (must_download && save_age != 0) {
+            const auto need = VideoCommon::SaveNeedOf(
+                image, [this](ImageId id) -> const Image& { return slot_images[id]; });
+            if (need == VideoCommon::GcSaveNeed::Wait) {
+                ++diag_gc[2];
+                return GcVisit::Kept;
+            }
+            must_download = need == VideoCommon::GcSaveNeed::Save;
         }
         if (!count_kept) --num_iterations;
         ++diag_gc[0];
@@ -274,20 +285,7 @@ void TextureCache<P>::RunGarbageCollector() {
                              swizzle_data_buffer);
             }
         }
-        VideoCore::FrameTrace::Mark(VideoCore::FrameTrace::Event::TextureEvict,
-                                    image.gpu_addr,
-                                    static_cast<u64>(image.guest_size_bytes) |
-                                        (must_download ? (1ULL << 63) : 0));
-        const VideoCore::FrameTrace::ScopedSpan trace_release{
-            VideoCore::FrameTrace::Event::TextureGcRelease, image.gpu_addr};
-        if (True(image.flags & ImageFlagBits::Tracked)) {
-            UntrackImage(image, image_id);
-        }
-        gc_evicted_at[image.gpu_addr] = frame_tick;
-        NoteImageDeleted(image, must_download ? ImageDeleteReason::EvictedWithDownload
-                                              : ImageDeleteReason::Evicted);
-        UnregisterImage(image_id);
-        DeleteImage(image_id, image.scale_tick > frame_tick + 5);
+        EvictUnused(image_id, must_download);
         if (!backend_policy && aggressive_mode && total_used_memory < critical_memory) {
             num_iterations >>= 2;
             aggressive_mode = false;
@@ -298,6 +296,7 @@ void TextureCache<P>::RunGarbageCollector() {
         return GcVisit::Evicted;
     };
     Configure(false);
+    SaveUnusedTargets(save_age, time_budget_us);
     if constexpr (requires { runtime.HasSparseHeaps(); }) {
         // Over the cap, the idle images in mostly free heaps go first, render targets too: the
         // oldest-first walk spread its evictions over every heap and emptied none of them.
@@ -325,6 +324,108 @@ void TextureCache<P>::RunGarbageCollector() {
         if (aggressive_mode && frame_tick >= ticks_to_destroy)
             gc_aggressive_walk.Run(lru_cache, frame_tick - ticks_to_destroy, time_budget_us,
                                    GC_REST_FRAMES / 2, Cleanup);
+    }
+}
+
+template <class P>
+void TextureCache<P>::EvictUnused(ImageId image_id, bool saved) {
+    Image& image = slot_images[image_id];
+    VideoCore::FrameTrace::Mark(VideoCore::FrameTrace::Event::TextureEvict, image.gpu_addr,
+                                static_cast<u64>(image.guest_size_bytes) |
+                                    (saved ? (1ULL << 63) : 0));
+    const VideoCore::FrameTrace::ScopedSpan trace_release{
+        VideoCore::FrameTrace::Event::TextureGcRelease, image.gpu_addr};
+    if (True(image.flags & ImageFlagBits::Tracked)) {
+        UntrackImage(image, image_id);
+    }
+    gc_evicted_at[image.gpu_addr] = frame_tick;
+    NoteImageDeleted(image, saved ? ImageDeleteReason::EvictedWithDownload
+                                  : ImageDeleteReason::Evicted);
+    UnregisterImage(image_id);
+    DeleteImage(image_id, image.scale_tick > frame_tick + 5);
+}
+
+template <class P>
+void TextureCache<P>::SaveUnusedTargets(u64 age, u64 budget_us) {
+    if constexpr (requires(Image& image) { runtime.CanQueueGcDownload(image); }) {
+        if (age == 0 && gc_saves.Size() == 0) {
+            return;
+        }
+        const auto start = std::chrono::steady_clock::now();
+        gc_saves.Run(budget_us, [&](ImageId image_id) {
+            Image& image = slot_images[image_id];
+            if (!runtime.HasGcDownload(image)) {
+                return VideoCommon::GcSave::Off;
+            }
+            if (age == 0 || lru_cache.Tick(image.lru_index) + age > frame_tick ||
+                !IsDownloadable(image)) {
+                runtime.CompleteGcDownload(image);
+                return VideoCommon::GcSave::Off;
+            }
+            const auto copies = FixSmallVectorADL(FullDownloadCopies(image.info));
+            typename P::AsyncBuffer map{};
+            if (!runtime.PrepareGcDownload(image, copies, map)) {
+                return runtime.HasGcDownload(image) ? VideoCommon::GcSave::Waiting
+                                                    : VideoCommon::GcSave::Off;
+            }
+            {
+                const VideoCore::FrameTrace::ScopedSpan trace_swizzle{
+                    VideoCore::FrameTrace::Event::TextureGcSwizzle, image.gpu_addr};
+                const VideoCommon::GeoHunt::WriterScope geo_writer{
+                    VideoCommon::GeoHunt::Writer::TextureDownload};
+                SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, map.mapped_span,
+                             swizzle_data_buffer);
+            }
+            runtime.CompleteGcDownload(image);
+            ++diag_saves.saved;
+            diag_saves.saved_bytes += HostSizeBytes(image);
+            EvictUnused(image_id, true);
+            return VideoCommon::GcSave::Done;
+        });
+        if (age != 0 && frame_tick >= age) {
+            gc_saves_walk.Run(lru_cache, frame_tick - age, budget_us / 4, GC_REST_FRAMES,
+                              [&](ImageId image_id) {
+                using VideoCommon::GcVisit;
+                Image& image = slot_images[image_id];
+                constexpr ImageFlagBits not_here =
+                    ImageFlagBits::IsDecoding | ImageFlagBits::Converted | ImageFlagBits::Remapped |
+                    ImageFlagBits::Rescaled | ImageFlagBits::BadOverlap | ImageFlagBits::CostlyLoad;
+                if (True(image.flags & not_here) || image.gc_keep_until > frame_tick ||
+                    !IsDownloadable(image) || IsPixelFormatASTC(image.info.format) ||
+                    VideoCore::Surface::GetFormatType(image.info.format) !=
+                        VideoCore::Surface::SurfaceType::ColorTexture) {
+                    return GcVisit::Kept;
+                }
+                const auto need = VideoCommon::SaveNeedOf(
+                    image, [this](ImageId id) -> const Image& { return slot_images[id]; });
+                if (need == VideoCommon::GcSaveNeed::Covered) {
+                    ++diag_saves.covered;
+                    diag_saves.covered_bytes += HostSizeBytes(image);
+                    EvictUnused(image_id, false);
+                    return GcVisit::Evicted;
+                }
+                if (need == VideoCommon::GcSaveNeed::Wait || runtime.HasGcDownload(image)) {
+                    return GcVisit::Kept;
+                }
+                if (runtime.GcDownloadsFull()) {
+                    return GcVisit::Stop;
+                }
+                if (!runtime.CanQueueGcDownload(image)) {
+                    return GcVisit::Kept;
+                }
+                const auto copies = FixSmallVectorADL(FullDownloadCopies(image.info));
+                typename P::AsyncBuffer map{};
+                if (runtime.PrepareGcDownload(image, copies, map) ||
+                    !runtime.HasGcDownload(image)) {
+                    return GcVisit::Kept;
+                }
+                gc_saves.Add(image_id);
+                return GcVisit::Evicted;
+            });
+        }
+        diag_saves.us += static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                              std::chrono::steady_clock::now() - start)
+                                              .count());
     }
 }
 
@@ -440,6 +541,12 @@ void TextureCache<P>::TickFrame() {
                  diag_gc[3], diag_sparse_evicted, GC_RELOAD_WINDOW, diag_reload[0], diag_reload[1] >> 20,
                  diag_reload_kept, diag_large_kept, total_used_memory >> 20, expected_memory >> 20, critical_memory >> 20,
                  slot_images.size());
+        if (diag_saves.saved + diag_saves.covered != 0) {
+            LOG_INFO(HW_GPU, "Texture cache: written by the GPU and unused: {} saved and dropped "
+                     "({} MiB), {} dropped with a newer copy at hand ({} MiB), {} on their way; {} ms",
+                     diag_saves.saved, diag_saves.saved_bytes >> 20, diag_saves.covered,
+                     diag_saves.covered_bytes >> 20, gc_saves.Size(), diag_saves.us / 1000);
+        }
     }
 
     LogRepeatReads();
@@ -4284,6 +4391,7 @@ template <class P>
 void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
     // A download queued for it would read a slot reused by another image.
     DropPendingDownloads(image_id);
+    gc_saves.Forget(image_id);
     ImageBase& image = slot_images[image_id];
     for (const auto& async_decode : async_decodes) {
         if (async_decode->image_id == image_id) {
