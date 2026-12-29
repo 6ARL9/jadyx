@@ -536,7 +536,7 @@ void A64EmitX64::EmitA64WriteMemory128(A64EmitContext& ctx, IR::Inst* inst) {
 
 void A64EmitX64::EmitA64PageEntry(A64EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
-    const u32 below = args[1].GetImmediateU32();
+    const s32 to_first = s32(args[1].GetImmediateU32()); // from the address to the first byte of all
     const u32 bytes = args[2].GetImmediateU32();
     const bool write = args[3].GetImmediateU1();
     const Xbyak::Reg64 vaddr = ctx.reg_alloc.UseGpr(code, args[0]);
@@ -544,15 +544,19 @@ void A64EmitX64::EmitA64PageEntry(A64EmitContext& ctx, IR::Inst* inst) {
     SharedLabel none = ctx.GenSharedLabel(), end = ctx.GenSharedLabel();
 
     // All of the group in one page, or its accesses look their own up.
-    if (below != 0) {
-        code.lea(entry.cvt32(), ptr[vaddr - below]);
+    if (to_first != 0) {
+        code.lea(entry.cvt32(), ptr[vaddr + to_first]);
     } else {
         code.mov(entry.cvt32(), vaddr.cvt32());
     }
     code.and_(entry.cvt32(), u32(page_table_const_mask));
     code.cmp(entry.cvt32(), u32(page_table_const_size) - bytes);
     code.ja(*none, code.T_NEAR);
-    code.mov(entry, vaddr);
+    if (to_first != 0) {
+        code.lea(entry, ptr[vaddr + to_first]);
+    } else {
+        code.mov(entry, vaddr);
+    }
     code.shr(entry, int(page_table_const_bits));
     code.test(entry, u32(~((u64{1} << (conf.page_table_address_space_bits - page_table_const_bits)) - 1)));
     code.jnz(*none, code.T_NEAR);
@@ -576,9 +580,21 @@ const void* A64EmitX64::WholeAccess(bool write, size_t bitsize, int vaddr_idx, i
     return reinterpret_cast<const void*>(fallbacks.at(std::make_tuple(false, bitsize, vaddr_idx, value_idx)));
 }
 
+// The routines take the whole address in its register, which gets its value back.
+static void EmitCallWithOffset(BlockOfCode& code, const void* routine, Xbyak::Reg64 vaddr, s32 offset) {
+    if (offset != 0) {
+        code.lea(vaddr, ptr[vaddr + offset]);
+    }
+    code.call(routine);
+    if (offset != 0) {
+        code.lea(vaddr, ptr[vaddr - offset]);
+    }
+}
+
 template<std::size_t bitsize>
 void A64EmitX64::EmitReadWithEntry(A64EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    const s32 offset = s32(args[2].GetImmediateU32());
     const Xbyak::Reg64 vaddr = ctx.reg_alloc.UseGpr(code, args[0]);
     const Xbyak::Reg64 entry = ctx.reg_alloc.UseGpr(code, args[1]);
     const int value_idx = bitsize == 128 ? ctx.reg_alloc.ScratchXmm(code).getIdx() : ctx.reg_alloc.ScratchGpr(code).getIdx();
@@ -590,12 +606,12 @@ void A64EmitX64::EmitReadWithEntry(A64EmitContext& ctx, IR::Inst* inst) {
             const Xbyak::Xmm result = ctx.reg_alloc.ScratchXmm(code);
             code.test(entry, entry);
             code.jz(*other, code.T_NEAR);
-            EmitVectorLoad<bitsize>(code, result, entry + vaddr);
+            EmitVectorLoad<bitsize>(code, result, entry + vaddr + offset);
             code.L(*end);
 
             ctx.deferred_emits.emplace_back([=, this] {
                 code.L(*other);
-                code.call(routine);
+                EmitCallWithOffset(code, routine, vaddr, offset);
                 EmitVectorFromGpr<bitsize>(code, result, value_idx);
                 code.jmp(*end, code.T_NEAR);
             });
@@ -606,12 +622,12 @@ void A64EmitX64::EmitReadWithEntry(A64EmitContext& ctx, IR::Inst* inst) {
 
     code.test(entry, entry);
     code.jz(*other, code.T_NEAR);
-    EmitReadMemoryMov<bitsize>(code, value_idx, entry + vaddr, false);
+    EmitReadMemoryMov<bitsize>(code, value_idx, entry + vaddr + offset, false);
     code.L(*end);
 
     ctx.deferred_emits.emplace_back([=, this] {
         code.L(*other);
-        code.call(routine);
+        EmitCallWithOffset(code, routine, vaddr, offset);
         code.jmp(*end, code.T_NEAR);
     });
     if constexpr (bitsize == 128) {
@@ -624,20 +640,28 @@ void A64EmitX64::EmitReadWithEntry(A64EmitContext& ctx, IR::Inst* inst) {
 template<std::size_t bitsize>
 void A64EmitX64::EmitWriteWithEntry(A64EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
-    const Xbyak::Reg64 vaddr = ctx.reg_alloc.UseGpr(code, args[0]);
+    Xbyak::Reg64 vaddr = ctx.reg_alloc.UseGpr(code, args[0]);
     const int value_idx = bitsize == 128 ? ctx.reg_alloc.UseXmm(code, args[1]).getIdx() : ctx.reg_alloc.UseGpr(code, args[1]).getIdx();
     const Xbyak::Reg64 entry = ctx.reg_alloc.UseGpr(code, args[2]);
+    s32 offset = s32(args[3].GetImmediateU32());
+    if (offset != 0 && bitsize != 128 && value_idx == vaddr.getIdx()) {
+        // It stores the address it counts from: the routine needs both.
+        const Xbyak::Reg64 whole = ctx.reg_alloc.ScratchGpr(code);
+        code.lea(whole, ptr[vaddr + offset]);
+        vaddr = whole;
+        offset = 0;
+    }
     const void* const routine = WholeAccess(true, bitsize, vaddr.getIdx(), value_idx);
     SharedLabel other = ctx.GenSharedLabel(), end = ctx.GenSharedLabel();
 
     code.test(entry, entry);
     code.jz(*other, code.T_NEAR);
-    EmitWriteMemoryMov<bitsize>(code, entry + vaddr, value_idx, false);
+    EmitWriteMemoryMov<bitsize>(code, entry + vaddr + offset, value_idx, false);
     code.L(*end);
 
     ctx.deferred_emits.emplace_back([=, this] {
         code.L(*other);
-        code.call(routine);
+        EmitCallWithOffset(code, routine, vaddr, offset);
         code.jmp(*end, code.T_NEAR);
     });
 }

@@ -233,6 +233,16 @@ struct UserConfig {
     /// every other core that polls the same value.
     bool plain_ordered_loads = false;
 
+    /// The flags of a comparison are used where the host left them while nothing has touched them, by a
+    /// conditional branch at the end of the block and by conditional selects; and a branch on a zero
+    /// or on a bit tests it there. False: they are stored in the emulated state, or on the stack, and
+    /// read back.
+    bool branch_on_host_flags = false;
+
+    /// Accesses that share an entry of the page table (page_table_reuse_bytes) add their offset as
+    /// they use the memory. False: each computes its address in a register before.
+    bool fold_access_offsets = false;
+
     /// Blocks keep the host's frame pointer, for profilers that walk stacks with it.
     bool frame_pointer = true;
 

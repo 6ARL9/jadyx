@@ -62,6 +62,7 @@
 #include "video_core/rasterizer_download_area.h"
 #include "video_core/readback_trace.h"
 #include "video_core/semaphore_order.h"
+#include "video_core/texture_cache/view_users.h"
 #include "video_core/renderer_d3d12/d3d12_async_pipelines.h"
 #include "video_core/renderer_d3d12/d3d12_cache_policy.h"
 #include "video_core/renderer_d3d12/d3d12_frame_gen_pacer.h"
@@ -253,6 +254,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     VideoCore::SetBufferDownloadsRead(config.buffer_downloads_read);
     VideoCore::SetExactUniformBuffers(config.uniform_exact);
     VideoCore::SetDirectIndirectDraws(config.indirect_direct);
+    VideoCommon::SetTextureViewUsers(config.texture_view_users);
     Service::HID::SetPadSamplePeriod(config.pad_sample_ms);
     SetPadLog(config.pad_log);
     if (config.cpu_probe) Jadyx::RunCpuProbe(WriteDiag);
@@ -332,6 +334,10 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     // Keep the shared setting for other backends. D3D12 prepares on workers and always waits
     // for the exact PSO when a dependent draw reaches the command stream.
     Settings::values.use_asynchronous_shaders.SetValue(config.async_shaders);
+    // Pages open to plain stores close again while the game fills them (cpu_write_open): each store
+    // has to see that at once, unless who closes them waits.
+    const bool stores_share_entries =
+        config.jit_page_reuse_stores && (!config.cpu_write_open || config.cpu_write_open_runs);
     WriteDiag(std::string("step: fastmem ") +
               (config.fastmem == BootConfig::Fastmem::Off      ? "off"
                : config.fastmem == BootConfig::Fastmem::Auto   ? "auto -> page table"
@@ -343,11 +349,13 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
               ", guest memory accesses " + (config.jit_thunks ? "through thunks" : "inline") +
               (config.jit_shared_cache ? ", one JIT cache shared by the cores" : "") +
               ", page entries reused within " + std::to_string(config.jit_page_reuse) + " bytes" +
-              (config.jit_page_reuse_stores && !config.cpu_write_open ? "" : " by loads") +
+              (stores_share_entries ? "" : " by loads") +
               (config.jit_copy_free ? ", copies in free registers" : "") +
               (config.jit_forward ? ", narrow writes forwarded" : "") +
               (config.jit_scalars ? ", floats kept in vector registers" : "") +
               (config.jit_plain_acquire ? ", plain load-acquires" : "") +
+              (config.jit_host_flags ? ", branches on the host's flags" : "") +
+              (config.jit_fold_offsets ? ", offsets in the accesses" : "") +
               (config.jit_frame_pointer ? "" : ", no frame pointer") +
               (config.jit_profile_used ? ", unused blocks leave the profile" : ""));
     D3D12::SetTracedFrame(config.traced_frame, config.traced_frames);
@@ -378,13 +386,13 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     Core::SetJitSharedCodeCache(config.jit_shared_cache);
     Core::SetJitTranslation({
         .page_table_reuse_bytes = config.jit_page_reuse,
-        // Pages open to plain stores close again while the game fills them (cpu_write_open): each
-        // store has to see that at once.
-        .page_table_reuse_stores = config.jit_page_reuse_stores && !config.cpu_write_open,
+        .page_table_reuse_stores = stores_share_entries,
         .copy_to_free_register = config.jit_copy_free,
         .forward_narrow_writes = config.jit_forward,
         .scalars_in_vector_registers = config.jit_scalars,
         .plain_ordered_loads = config.jit_plain_acquire,
+        .branch_on_host_flags = config.jit_host_flags,
+        .fold_access_offsets = config.jit_fold_offsets,
         .frame_pointer = config.jit_frame_pointer,
         .track_used_blocks = config.jit_profile_used,
     });
@@ -586,6 +594,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     VideoCommon::CpuWriteQueue::SetMergeWrites(config.cpu_write_merge);
     VideoCommon::CpuWriteQueue::SetTryFirst(config.cpu_write_try_first);
     VideoCommon::CpuWriteOpen::SetEnabled(config.cpu_write_open);
+    VideoCommon::CpuWriteOpen::SetStoresInRuns(stores_share_entries);
     Common::DisplayClock::follow.store(config.vsync_follow_display, std::memory_order_relaxed);
     Common::DisplayClock::audio_follow.store(config.audio_follow_display,
                                              std::memory_order_relaxed);

@@ -1634,6 +1634,7 @@ void RasterizerD3D12::DrainCpuWrites() {
             const u64 page = Common::AlignDown(address, VideoCommon::CpuWriteOpen::PAGE_BYTES);
             VideoCommon::CpuWriteOpen::KeepClosed(page);
             device_memory.CloseStores(page);
+            VideoCommon::CpuWriteOpen::WaitForRuns();
             apply(page, VideoCommon::CpuWriteOpen::PAGE_BYTES);
             ++closed;
         });

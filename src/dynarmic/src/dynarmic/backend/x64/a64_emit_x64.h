@@ -161,6 +161,11 @@ public:
     void EmitPatchJz(const IR::LocationDescriptor& target_desc, CodePtr target_code_ptr = nullptr) override;
     void EmitPatchJmp(const IR::LocationDescriptor& target_desc, CodePtr target_code_ptr = nullptr) override;
     void EmitPatchMovRcx(CodePtr target_code_ptr = nullptr) override;
+    /// What the block that is being emitted leaves its last branch (EmitContext::HostHasFlags,
+    /// EmitContext::check_bit).
+    bool branch_has_flags = false;
+    CheckBit branch_checks = CheckBit::OnStack;
+
     void EmitConditionalLink(PatchKind kind, const IR::LocationDescriptor& target_desc, CodePtr target_code_ptr);
     /// Code that stores the guest PC of `target_desc` and leaves through `exit`.
     void EmitStorePcAndExit(const IR::LocationDescriptor& target_desc, bool force_return);

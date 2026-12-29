@@ -108,6 +108,14 @@ void EmitX64::EmitMostSignificantBit(EmitContext& ctx, IR::Inst* inst) {
 
 void EmitX64::EmitIsZero32(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (inst == ctx.check_source) {
+        const Xbyak::Reg32 value = ctx.reg_alloc.UseGpr(code, args[0]).cvt32();
+        const Xbyak::Reg64 unread = ctx.reg_alloc.ScratchGpr(code);
+        code.test(value, value);
+        ctx.check_in = CheckBit::Zero;
+        ctx.reg_alloc.DefineValue(code, inst, unread);
+        return;
+    }
     const Xbyak::Reg32 result = ctx.reg_alloc.UseScratchGpr(code, args[0]).cvt32();
     // TODO: Flag optimization
     code.test(result, result);
@@ -118,6 +126,14 @@ void EmitX64::EmitIsZero32(EmitContext& ctx, IR::Inst* inst) {
 
 void EmitX64::EmitIsZero64(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (inst == ctx.check_source) {
+        const Xbyak::Reg64 value = ctx.reg_alloc.UseGpr(code, args[0]);
+        const Xbyak::Reg64 unread = ctx.reg_alloc.ScratchGpr(code);
+        code.test(value, value);
+        ctx.check_in = CheckBit::Zero;
+        ctx.reg_alloc.DefineValue(code, inst, unread);
+        return;
+    }
     const Xbyak::Reg64 result = ctx.reg_alloc.UseScratchGpr(code, args[0]);
     // TODO: Flag optimization
     code.test(result, result);
@@ -128,6 +144,20 @@ void EmitX64::EmitIsZero64(EmitContext& ctx, IR::Inst* inst) {
 
 void EmitX64::EmitTestBit(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (inst == ctx.check_source) {
+        const Xbyak::Reg64 value = ctx.reg_alloc.UseGpr(code, args[0]);
+        const Xbyak::Reg64 unread = ctx.reg_alloc.ScratchGpr(code);
+        const u8 bit = args[1].GetImmediateU8();
+        if (bit < 32) {
+            code.test(value.cvt32(), u32(1) << bit);
+            ctx.check_in = CheckBit::NotZero;
+        } else {
+            code.bt(value, bit);
+            ctx.check_in = CheckBit::Carry;
+        }
+        ctx.reg_alloc.DefineValue(code, inst, unread);
+        return;
+    }
     const Xbyak::Reg64 result = ctx.reg_alloc.UseScratchGpr(code, args[0]);
     ASSERT(args[1].IsImmediate());
     // TODO: Flag optimization
@@ -138,15 +168,25 @@ void EmitX64::EmitTestBit(EmitContext& ctx, IR::Inst* inst) {
 
 static void EmitConditionalSelect(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, int bitsize) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
-    const Xbyak::Reg32 nzcv = ctx.reg_alloc.ScratchGpr(code, HostLoc::RAX).cvt32();
+    const IR::Cond cond = args[0].GetImmediateCond();
+    // The host still has the flags (moves between registers leave them alone), but for these two it
+    // needs the carry the other way, and back.
+    const bool ready = ctx.flags_ready;
+    const bool other_carry = ready && (cond == IR::Cond::HI || cond == IR::Cond::LS);
+    if (!ready) {
+        ctx.reg_alloc.ScratchGpr(code, HostLoc::RAX);
+    }
     const Xbyak::Reg then_ = ctx.reg_alloc.UseGpr(code, args[1]).changeBit(bitsize);
     const Xbyak::Reg else_ = ctx.reg_alloc.UseScratchGpr(code, args[2]).changeBit(bitsize);
 
-    code.mov(nzcv, dword[code.ABI_JIT_PTR + code.GetJitStateInfo().offsetof_cpsr_nzcv]);
+    if (!ready) {
+        code.mov(eax, dword[code.ABI_JIT_PTR + code.GetJitStateInfo().offsetof_cpsr_nzcv]);
+        code.LoadRequiredFlagsForCondFromRax(cond);
+    } else if (other_carry) {
+        code.cmc();
+    }
 
-    code.LoadRequiredFlagsForCondFromRax(args[0].GetImmediateCond());
-
-    switch (args[0].GetImmediateCond()) {
+    switch (cond) {
     case IR::Cond::EQ:
         code.cmovz(else_, then_);
         break;
@@ -197,6 +237,9 @@ static void EmitConditionalSelect(BlockOfCode& code, EmitContext& ctx, IR::Inst*
         UNREACHABLE();
     }
 
+    if (other_carry) {
+        code.cmc();
+    }
     ctx.reg_alloc.DefineValue(code, inst, else_);
 }
 
@@ -1009,6 +1052,9 @@ static void EmitAdd(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, size_t 
         ctx.reg_alloc.DefineValue(code, overflow_inst, overflow);
     }
     ctx.reg_alloc.DefineValue(code, inst, result);
+    if (nzcv_inst) {
+        ctx.HostHasFlags(nzcv_inst, code.getCurr());
+    }
 }
 
 void EmitX64::EmitAdd32(EmitContext& ctx, IR::Inst* inst) {
@@ -1110,6 +1156,9 @@ static void EmitSub(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, int bit
     }
     if (!is_cmp) {
         ctx.reg_alloc.DefineValue(code, inst, result);
+    }
+    if (nzcv_inst) {
+        ctx.HostHasFlags(nzcv_inst, code.getCurr());
     }
 }
 

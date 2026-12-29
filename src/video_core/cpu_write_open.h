@@ -5,6 +5,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <thread>
 
@@ -65,6 +66,27 @@ inline void SetEnabled(bool value) noexcept {
 
 [[nodiscard]] inline bool Enabled() noexcept {
     return enabled.load(std::memory_order_relaxed);
+}
+
+/// Whether the JIT looks the page up once for a run of stores (jit_page_reuse_stores). A run that
+/// started before its page closed ends as plain stores: a few dozen instructions.
+inline std::atomic<bool> stores_in_runs{false};
+
+inline void SetStoresInRuns(bool value) noexcept {
+    stores_in_runs.store(value, std::memory_order_relaxed);
+}
+
+/// Consumer, between closing a page and taking all of it as written: until the runs that began
+/// with it open are over. Far longer than one takes, and only once for a page in half a minute
+/// (KeepClosed).
+inline void WaitForRuns() noexcept {
+    if (!stores_in_runs.load(std::memory_order_relaxed)) {
+        return;
+    }
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds{3};
+    while (std::chrono::steady_clock::now() < end) {
+    }
 }
 
 [[nodiscard]] inline bool IsKeptClosed(u64 address) noexcept {

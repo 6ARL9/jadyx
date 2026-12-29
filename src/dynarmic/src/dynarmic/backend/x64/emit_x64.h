@@ -57,6 +57,14 @@ template<typename T>
 using HalfVectorArray = std::array<T, A64FullVectorWidth::value / mcl::bitsizeof<T> / 2>;
 
 using SharedLabel = Xbyak::Label*;
+/// Where the bit a block's last branch checks is: on the stack, or in the host's flags.
+enum class CheckBit : std::uint8_t {
+    OnStack,
+    NotZero, ///< set if the zero flag is not
+    Zero,    ///< set if the zero flag is
+    Carry,   ///< set if the carry flag is
+};
+
 struct EmitContext {
     EmitContext(RegAlloc& reg_alloc, IR::Block& block, boost::container::stable_vector<Xbyak::Label>& shared_labels);
     virtual ~EmitContext();
@@ -80,6 +88,29 @@ struct EmitContext {
     [[nodiscard]] bool IsVectorLoad(const IR::Inst* inst) const noexcept {
         return std::find(vector_loads.begin(), vector_loads.end(), inst) != vector_loads.end();
     }
+
+    /// See A64::UserConfig::branch_on_host_flags.
+    bool keeps_flags = false;
+    /// The GetNZCVFromOp whose flags the host has, its carry as ARM's, from where it was emitted up
+    /// to flags_until and no further: anything emitted there may change them.
+    const IR::Inst* flags_of = nullptr;
+    const std::uint8_t* flags_until = nullptr;
+    /// Whether the emulated state got those same flags, which is what conditions read.
+    bool flags_stored = false;
+    /// Both, as the instruction being emitted starts.
+    bool flags_ready = false;
+
+    void HostHasFlags(const IR::Inst* nzcv, const std::uint8_t* at) noexcept {
+        flags_of = nzcv;
+        flags_until = at;
+        flags_stored = false;
+    }
+
+    /// The A64SetCheckBit that ends the block, when the branch reads it where it is; and the test
+    /// just before it, when nothing else reads that.
+    const IR::Inst* check_bit = nullptr;
+    const IR::Inst* check_source = nullptr;
+    CheckBit check_in = CheckBit::OnStack;
 };
 
 class EmitX64 {
@@ -128,7 +159,8 @@ public:
     // Helpers
     virtual std::string LocationDescriptorToFriendlyName(const IR::LocationDescriptor&) const = 0;
     void EmitAddCycles(size_t cycles);
-    Xbyak::Label EmitCond(IR::Cond cond);
+    /// `host_has_flags`: they are still those of the emulated state (EmitContext::HostHasFlags).
+    Xbyak::Label EmitCond(IR::Cond cond, bool host_has_flags = false);
     BlockDescriptor RegisterBlock(const IR::LocationDescriptor& location_descriptor, CodePtr entrypoint, size_t size, bool unused = false);
     void PushRSBHelper(Xbyak::Reg64 loc_desc_reg, Xbyak::Reg64 index_reg, IR::LocationDescriptor target);
 

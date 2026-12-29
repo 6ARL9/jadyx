@@ -80,6 +80,12 @@ struct BootConfig {
     /// "jit_plain_acquire=1": the game's load-acquires do not take the value away from the other
     /// cores (Dynarmic::A64::UserConfig::plain_ordered_loads).
     bool jit_plain_acquire{};
+    /// "jit_host_flags=1": a branch or a select right after a comparison uses the host's flags
+    /// (Dynarmic::A64::UserConfig::branch_on_host_flags).
+    bool jit_host_flags{};
+    /// "jit_fold_offsets=1": accesses that share a page table entry add their offset themselves
+    /// (Dynarmic::A64::UserConfig::fold_access_offsets).
+    bool jit_fold_offsets{};
     /// "jit_profile_used=1": of the blocks prepared at boot, the ones the game no longer runs leave
     /// its profile, so the next boot does not prepare them (Core::JitPrewarm::AgeRecords).
     bool jit_profile_used{};
@@ -378,6 +384,10 @@ struct BootConfig {
     /// "cpu_write_open=1": the first queued store into a page lets the next ones through as plain
     /// stores (VideoCommon::CpuWriteOpen).
     bool cpu_write_open{};
+    /// "cpu_write_open_runs=1": with it, runs of stores share a page table entry all the same
+    /// (jit_page_reuse_stores), and whoever closes a page waits for the runs under way
+    /// (VideoCommon::CpuWriteOpen::SetStoresInRuns).
+    bool cpu_write_open_runs{};
     /// "vsync_follow_display=1": the emulated vsync at the display's measured refresh, a few ms
     /// after each vblank (Common::DisplayClock).
     bool vsync_follow_display{};
@@ -824,6 +834,9 @@ struct BootConfig {
     /// "uniform_exact=1": constants next to bytes the GPU wrote are still streamed
     /// (VideoCore::SetExactUniformBuffers).
     bool uniform_exact{};
+    /// "texture_view_users=1": an image that is deleted only touches what referred to it
+    /// (VideoCommon::ViewUsers).
+    bool texture_view_users{};
     /// "indirect_direct=1": indirect draws take their arguments from the guest's memory where they
     /// can (VideoCore::SetDirectIndirectDraws).
     bool indirect_direct{};

@@ -1246,7 +1246,10 @@ static void IdentityRemovalPass(IR::Block& block) {
 /// Stores only in runs, with no other access between: the host takes an entry away to be told of
 /// writes to its page, and a store that used it long after, perhaps past a callback that waited,
 /// would go unnoticed.
-static bool A64PageTableReusePass(IR::Block& block, s64 most_bytes, bool stores) {
+///
+/// `fold_offsets`: the accesses are given the address they are all counted from, and their distance
+/// to it (A64::UserConfig::fold_access_offsets).
+static bool A64PageTableReusePass(IR::Block& block, s64 most_bytes, bool stores, bool fold_offsets) {
     using Iterator = IR::Block::iterator;
     using Op = IR::Opcode;
     constexpr size_t MOST_APART = 64;       // instructions between two loads of a group
@@ -1256,6 +1259,7 @@ static bool A64PageTableReusePass(IR::Block& block, s64 most_bytes, bool stores)
 
     struct Group {
         const IR::Inst* root;               // what the addresses are counted from; null: from zero
+        IR::Value root_value;
         bool write;
         s64 begin, end;                     // bytes from the root
         Iterator first;
@@ -1263,6 +1267,7 @@ static bool A64PageTableReusePass(IR::Block& block, s64 most_bytes, bool stores)
         s64 first_offset;
         size_t last;                        // place in the block of the newest access
         boost::container::small_vector<Iterator, 6> accesses;
+        boost::container::small_vector<s64, 6> offsets; // from the root, one for each access
     };
     boost::container::small_vector<Group, 8> groups;
     size_t open_from = 0;
@@ -1329,13 +1334,14 @@ static bool A64PageTableReusePass(IR::Block& block, s64 most_bytes, bool stores)
             }
         }
         if (!group) {
-            groups.push_back(Group{root_inst, write, offset, offset + bytes, it, it->GetArg(1), offset, place, {}});
+            groups.push_back(Group{root_inst, root, write, offset, offset + bytes, it, it->GetArg(1), offset, place, {}, {}});
             group = &groups.back();
         }
         group->begin = (std::min)(group->begin, offset);
         group->end = (std::max)(group->end, offset + bytes);
         group->last = place;
         group->accesses.push_back(it);
+        group->offsets.push_back(offset);
     }
 
     for (const Group& group : groups) {
@@ -1343,18 +1349,24 @@ static bool A64PageTableReusePass(IR::Block& block, s64 most_bytes, bool stores)
             continue;
         }
         any = true;
+        // The host adds up to 2 GiB to an address by itself.
+        const bool folds = fold_offsets && group.root && group.begin > -MOST_OFFSET && group.end < MOST_OFFSET;
         const auto entry = block.PrependNewInst(group.first, Op::A64PageEntry,
-                                                {group.address, IR::Value{u32(group.first_offset - group.begin)},
+                                                {folds ? group.root_value : group.address,
+                                                 IR::Value{u32(folds ? group.begin : group.begin - group.first_offset)},
                                                  IR::Value{u32(group.end - group.begin)}, IR::Value{group.write}});
         const IR::Value entry_value{&*entry};
-        for (const Iterator& access : group.accesses) {
+        for (size_t i = 0; i < group.accesses.size(); ++i) {
+            const Iterator& access = group.accesses[i];
+            const IR::Value address = folds ? group.root_value : access->GetArg(1);
+            const IR::Value offset{u32(folds ? group.offsets[i] : 0)};
             if (group.write) {
                 const Op op = Op(size_t(Op::A64WriteWithEntry8) + size_t(access->GetOpcode()) - size_t(Op::A64WriteMemory8));
-                block.PrependNewInst(access, op, {access->GetArg(1), access->GetArg(2), entry_value});
+                block.PrependNewInst(access, op, {address, access->GetArg(2), entry_value, offset});
                 access->Invalidate();
             } else {
                 const Op op = Op(size_t(Op::A64ReadWithEntry8) + size_t(access->GetOpcode()) - size_t(Op::A64ReadMemory8));
-                const auto load = block.PrependNewInst(access, op, {access->GetArg(1), entry_value});
+                const auto load = block.PrependNewInst(access, op, {address, entry_value, offset});
                 access->ReplaceUsesWith(IR::Value{&*load});
             }
         }
@@ -1618,7 +1630,10 @@ void Optimize(IR::Block& block, const A64::UserConfig& conf, const Optimization:
     }
     Optimization::IdentityRemovalPass(block);
     if (conf.ReusesPageTableEntries() &&
-        Optimization::A64PageTableReusePass(block, (std::min)(conf.page_table_reuse_bytes, 2048u), conf.page_table_reuse_stores)) {
+        Optimization::A64PageTableReusePass(block, (std::min)(conf.page_table_reuse_bytes, 2048u), conf.page_table_reuse_stores, conf.fold_access_offsets)) {
+        if (conf.fold_access_offsets) {
+            Optimization::DeadCodeElimination(block); // the addresses nothing uses now
+        }
         Optimization::IdentityRemovalPass(block);
     }
     if (!conf.HasOptimization(OptimizationFlag::DisableVerification)) {
