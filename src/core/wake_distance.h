@@ -3,17 +3,20 @@
 
 #pragma once
 
-// Breath of the Wild creates its creatures from some 200 m away, asleep: they are not drawn and do
-// nothing until the player is much nearer. How near is one number for each kind of actor, in the
-// table the game keeps of them; its waking and its sleeping rule both read it there, every time.
-// (While the player looks through the scope, the distance they are created at counts instead.)
-// boot.cfg "wake_distance=Enemy_:150,Animal_:150" makes that number so many percent of the game's for
-// the kinds whose name starts so. Nothing else of the game changes. Version 1.6.0 only.
-// What the table holds for those kinds goes to the log too, changed or not: 0.4.5.90 changed nothing
-// and could not tell why.
+// Breath of the Wild creates its creatures from some way away, asleep: they are not drawn and do
+// nothing until the player is nearer. Each actor carries the square of that distance (mDispDistanceSq
+// in the public reconstruction of the game, zeldaret/botw), set as it is created to the one its place
+// in the map is created at; the rule that wakes it compares it with the horizontal distance to the
+// player, divided by a scale of the actor's that is usually below 1: animals created at 80 m wake at
+// 40 to 55. The rule that puts it back to sleep starts from the same number.
+// boot.cfg "wake_distance=Enemy_:125,Animal_:125" makes that number so many percent of the game's for
+// the actors of the map whose kind's name starts so. Nothing else of the game changes. Version 1.6.0
+// only. (0.4.5.90 and 91 changed another number, one of the kind, which the log then showed is zero for
+// all of them.)
 // Free of the emulator so it can be tested on its own (tools/xbox/tests/wake-distance.cpp).
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -41,8 +44,8 @@ class WakeDistance {
 public:
     static constexpr u32 LEAST_PERCENT = 100;
     static constexpr u32 MOST_PERCENT = 300;
-    /// No creature is made to wake from farther away than this.
-    static constexpr f32 MOST_M = 150.0f;
+    /// The number never becomes more than this.
+    static constexpr f32 MOST_M = 200.0f;
 
     WakeDistance(GameMemory memory_, u64 image_, std::vector<WakeRule> rules_,
                  std::function<void(const std::string&)> log_)
@@ -73,64 +76,76 @@ public:
         }
     }
 
-    /// Every Helper::TICK_MS of the game's time: a part of the table each time, and over again, as
-    /// the game fills it while the map loads.
+    /// Every Helper::TICK_MS of the game's time.
     void Tick() {
+        ++now;
         u64 manager{};
-        u64 objects{};
+        u64 found{};
         if (!Get(image + Layout::MANAGER_POINTER, manager) || !Plausible(manager) ||
-            !Get(manager + Layout::MANAGER_OBJECTS, objects) || !Plausible(objects)) {
-            if (++ticks_without == TICKS_WITHOUT) {
-                char line[128];
-                std::snprintf(line, sizeof(line),
-                              "waking distances: no table of kinds yet (manager 0x%llx, objects 0x%llx)",
-                              static_cast<unsigned long long>(manager),
-                              static_cast<unsigned long long>(objects));
-                log(line);
-            }
+            !Get(manager + Layout::MANAGER_OBJECTS, found) || !Plausible(found) ||
+            !Get(manager + Layout::MANAGER_PLAYER, player) || !player.Sane()) {
             return;
         }
-        if (objects != table) {
-            table = objects;
+        if (found != objects) {
+            objects = found;
             kinds.clear();
-            next = 0;
-            round = {};
+            things.clear();
+            lists.clear();
+            next_kind = 0;
+            next_scan = 0;
         }
-        const u32 count = (std::min)(KINDS_PER_TICK, Layout::NUM_KINDS - next);
-        buffer.resize(std::size_t{count} * Layout::KIND_BYTES);
-        const u64 begin = table + Layout::KINDS + u64{next} * Layout::KIND_BYTES;
-        if (memory.read(begin, buffer.data(), buffer.size())) {
-            for (u32 i = 0; i < count; ++i) {
-                const std::size_t at = std::size_t{i} * Layout::KIND_BYTES;
-                Look(next + i, begin + at, buffer.data() + at);
-            }
-        } else {
-            round.unread += count;
+        ReadKinds();
+        ReadObjects();
+        for (auto& [address, thing] : things) {
+            Look(address, thing);
         }
-        next = next + count == Layout::NUM_KINDS ? 0 : next + count;
-        if (next == 0) {
-            Report();
-            round = {};
+        if (now - summary_at >= SUMMARY_TICKS && summaries < LOG_SUMMARIES) {
+            summary_at = now;
+            ++summaries;
+            const auto created = std::count_if(things.begin(), things.end(), [](const auto& one) {
+                return one.second.actor != 0;
+            });
+            log("waking distances: " + std::to_string(kinds.size()) + " kinds of ours, " +
+                std::to_string(things.size()) + " near the player, " + std::to_string(created) +
+                " created, " + std::to_string(changed) + " changed so far, " +
+                std::to_string(refused) + " refused, " +
+                std::to_string(std::exchange(strangers, 0)) + " times an actor of another place");
         }
     }
 
 private:
-    static constexpr u32 KINDS_PER_TICK = 200;
-    static constexpr u32 KIND_WAKES = 256; ///< metres, in a kind
-    static constexpr u32 LOG_KINDS = 160;
-    static constexpr u32 LOG_ROUNDS = 6;
-    static constexpr u32 LOG_ROWS = 4;        ///< kinds of each start whose numbers are all logged
-    static constexpr u32 TICKS_WITHOUT = 600; ///< a minute
-    /// Of the areas object: with its first bit set the game wakes everything at 5 m.
-    static constexpr u64 AREAS_NEAR_ONLY = 0x2D5C8;
-
-    /// One time over the whole table.
-    struct Round {
-        u32 unread{};
-        u32 named{};
-        u32 ours{};
-        std::map<s32, u32> metres; ///< of ours: how many wake at each distance, in whole metres
+    struct Kind {
+        std::string name;
+        u32 percent;
+        bool logged{};
     };
+    /// A place of the map something is created at.
+    struct Thing {
+        u16 kind{};
+        u32 scan{};    ///< the last one it was in
+        u64 actor{};   ///< 0: not created
+        u32 bits{};    ///< the number as we left it
+        f32 own{};     ///< the game's
+    };
+    struct List {
+        u64 begin;
+        u32 size;
+        u32 next{};
+    };
+
+    static constexpr u32 KINDS_PER_TICK = 200;
+    static constexpr u32 OBJECTS_PER_TICK = 4096;
+    static constexpr u32 MOST_OBJECTS = 200000;
+    static constexpr u32 SCAN_TICKS = 40; ///< at least so long between two looks at the whole map
+    static constexpr f32 NEAR_M = 260.0f;
+    static constexpr u32 LOG_KINDS = 160;
+    static constexpr u32 SUMMARY_TICKS = 600; ///< a minute
+    static constexpr u32 LOG_SUMMARIES = 60;
+
+    /// Of an actor.
+    static constexpr u64 ACTOR_DISTANCE_SQUARED = 0x424;
+    static constexpr u64 ACTOR_SCALE = 0x714; ///< the distance to it is divided by this
+    static constexpr u64 ACTOR_PLACE = 0x7C8; ///< its object of the map
 
     [[nodiscard]] static bool Plausible(u64 address) {
         return address >= 0x8000000 && address < (u64{1} << 39) && address % 8 == 0;
@@ -149,93 +164,131 @@ private:
         return At<u32>(reinterpret_cast<const u8*>(&value));
     }
 
-    /// What a whole time over the table found, when it is not what the last one did.
-    void Report() {
-        if (reported >= LOG_ROUNDS || (reported != 0 && round.named == last_named &&
-                                       round.ours == last_ours)) {
-            return;
-        }
-        ++reported;
-        last_named = round.named;
-        last_ours = round.ours;
-        u64 areas{};
-        u8 near_only{};
-        const bool known = Get(table + Layout::OBJECTS_AREAS, areas) && Plausible(areas) &&
-                           Get(areas + AREAS_NEAR_ONLY, near_only);
-        std::string line = "waking distances: " + std::to_string(round.named) +
-                           " kinds with a name, " + std::to_string(round.ours) + " of ours, " +
-                           std::to_string(kinds.size()) + " changed, " +
-                           std::to_string(round.unread) + " unreadable, everything at 5 m: " +
-                           (known ? (near_only & 1) != 0 ? "yes" : "no" : "unknown") +
-                           "; metres (kinds):";
-        u32 shown = 0;
-        for (const auto& [metres, count] : round.metres) {
-            if (++shown > 24) {
-                line += " ...";
-                break;
+    /// The table of kinds, a part of it each time: new ones appear as the map loads.
+    void ReadKinds() {
+        const u32 count = (std::min)(KINDS_PER_TICK, Layout::NUM_KINDS - next_kind);
+        buffer.resize(std::size_t{count} * Layout::KIND_BYTES);
+        if (memory.read(objects + Layout::KINDS + u64{next_kind} * Layout::KIND_BYTES, buffer.data(),
+                        buffer.size())) {
+            for (u32 i = 0; i < count; ++i) {
+                const char* const text = reinterpret_cast<const char*>(
+                    buffer.data() + std::size_t{i} * Layout::KIND_BYTES + Layout::KIND_NAME);
+                const std::string_view name{text, ::strnlen(text, Layout::KIND_NAME_BYTES)};
+                const auto rule = std::find_if(rules.begin(), rules.end(), [&](const WakeRule& one) {
+                    return name.starts_with(one.start);
+                });
+                const u16 index = static_cast<u16>(next_kind + i);
+                if (rule == rules.end()) {
+                    kinds.erase(index);
+                } else if (const auto it = kinds.find(index);
+                           it == kinds.end() || it->second.name != name) {
+                    kinds.insert_or_assign(index, Kind{std::string{name}, rule->percent});
+                }
             }
-            line += " " + std::to_string(metres) + " (" + std::to_string(count) + ")";
         }
-        log(line);
+        next_kind = next_kind + count == Layout::NUM_KINDS ? 0 : next_kind + count;
     }
 
-    /// Every number of a kind that could be a distance, by its place in it.
-    void LogRow(std::string_view name, const u8* bytes) {
-        std::string line = "kind " + std::string{name} + ":";
-        for (u32 at = 0; at + sizeof(f32) <= Layout::KIND_BYTES; at += sizeof(f32)) {
-            if (at >= Layout::KIND_NAME && at < Layout::KIND_NAME + Layout::KIND_NAME_BYTES) {
-                continue;
+    /// The objects of the map are in a few long arrays; the ones around the player change as it moves.
+    void ReadObjects() {
+        if (lists.empty()) {
+            if (now < next_scan || kinds.empty()) {
+                return;
             }
-            const f32 value = At<f32>(bytes + at);
-            if (value >= 0.5f && value <= 5000.0f) {
-                char number[40];
-                std::snprintf(number, sizeof(number), " +%u=%g", at, static_cast<double>(value));
-                line += number;
+            next_scan = now + SCAN_TICKS;
+            u64 groups{};
+            std::array<Group, Layout::NUM_GROUPS> all{};
+            if (!Get(objects + Layout::OBJECTS_GROUPS, groups) || !Plausible(groups) ||
+                !Get(groups + 8, all)) {
+                return;
             }
-        }
-        log(line);
-    }
-
-    void Look(u32 index, u64 address, const u8* bytes) {
-        const u32 bits = At<u32>(bytes + KIND_WAKES);
-        const auto ours = kinds.find(index);
-        const char* const text = reinterpret_cast<const char*>(bytes + Layout::KIND_NAME);
-        const std::string_view name{text, ::strnlen(text, Layout::KIND_NAME_BYTES)};
-        const auto rule = std::find_if(rules.begin(), rules.end(), [&](const WakeRule& one) {
-            return name.starts_with(one.start);
-        });
-        const f32 own = At<f32>(bytes + KIND_WAKES);
-        round.named += name.empty() ? 0 : 1;
-        if (rule != rules.end()) {
-            ++round.ours;
-            ++round.metres[own >= 0.0f && own < 100000.0f ? static_cast<s32>(own) : -1];
-            // The first few of each start, as the game left them: a place is only looked at once.
-            std::vector<u32>& rows = rows_of[rule->start];
-            if (rows.size() < LOG_ROWS && std::find(rows.begin(), rows.end(), index) == rows.end()) {
-                rows.push_back(index);
-                LogRow(name, bytes);
+            for (const Group& group : all) {
+                if (Plausible(group.objects) && group.capacity > 0 &&
+                    group.capacity <= static_cast<s32>(MOST_OBJECTS)) {
+                    lists.push_back({.begin = group.objects, .size = static_cast<u32>(group.capacity)});
+                }
             }
-        }
-        if (ours != kinds.end() && ours->second == bits) {
-            return; // as we left it
-        }
-        if (rule == rules.end() || !(own >= 1.0f && own < MOST_M)) {
-            kinds.erase(index);
+            ++scan;
             return;
         }
-        const f32 wanted =
-            (std::min)(own * static_cast<f32>(rule->percent) / 100.0f, MOST_M);
-        const bool done = memory.replace(address + KIND_WAKES, Bits(wanted), bits);
-        if (done) {
-            kinds[index] = Bits(wanted);
+        List& list = lists.back();
+        const u32 count = (std::min)(OBJECTS_PER_TICK, list.size - list.next);
+        buffer.resize(std::size_t{count} * Layout::OBJECT_BYTES);
+        const u64 begin = list.begin + u64{list.next} * Layout::OBJECT_BYTES;
+        if (memory.read(begin, buffer.data(), buffer.size())) {
+            for (u32 i = 0; i < count; ++i) {
+                const u8* const object = buffer.data() + std::size_t{i} * Layout::OBJECT_BYTES;
+                const u16 kind = At<u16>(object + Layout::OBJECT_KIND);
+                const Point position = At<Point>(object + Layout::OBJECT_POSITION);
+                if (kind < Layout::NUM_KINDS && position.Sane() && Across(position, player) <= NEAR_M &&
+                    kinds.contains(kind)) {
+                    Thing& thing = things[begin + u64{i} * Layout::OBJECT_BYTES];
+                    if (thing.kind != kind) {
+                        thing = {};
+                    }
+                    thing.kind = kind;
+                    thing.scan = scan;
+                }
+            }
         }
-        if (logged < LOG_KINDS && (done || ours == kinds.end())) {
+        list.next += count;
+        if (list.next < list.size) {
+            return;
+        }
+        lists.pop_back();
+        if (lists.empty()) {
+            std::erase_if(things, [this](const auto& one) { return one.second.scan != scan; });
+        }
+    }
+
+    void Look(u64 address, Thing& thing) {
+        u16 index{};
+        u64 actor{};
+        const auto kind = kinds.find(thing.kind);
+        if (kind == kinds.end() || !Get(address + Layout::OBJECT_KIND, index) || index != thing.kind ||
+            !Get(address + Layout::OBJECT_ACTOR, actor) || !Plausible(actor)) {
+            thing.actor = 0;
+            return;
+        }
+        // It says whose it is: nothing else is written to.
+        u64 place{};
+        f32 squared{};
+        if (!Get(actor + ACTOR_PLACE, place) || place != address ||
+            !Get(actor + ACTOR_DISTANCE_SQUARED, squared)) {
+            thing.actor = 0;
+            ++strangers;
+            return;
+        }
+        if (thing.actor != actor) {
+            thing.actor = actor;
+            thing.bits = 0;
+        }
+        if (thing.bits != Bits(squared)) {
+            // One the game just wrote: as it creates the actor, or anew.
+            if (!(squared >= 1.0f && squared < MOST_M * MOST_M)) {
+                return;
+            }
+            const f32 times = static_cast<f32>(kind->second.percent) / 100.0f;
+            const f32 wanted = (std::min)(squared * times * times, MOST_M * MOST_M);
+            if (!memory.replace(actor + ACTOR_DISTANCE_SQUARED, Bits(wanted), Bits(squared))) {
+                ++refused;
+                return;
+            }
+            thing.own = squared;
+            thing.bits = Bits(wanted);
+            ++changed;
+        }
+        f32 scale{};
+        if (!kind->second.logged && logged < LOG_KINDS && Get(actor + ACTOR_SCALE, scale) &&
+            scale > 0.01f && scale < 100.0f) {
+            // The game works its scale out as it first asks whether to wake it.
+            kind->second.logged = true;
             ++logged;
-            char line[160];
-            std::snprintf(line, sizeof(line), "%.*s wakes at %.0f m, %s %.0f (created at %.0f m)",
-                          static_cast<int>(name.size()), name.data(), own,
-                          done ? "now" : "could not be made", wanted,
-                          At<f32>(bytes + Layout::KIND_DISTANCE));
+            char line[Layout::KIND_NAME_BYTES + 96];
+            const f32 own = std::sqrt(thing.own);
+            const f32 now_m = std::sqrt(At<f32>(reinterpret_cast<const u8*>(&thing.bits)));
+            std::snprintf(line, sizeof(line), "%s wakes at %.0f m (%.0f x %.2f), now %.0f",
+                          kind->second.name.c_str(), own * scale, own, scale, now_m * scale);
             log(line);
         }
     }
@@ -244,17 +297,23 @@ private:
     u64 image;
     std::vector<WakeRule> rules;
     std::function<void(const std::string&)> log;
-    u64 table{};
-    u32 next{};
-    u32 logged{};
-    Round round;
-    u32 reported{};
-    u32 last_named{};
-    u32 last_ours{};
-    u32 ticks_without{};
-    std::map<std::string, std::vector<u32>> rows_of; ///< by a rule's start: their places
-    std::map<u32, u32> kinds; ///< what we wrote for each, its bits
     std::vector<u8> buffer;
+
+    u64 objects{};
+    Point player{};
+    u32 now{};
+    u32 next_kind{};
+    u32 next_scan{};
+    u32 scan{};
+    std::map<u16, Kind> kinds;
+    std::map<u64, Thing> things;
+    std::vector<List> lists;
+    u32 changed{};
+    u32 refused{};
+    u32 strangers{}; ///< since the last summary
+    u32 logged{};
+    u32 summary_at{};
+    u32 summaries{};
 };
 
 } // namespace Core::Placement
