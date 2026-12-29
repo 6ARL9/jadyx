@@ -253,7 +253,12 @@ void EmitX64::EmitGetNZCVFromOp(EmitContext& ctx, IR::Inst* inst) {
     const Xbyak::Reg value = ctx.reg_alloc.UseGpr(code, args[0]).changeBit(bitsize);
     code.test(value, value);
     code.lahf();
-    code.xor_(al, al);
+    if (ctx.keeps_flags) {
+        code.mov(al, 0); // Leaves the flags alone: the test cleared the overflow, as this says.
+        ctx.HostHasFlags(inst, code.getCurr());
+    } else {
+        code.xor_(al, al);
+    }
     ctx.reg_alloc.DefineValue(code, inst, nzcv);
 }
 
@@ -309,12 +314,15 @@ void EmitX64::EmitAddCycles(size_t cycles) {
     code.sub(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)], static_cast<u32>(cycles));
 }
 
-Xbyak::Label EmitX64::EmitCond(IR::Cond cond) {
+Xbyak::Label EmitX64::EmitCond(IR::Cond cond, bool host_has_flags) {
     Xbyak::Label pass;
 
-    code.mov(eax, dword[code.ABI_JIT_PTR + code.GetJitStateInfo().offsetof_cpsr_nzcv]);
-
-    code.LoadRequiredFlagsForCondFromRax(cond);
+    if (!host_has_flags) {
+        code.mov(eax, dword[code.ABI_JIT_PTR + code.GetJitStateInfo().offsetof_cpsr_nzcv]);
+        code.LoadRequiredFlagsForCondFromRax(cond);
+    } else if (cond == IR::Cond::HI || cond == IR::Cond::LS) {
+        code.cmc(); // The host's "above" wants the carry the other way.
+    }
 
     switch (cond) {
     case IR::Cond::EQ:

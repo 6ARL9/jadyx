@@ -8,7 +8,8 @@
 // arithmetic between them. Free of Dynarmic, so its encodings can be checked on their own.
 //
 // X20 to X23 are the bases, which only ever move by a little; X24 is a small index; X0 to X15 and
-// V0 to V15 are the data. No branches: the caller ends the program.
+// V0 to V15 are the data. The caller ends the program; its branches, if asked for, only skip a few
+// instructions ahead.
 
 #include <cstdint>
 #include <random>
@@ -27,7 +28,7 @@ public:
         return static_cast<std::uint32_t>(random() % count);
     }
 
-    std::vector<std::uint32_t> Program(std::size_t length) {
+    std::vector<std::uint32_t> Program(std::size_t length, bool branches = false) {
         std::vector<std::uint32_t> code;
         // Close to each other from one base, as a compiler leaves the fields of an object.
         focus = Base();
@@ -35,13 +36,75 @@ public:
             if (Pick(12) == 0) {
                 focus = Base();
             }
-            code.push_back(Pick(100) < 55 ? Memory() : Arithmetic());
+            if (branches && Pick(7) == 0) {
+                Decision(code);
+                continue;
+            }
+            code.push_back(Any());
         }
         return code;
     }
 
 private:
     using u32 = std::uint32_t;
+
+    u32 Any() { return Pick(100) < 55 ? Memory() : Arithmetic(); }
+
+    /// A comparison, perhaps values chosen by it or something else between, and a branch over the
+    /// next few instructions.
+    void Decision(std::vector<u32>& code) {
+        const u32 sf = Pick(2) << 31;
+        switch (Pick(5)) {
+        case 0: // ADDS, SUBS, CMP immediate
+            code.push_back(sf | Pick(2) << 30 | 0x31000000 | Pick(4096) << 10 | Data() << 5 | (Pick(2) ? 31u : Data()));
+            break;
+        case 1: // ADDS, SUBS, CMP register
+            code.push_back(sf | Pick(2) << 30 | 0x2B000000 | Data() << 16 | Data() << 5 | (Pick(2) ? 31u : Data()));
+            break;
+        case 2: // ANDS, TST
+            code.push_back(sf | 0x6A000000 | Data() << 16 | Data() << 5 | (Pick(2) ? 31u : Data()));
+            break;
+        case 3: // of a value with itself: equal
+            code.push_back(sf | 0x6B00001F | Pick(2) * 0x00210000 | Pick(16) << 5);
+            break;
+        default: // whatever the flags are
+            break;
+        }
+        for (u32 between = Pick(4); between > 1; --between) {
+            const u32 cond = Pick(14) << 12;
+            switch (Pick(4)) {
+            case 0: // CSET, CSETM
+                code.push_back(Pick(2) << 31 | (Pick(2) ? 0x1A9F07E0 : 0x5A9F03E0) | cond | Data());
+                break;
+            case 1: // CSEL, CSINC, CSINV, CSNEG, now and then of zero
+                code.push_back(Pick(2) << 31 | Pick(2) << 30 | 0x1A800000 | (Pick(4) ? Data() : 31u) << 16 | cond | Pick(2) << 10 | (Pick(4) ? Data() : 31u) << 5 | Data());
+                break;
+            case 2: // CCMP, CCMN
+                code.push_back(Pick(2) << 31 | Pick(2) << 30 | 0x3A400000 | Data() << 16 | cond | Pick(2) << 11 | Data() << 5 | Pick(16));
+                break;
+            default:
+                code.push_back(Any());
+                break;
+            }
+        }
+        const u32 skipped = 1 + Pick(4);
+        const u32 ahead = skipped + 1;
+        switch (Pick(4)) {
+        case 0:
+        case 1: // B.cond
+            code.push_back(0x54000000 | ahead << 5 | Pick(14));
+            break;
+        case 2: // CBZ, CBNZ
+            code.push_back(Pick(2) << 31 | 0x34000000 | Pick(2) << 24 | ahead << 5 | Data());
+            break;
+        default: // TBZ, TBNZ
+            code.push_back(Pick(2) << 31 | 0x36000000 | Pick(2) << 24 | Pick(32) << 19 | ahead << 5 | Data());
+            break;
+        }
+        for (u32 i = 0; i < skipped; ++i) {
+            code.push_back(Any());
+        }
+    }
 
     u32 Base() { return 20 + Pick(4); }
     u32 AnyBase() { return Pick(4) != 0 ? focus : Base(); }

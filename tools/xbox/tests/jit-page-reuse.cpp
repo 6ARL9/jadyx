@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // How 64-bit guest code is translated (jit_page_reuse, jit_copy_free, jit_forward,
-// jit_frame_pointer, jit_scalars): the same random programs, on memory partly missing from the page table, must
-// leave the same registers and memory with and without each of them. Then how long a loop takes.
+// jit_frame_pointer, jit_scalars, jit_host_flags, jit_fold_offsets): the same random programs, on memory
+// partly missing from the page table, must leave the same registers and memory with and without each
+// of them. Then how long a loop takes.
 // Runs the production UWP Dynarmic library. Build like jit-prewarm.cpp.
 
 #include <algorithm>
@@ -93,7 +94,7 @@ struct Callbacks final : Dynarmic::A64::UserCallbacks {
 struct Way {
     const char* name;
     std::uint32_t reuse{};
-    bool stores{true}, copy{}, forward{}, frame{true}, scalars{}, acquire{};
+    bool stores{true}, copy{}, forward{}, frame{true}, scalars{}, acquire{}, flags{}, fold{};
 };
 
 struct Core {
@@ -119,6 +120,7 @@ struct Core {
         config.detect_misaligned_access_via_page_table = 16 | 32 | 64 | 128;
         config.only_detect_misalignment_via_page_table_on_page_boundary = true;
         config.page_table_exclusive_access = true;
+        config.enable_cycle_counting = false;
         config.unsafe_optimizations = true;
         config.optimizations |= Dynarmic::OptimizationFlag::Unsafe_UnfuseFMA;
         config.page_table_reuse_bytes = way.reuse;
@@ -128,6 +130,8 @@ struct Core {
         config.frame_pointer = way.frame;
         config.scalars_in_vector_registers = way.scalars;
         config.plain_ordered_loads = way.acquire;
+        config.branch_on_host_flags = way.flags;
+        config.fold_access_offsets = way.fold;
         jit = std::make_unique<Dynarmic::A64::Jit>(config);
         cb.jit = jit.get();
     }
@@ -193,7 +197,13 @@ constexpr std::array Ways{
     Way{.name = "floats in vector registers", .scalars = true},
     Way{.name = "plain load-acquires", .acquire = true},
     Way{.name = "as before, all", .reuse = 256, .copy = true, .forward = true, .frame = false},
-    Way{.name = "all", .reuse = 256, .copy = true, .forward = true, .frame = false, .scalars = true, .acquire = true},
+    Way{.name = "branches on the host's flags", .frame = false, .flags = true},
+    Way{.name = "offsets in the accesses", .reuse = 256, .fold = true},
+    Way{.name = "offsets in the accesses within 2048 bytes", .reuse = 2048, .fold = true},
+    Way{.name = "0.4.5.91, stores apart", .reuse = 256, .stores = false, .copy = true, .forward = true, .frame = false, .scalars = true, .acquire = true},
+    Way{.name = "0.4.5.91", .reuse = 256, .copy = true, .forward = true, .frame = false, .scalars = true, .acquire = true},
+    Way{.name = "0.4.5.91 and flags", .reuse = 256, .copy = true, .forward = true, .frame = false, .scalars = true, .acquire = true, .flags = true},
+    Way{.name = "all", .reuse = 256, .copy = true, .forward = true, .frame = false, .scalars = true, .acquire = true, .flags = true, .fold = true},
 };
 
 void Compare(std::size_t programs, std::size_t inline_budget) {
@@ -203,7 +213,7 @@ void Compare(std::size_t programs, std::size_t inline_budget) {
     std::vector<std::size_t> starts;
     for (std::size_t i = 0; i < programs; ++i) {
         starts.push_back(code.size());
-        const auto program = random.Program(4 + random.Pick(90));
+        const auto program = random.Program(4 + random.Pick(90), i % 2 != 0);
         code.insert(code.end(), program.begin(), program.end());
         code.push_back(Svc);
     }
@@ -352,6 +362,64 @@ std::vector<std::uint32_t> Floats() {
     return code;
 }
 
+// The inside of Age of Calamity's memcpy, kept within two pages.
+const std::vector<std::uint32_t> Copy{
+    0xa9400e82, // ldp x2, x3, [x20]
+    0xa9411684, // ldp x4, x5, [x20, #0x10]
+    0xa9000ea2, // stp x2, x3, [x21]
+    0xa90116a4, // stp x4, x5, [x21, #0x10]
+    0x91008294, // add x20, x20, #0x20
+    0x910082b5, // add x21, x21, #0x20
+    0x9273fa94, // and x20, x20, #0xffffffffffffefff
+    0x9273fab5, // and x21, x21, #0xffffffffffffefff
+    0xf100075a, // subs x26, x26, #0x1
+    0x54fffee8, // b.hi 0x0
+    Svc,
+};
+
+// A small function: its registers saved and brought back, fields compared, a pointer and a bit tested.
+const std::vector<std::uint32_t> Calls{
+    0xa9bc7bfd, // stp x29, x30, [sp, #-0x40]!
+    0xa90167f3, // stp x19, x25, [sp, #0x10]
+    0xa90273fb, // stp x27, x28, [sp, #0x20]
+    0xf9001bf8, // str x24, [sp, #0x30]
+    0x910003fd, // mov x29, sp
+    0xb9401281, // ldr w1, [x20, #0x10]
+    0xb9401682, // ldr w2, [x20, #0x14]
+    0x6b02003f, // cmp w1, w2
+    0x5400008b, // b.lt 0x5c
+    0xb9401a83, // ldr w3, [x20, #0x18]
+    0x11000463, // add w3, w3, #0x1
+    0xb9001a83, // str w3, [x20, #0x18]
+    0xf94006a4, // ldr x4, [x21, #0x8]
+    0xb4000084, // cbz x4, 0x70
+    0x79400c85, // ldrh w5, [x4, #0x6]
+    0x11000ca5, // add w5, w5, #0x3
+    0x79000c85, // strh w5, [x4, #0x6]
+    0x39407686, // ldrb w6, [x20, #0x1d]
+    0x36080086, // tbz w6, #0x1, 0x84
+    0xb9402287, // ldr w7, [x20, #0x20]
+    0x4a0100e7, // eor w7, w7, w1
+    0xb9002287, // str w7, [x20, #0x20]
+    0x110004c6, // add w6, w6, #0x1
+    0x39007686, // strb w6, [x20, #0x1d]
+    0xb9402688, // ldr w8, [x20, #0x24]
+    0x71019109, // subs w9, w8, #0x64
+    0x1a88a128, // csel w8, w9, w8, ge
+    0x11001d08, // add w8, w8, #0x7
+    0xb9002688, // str w8, [x20, #0x24]
+    0x11000c21, // add w1, w1, #0x3
+    0x12001c21, // and w1, w1, #0xff
+    0xb9001281, // str w1, [x20, #0x10]
+    0xf9401bf8, // ldr x24, [sp, #0x30]
+    0xa94273fb, // ldp x27, x28, [sp, #0x20]
+    0xa94167f3, // ldp x19, x25, [sp, #0x10]
+    0xa8c47bfd, // ldp x29, x30, [sp], #0x40
+    0xd100075a, // sub x26, x26, #0x1
+    0xb5fffb7a, // cbnz x26, 0x2c
+    Svc,
+};
+
 void Time(const char* name, const std::vector<std::uint32_t>& code) {
     Dynarmic::SetInlineAccessBudget(std::size_t{448} << 20);
     constexpr std::uint64_t Turns = 3000000;
@@ -400,5 +468,7 @@ int main(int argc, char** argv) {
     Compare(programs / 2, 0);
     Time("an object's update", Loop);
     Time("floats", Floats());
+    Time("copy", Copy);
+    Time("a small function", Calls);
     return 0;
 }

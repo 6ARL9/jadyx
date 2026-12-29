@@ -103,6 +103,46 @@ void FindVectorLoads(A64EmitContext& ctx) {
         }
     }
 }
+
+/// Instructions that emit nothing but moves, or see to it themselves: the host's flags outlive them.
+constexpr bool LeavesHostFlags(IR::Opcode op) {
+    switch (op) {
+    case IR::Opcode::A64SetNZCV:
+    case IR::Opcode::A64GetW:
+    case IR::Opcode::A64GetX:
+    case IR::Opcode::A64GetSP:
+    case IR::Opcode::A64SetW:
+    case IR::Opcode::A64SetX:
+    case IR::Opcode::A64SetSP:
+    case IR::Opcode::ConditionalSelect32:
+    case IR::Opcode::ConditionalSelect64:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/// Finds the bit a block's last branch checks (EmitContext::check_bit).
+void FindCheckBit(A64EmitContext& ctx) {
+    auto& instructions = ctx.block.instructions;
+    if (!std::holds_alternative<IR::Term::CheckBit>(ctx.block.terminal) || instructions.empty()) {
+        return;
+    }
+    const auto last = std::prev(instructions.end());
+    if (last->GetOpcode() != IR::Opcode::A64SetCheckBit || last->GetArg(0).IsImmediate()) {
+        return;
+    }
+    ctx.check_bit = &*last;
+    if (last == instructions.begin()) {
+        return;
+    }
+    const auto test = std::prev(last);
+    const IR::Opcode op = test->GetOpcode();
+    if (last->GetArg(0).GetInst() == &*test && test->UseCount() == 1 && !test->GetArg(0).IsImmediate() &&
+        (op == IR::Opcode::IsZero32 || op == IR::Opcode::IsZero64 || op == IR::Opcode::TestBit)) {
+        ctx.check_source = &*test;
+    }
+}
 } // Anonymous namespace
 
 A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block, bool unused) noexcept {
@@ -127,6 +167,11 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block, bool unused) noex
     ctx.scalars_in_xmm = conf.scalars_in_vector_registers && code.HasHostFeature(HostFeature::SSE41);
     if (ctx.scalars_in_xmm) {
         FindVectorLoads(ctx);
+    }
+    // Nothing may come between the last instruction and the branch.
+    ctx.keeps_flags = conf.branch_on_host_flags && !conf.enable_cycle_counting && !conf.frame_pointer;
+    if (ctx.keeps_flags) {
+        FindCheckBit(ctx);
     }
 
     // Start emitting.
@@ -174,6 +219,10 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block, bool unused) noex
     JitProfile::Timer instructions{JitProfile::Phase::Instructions};
     for (auto& inst : block.instructions) {
         auto const opcode = inst.GetOpcode();
+        const std::uint8_t* const before = code.getCurr();
+        const bool flags_last = ctx.keeps_flags && ctx.flags_of && ctx.flags_until == before && LeavesHostFlags(opcode);
+        ctx.flags_ready = flags_last && ctx.flags_stored;
+        reg_alloc.KeepFlags(flags_last);
         // Call the relevant Emit* member function.
         switch (opcode) {
 #define OPCODE(name, type, ...) case IR::Opcode::name: goto opcode_branch;
@@ -193,6 +242,12 @@ a64_branch:
         (this->*a64_handlers[size_t(opcode) - std::size(opcode_handlers)])(ctx, &inst);
 finish_this_inst:
         ctx.reg_alloc.EndOfAllocScope();
+        if (flags_last) {
+            ctx.flags_until = code.getCurr();
+            if (opcode == IR::Opcode::A64SetNZCV) {
+                ctx.flags_stored = !inst.GetArg(0).IsImmediate() && inst.GetArg(0).GetInstRecursive() == ctx.flags_of;
+            }
+        }
 #ifndef NDEBUG
         if (conf.very_verbose_debugging_output)
             EmitVerboseDebuggingOutput(reg_alloc);
@@ -213,6 +268,9 @@ finish_this_inst:
     if (conf.frame_pointer) {
         code.mov(rbp, code.qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, abi_base_pointer)]);
     }
+    reg_alloc.KeepFlags(false);
+    branch_has_flags = ctx.keeps_flags && ctx.flags_of && ctx.flags_stored && ctx.flags_until == code.getCurr();
+    branch_checks = ctx.check_in;
     EmitTerminal(block.terminal, ctx.Location().SetSingleStepping(false), ctx.IsSingleStep());
     code.int3();
     end_part(JitProfile::CodePart::Terminal);
@@ -341,6 +399,15 @@ void A64EmitX64::EmitPushRSB(EmitContext& ctx, IR::Inst* inst) {
 
 void A64EmitX64::EmitA64SetCheckBit(A64EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (inst == ctx.check_bit) {
+        // The branch comes right after. Its test may have left the answer in the flags.
+        if (ctx.check_in == CheckBit::OnStack) {
+            const Xbyak::Reg8 value = ctx.reg_alloc.UseGpr(code, args[0]).cvt8();
+            code.test(value, value);
+            ctx.check_in = CheckBit::NotZero;
+        }
+        return;
+    }
     const Xbyak::Reg8 to_store = ctx.reg_alloc.UseGpr(code, args[0]).cvt8();
     code.mov(code.byte[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, check_bit)], to_store);
 }
@@ -755,7 +822,7 @@ bool EmitTerminalImpl(A64EmitX64& e, IR::Term::If terminal, IR::LocationDescript
         e.EmitLeafTerminal(terminal.then_, initial_location, is_single_step);
         break;
     default:
-        Xbyak::Label pass = e.EmitCond(terminal.if_);
+        Xbyak::Label pass = e.EmitCond(terminal.if_, e.branch_has_flags);
         e.EmitLeafTerminal(terminal.else_, initial_location, is_single_step);
         e.code.L(pass);
         e.EmitLeafTerminal(terminal.then_, initial_location, is_single_step);
@@ -766,8 +833,21 @@ bool EmitTerminalImpl(A64EmitX64& e, IR::Term::If terminal, IR::LocationDescript
 
 bool EmitTerminalImpl(A64EmitX64& e, IR::Term::CheckBit terminal, IR::LocationDescriptor initial_location, bool is_single_step) {
     Xbyak::Label fail;
-    e.code.cmp(e.code.byte[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, check_bit)], u8(0));
-    e.code.jz(fail);
+    switch (e.branch_checks) {
+    case CheckBit::NotZero:
+        e.code.jz(fail);
+        break;
+    case CheckBit::Zero:
+        e.code.jnz(fail);
+        break;
+    case CheckBit::Carry:
+        e.code.jnc(fail);
+        break;
+    default:
+        e.code.cmp(e.code.byte[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, check_bit)], u8(0));
+        e.code.jz(fail);
+        break;
+    }
     e.EmitLeafTerminal(terminal.then_, initial_location, is_single_step);
     e.code.L(fail);
     e.EmitLeafTerminal(terminal.else_, initial_location, is_single_step);

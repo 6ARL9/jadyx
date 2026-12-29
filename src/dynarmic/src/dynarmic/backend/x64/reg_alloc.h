@@ -175,6 +175,11 @@ public:
 
     void Release(const Xbyak::Reg& reg) noexcept;
 
+    /// While set, nothing the allocator emits changes the host's flags.
+    void KeepFlags(bool keep) noexcept {
+        keep_flags = keep;
+    }
+
     bool CopiesToFreeRegisters() const noexcept {
         return copy_to_free;
     }
@@ -260,6 +265,7 @@ private:
     std::bitset<32> xmm_order;
     size_t reserved_stack_space = 0;
     bool copy_to_free = false;
+    bool keep_flags = false;
 };
 
 }  // namespace Dynarmic::Backend::X64

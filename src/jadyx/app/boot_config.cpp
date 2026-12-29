@@ -1165,6 +1165,8 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                                    : line.starts_with("jit_forward=")         ? &config.jit_forward
                                    : line.starts_with("jit_scalars=")         ? &config.jit_scalars
                                    : line.starts_with("jit_plain_acquire=")   ? &config.jit_plain_acquire
+                                   : line.starts_with("jit_host_flags=")      ? &config.jit_host_flags
+                                   : line.starts_with("jit_fold_offsets=")    ? &config.jit_fold_offsets
                                    : line.starts_with("jit_frame_pointer=")   ? &config.jit_frame_pointer
                                    : line.starts_with("jit_profile_used=")    ? &config.jit_profile_used
                                                                               : nullptr;
@@ -1231,6 +1233,11 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 WriteDiag(std::string{"boot.cfg: guest CPU writes applied at once when the cache "
                                       "locks are free, queued only when busy "} +
                           (config.cpu_write_try_first ? "on" : "off"));
+                continue;
+            }
+            if (line == "cpu_write_open_runs=0" || line == "cpu_write_open_runs=1") {
+                config.cpu_write_open_runs = line.back() == '1';
+                WriteDiag("boot.cfg: " + line);
                 continue;
             }
             if (line == "cpu_write_open=0" || line == "cpu_write_open=1") {
