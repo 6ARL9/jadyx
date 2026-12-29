@@ -194,6 +194,7 @@ std::string_view OwnCheats(std::string_view title_id, std::string_view build_id)
     // cheat engine takes it (core/loader/run_speed.h). The number can be edited: 50 to 150.
     if (title_id == "01002B00111A2000" && build_id == "C3CF52BF2B05D731") {
         return "\n[Velocidad del personaje al 87 % (activa solo una)]\n040000FF 00001000 00000057\n"
+               "\n[Velocidad del personaje al 81 % (activa solo una)]\n040000FF 00001000 00000051\n"
                "\n[Velocidad del personaje al 75 % (activa solo una)]\n040000FF 00001000 0000004B\n"
                "\n[Velocidad del personaje al 62 % (activa solo una)]\n040000FF 00001000 0000003E\n";
     }

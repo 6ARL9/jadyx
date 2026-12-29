@@ -106,8 +106,8 @@ int main() {
         const std::string joined = "[A]\n04000000 000AA550 1E201000\n" +
                                    std::string{OwnCheats("01002B00111A2000", "C3CF52BF2B05D731")};
         const auto own = Core::Memory::TextCheatParser{}.Parse(joined);
-        check(own.size() == 5);
-        for (const auto& [index, percent] : {std::pair{2, 87u}, {3, 75u}, {4, 62u}}) {
+        check(own.size() == 6);
+        for (const auto& [index, percent] : {std::pair{2, 87u}, {3, 81u}, {4, 75u}, {5, 62u}}) {
             const auto numbers = Core::Memory::CheatNumbers(own[index]);
             check(own[index].definition.num_opcodes == 3 && numbers.size() == 1 &&
                   numbers[0].value == percent && numbers[0].width == 4 &&
