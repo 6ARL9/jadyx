@@ -17,6 +17,7 @@
 #include <type_traits>
 // TODO: find out which don't require stable iters
 #include <unordered_map>
+#include <unordered_set>
 #include "common/container/unordered_map.h"
 #include "common/container/unordered_set.h"
 #include <utility>
@@ -48,6 +49,7 @@
 #include "video_core/texture_cache/image_view_base.h"
 #include "video_core/texture_cache/render_targets.h"
 #include "video_core/texture_cache/recurrent_reads.h"
+#include "video_core/texture_cache/view_users.h"
 #include "video_core/texture_cache/tiny_readback_log.h"
 #include "video_core/texture_cache/types.h"
 #include "video_core/textures/texture.h"
@@ -193,6 +195,16 @@ public:
 
     ::Common::unordered_map<u32, SamplerId> sampler_ids;
     ::Common::unordered_map<u32, ImageViewId> image_view_ids;
+    ViewUsers<TICEntry> view_users; ///< of the two maps above, with TextureViewUsers()
+
+    /// The next draw that reads that place of its table (of compute, if tagged) resolves it again.
+    void ForgetImage(u32 place) noexcept {
+        if ((place & Common::SlotId::TAGGED_VALUE) != 0) {
+            compute_image_table.Forget(place & ~Common::SlotId::TAGGED_VALUE);
+        } else {
+            graphics_image_table.Forget(place);
+        }
+    }
 
     TextureCacheGPUMap* gpu_page_table = nullptr;
     TextureCacheGPUMap* sparse_page_table = nullptr;
@@ -617,6 +629,9 @@ private:
     /// Remove image views references from the cache
     void RemoveImageViewReferences(std::span<const ImageViewId> removed_views);
 
+    /// After RemoveImageViewReferences: the descriptor tables resolve again what may have changed.
+    void InvalidateImageTables();
+
     /// Remove framebuffers using the given image views from the cache
     void RemoveFramebuffers(std::span<const ImageViewId> removed_views);
 
@@ -714,6 +729,8 @@ private:
     u64 last_framebuffer_serial = 0;
 
     ::Common::unordered_map<RenderTargets, FramebufferId> framebuffers;
+    /// Views some framebuffer was made of, with TextureViewUsers(): most images never were.
+    std::unordered_set<u32> framebuffer_views;
     ::Common::unordered_map<u64, std::vector<ImageMapId>, Common::IdentityHash<u64>> page_table;
     ::Common::unordered_map<ImageId, boost::container::small_vector<ImageViewId, 16>> sparse_views;
 

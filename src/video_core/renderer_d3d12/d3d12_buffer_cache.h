@@ -451,7 +451,9 @@ private:
         u8 index_size{};
         bool has_restart{};
     };
-    static constexpr size_t INDEX_RANGE_SLOTS = 4096;
+    /// One place for each range: with the 4,000 draws of a frame of Tears of the Kingdom, 4,096 of
+    /// them had ranges push each other out, and their indices read again, every frame.
+    static constexpr size_t INDEX_RANGE_SLOTS = 16384;
     std::vector<IndexRange> index_ranges = std::vector<IndexRange>(INDEX_RANGE_SLOTS);
     bool logged_rewrite{};
     bool logged_inline_rewrite{};

@@ -35,6 +35,13 @@ public:
         std::ranges::fill(read_descriptors, 0);
     }
 
+    /// The next read of the entry finds it new.
+    void Forget(u32 index) noexcept {
+        if (index / 64 < read_descriptors.size()) {
+            read_descriptors[index / 64] &= ~(1ULL << (index % 64));
+        }
+    }
+
     [[nodiscard]] std::pair<T, bool> Read(Tegra::MemoryManager const& gpu_memory, u32 index) noexcept {
         DEBUG_ASSERT(index <= current_limit);
         const GPUVAddr gpu_addr = current_gpu_addr + index * sizeof(T);

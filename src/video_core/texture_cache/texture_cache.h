@@ -993,12 +993,25 @@ ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute) {
                                 descriptor.raw[3]);
                 }
                 pair->second = CreateImageView(descriptor);
+                if (TextureViewUsers() && pair->second != NULL_IMAGE_VIEW_ID) {
+                    channel_state->view_users.Found(pair->second.index, descriptor);
+                }
             }
             PrepareImageView(pair->second, false, false);
             channel_state->image_view_ids.insert_or_assign(map_index, pair->second);
+            if (TextureViewUsers()) {
+                if (pair->second == NULL_IMAGE_VIEW_ID) {
+                    channel_state->view_users.ResolvedToNone(map_index);
+                } else {
+                    channel_state->view_users.Resolved(pair->second.index, map_index);
+                }
+            }
             return pair->second;
         }
         channel_state->image_view_ids.insert_or_assign(map_index, NULL_IMAGE_VIEW_ID);
+        if (TextureViewUsers()) {
+            channel_state->view_users.ResolvedToNone(map_index);
+        }
         return NULL_IMAGE_VIEW_ID;
     }
     auto const it = channel_state->image_view_ids.find(map_index);
@@ -1021,6 +1034,12 @@ FramebufferId TextureCache<P>::GetFramebufferId(const RenderTargets& key) {
     ImageView* const depth_buffer = key.depth_buffer_id ? &slot_image_views[key.depth_buffer_id] : nullptr;
     runtime.FlushDeferredClear();
     framebuffer_id = slot_framebuffers.insert(runtime, color_buffers, depth_buffer, key);
+    if (TextureViewUsers()) {
+        for (const ImageViewId view : key.color_buffer_ids) {
+            framebuffer_views.insert(view.index);
+        }
+        framebuffer_views.insert(key.depth_buffer_id.index);
+    }
     return framebuffer_id;
 }
 
@@ -1441,6 +1460,14 @@ void TextureCache<P>::UnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t siz
             continue;
         }
         image.flags |= ImageFlagBits::Remapped;
+    }
+    if (TextureViewUsers() && !deleted_images.empty()) {
+        // Descriptors of that memory may be no views any more. Without the users of each view the
+        // next image deleted would find out.
+        for (size_t c : active_channel_ids) {
+            channel_storage[c].graphics_image_table.Invalidate();
+            channel_storage[c].compute_image_table.Invalidate();
+        }
     }
 }
 
@@ -2283,15 +2310,7 @@ void TextureCache<P>::ReleaseImageViews(Image& image) {
     }
     image.image_view_ids.clear();
     image.image_view_infos.clear();
-    for (size_t c : active_channel_ids) {
-        auto& channel_info = channel_storage[c];
-
-        if constexpr (ENABLE_VALIDATION)
-            for (auto& e : channel_info.image_view_ids)
-                e.second = CORRUPT_ID;
-        channel_info.graphics_image_table.Invalidate();
-        channel_info.compute_image_table.Invalidate();
-    }
+    InvalidateImageTables();
     has_deleted_images = true;
     ++binding_epoch;
 }
@@ -4483,14 +4502,7 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
     if (alloc_images.empty()) {
         image_allocs_table.erase(alloc_it);
     }
-    for (size_t c : active_channel_ids) {
-        auto& channel_info = channel_storage[c];
-        if constexpr (ENABLE_VALIDATION)
-            for (auto& e : channel_info.image_view_ids)
-                e.second = CORRUPT_ID;
-        channel_info.graphics_image_table.Invalidate();
-        channel_info.compute_image_table.Invalidate();
-    }
+    InvalidateImageTables();
     has_deleted_images = true;
     ++binding_epoch;
 }
@@ -4499,6 +4511,26 @@ template <class P>
 void TextureCache<P>::RemoveImageViewReferences(std::span<const ImageViewId> removed_views) {
     for (size_t c : active_channel_ids) {
         auto& channel_info = channel_storage[c];
+        if (TextureViewUsers()) {
+            for (const ImageViewId view : removed_views) {
+                channel_info.view_users.Remove(
+                    view.index,
+                    [&](const TICEntry& descriptor) {
+                        const auto found = channel_info.image_views.find(descriptor);
+                        if (found != channel_info.image_views.end() && found->second == view) {
+                            channel_info.image_views.erase(found);
+                        }
+                    },
+                    [&](u32 place) {
+                        const auto found = channel_info.image_view_ids.find(place);
+                        if (found != channel_info.image_view_ids.end() && found->second == view) {
+                            found->second = CORRUPT_ID;
+                            channel_info.ForgetImage(place);
+                        }
+                    });
+            }
+            continue;
+        }
         auto it = channel_info.image_views.begin();
         while (it != channel_info.image_views.end()) {
             const auto found = std::ranges::find(removed_views, it->second);
@@ -4512,8 +4544,31 @@ void TextureCache<P>::RemoveImageViewReferences(std::span<const ImageViewId> rem
 }
 
 template <class P>
+void TextureCache<P>::InvalidateImageTables() {
+    for (size_t c : active_channel_ids) {
+        auto& channel_info = channel_storage[c];
+        if (TextureViewUsers()) {
+            // The places of the views that went are forgotten already.
+            channel_info.view_users.TakeNone([&](u32 place) { channel_info.ForgetImage(place); });
+            continue;
+        }
+        if constexpr (ENABLE_VALIDATION)
+            for (auto& e : channel_info.image_view_ids)
+                e.second = CORRUPT_ID;
+        channel_info.graphics_image_table.Invalidate();
+        channel_info.compute_image_table.Invalidate();
+    }
+}
+
+template <class P>
 void TextureCache<P>::RemoveFramebuffers(std::span<const ImageViewId> removed_views) {
     runtime.FlushDeferredClear();
+    if (TextureViewUsers() &&
+        std::ranges::count_if(removed_views, [this](ImageViewId view) {
+            return framebuffer_views.erase(view.index) != 0;
+        }) == 0) {
+        return;
+    }
     auto it = framebuffers.begin();
     while (it != framebuffers.end()) {
         if (it->first.Contains(removed_views)) {
