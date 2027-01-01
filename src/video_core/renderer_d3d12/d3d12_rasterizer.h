@@ -355,6 +355,9 @@ private:
     void SetTessControlRootArguments(CommandStream* cmd, const GraphicsPipeline& pipeline,
                                      const PipelineBindings& bindings);
     void ApplyPendingStateInvalidation();
+    /// black_watch: a draw on an image the game shows, or one left out (PresentDiag::PictureDraws).
+    void NotePictureDraw(const GraphicsPipeline& pipeline, u32 vertices, u32 instances,
+                         bool left_out);
     /// What the rules for draws with a pending pipeline look at (DecidePendingDraw).
     [[nodiscard]] PendingDraw DescribePendingDraw(const GraphicsPipeline& pipeline, u32 vertices,
                                                   u32 instances, bool indexed);

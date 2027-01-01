@@ -110,6 +110,7 @@ add_library(video_core STATIC
     gpu_thread.cpp
     gpu_thread.h
     gpu_written_pages.h
+    picture_draws.h
     present_diag.h
     guest_memory.h
     invalidation_accumulator.h

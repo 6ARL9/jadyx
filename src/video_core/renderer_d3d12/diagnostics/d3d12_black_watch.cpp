@@ -10,6 +10,7 @@
 
 #include "common/logging.h"
 #include "video_core/perf_counters.h"
+#include "video_core/picture_draws.h"
 #include "video_core/renderer_d3d12/d3d12_command_stream.h"
 #include "video_core/renderer_d3d12/d3d12_resource_utils.h"
 #include "video_core/renderer_d3d12/d3d12_scheduler.h"
@@ -73,6 +74,35 @@ BlackWatch::BlackWatch(ID3D12Device* device) {
     }
     last_summary = Clock::now();
 }
+
+namespace {
+std::string DescribePicture(const BlackWatch::FrameNote& note) {
+    using VideoCommon::PresentDiag::PictureDraw;
+    const VideoCommon::PresentDiag::PictureFrame* const picture =
+        VideoCommon::PresentDiag::picture_draws.At(note.vsync);
+    if (!picture) {
+        return "not kept";
+    }
+    std::string text = fmt::format(
+        "{} draws in the frame ({} left out), on the picture {} draws ({} left out) and {} clears, "
+        "the last ones:",
+        picture->frame_draws, picture->frame_left_out, picture->draws, picture->left_out,
+        picture->clears);
+    for (u32 index = 0; index < picture->kept; ++index) {
+        const PictureDraw& draw = picture->last[index];
+        if (draw.kind == PictureDraw::Kind::Clear) {
+            text += fmt::format(" [clear {:.2f},{:.2f},{:.2f},{:.2f}]", draw.clear_color[0],
+                                draw.clear_color[1], draw.clear_color[2], draw.clear_color[3]);
+            continue;
+        }
+        text += fmt::format(" [{}{}x{}{} VS {:016x} PS {:016x}]",
+                            draw.kind == PictureDraw::Kind::LeftOut ? "left out " : "", draw.vertices,
+                            draw.instances, draw.blend ? " blend" : "", draw.vertex_shader,
+                            draw.pixel_shader);
+    }
+    return text;
+}
+} // Anonymous namespace
 
 void BlackWatch::Record(CommandStream* cmd, u64 tick, ID3D12Resource* frame, u32 width,
                         u32 height, const FrameNote& note) {
@@ -218,6 +248,9 @@ void BlackWatch::Process(const Slot& slot, const u8* data) {
         run_not_drawn = 0;
         run_cpu_path = 0;
         run_logged_long = false;
+        run_drawn_before = history_count != 0 ? DescribePicture(history[history_count - 1].note)
+                                              : std::string{"none"};
+        run_drawn_black = DescribePicture(result.note);
         if (run_first.note.lookup.frame == 0) {
             run_first.note.lookup.frame = last_cache_frame;
         }
@@ -288,6 +321,12 @@ void BlackWatch::EndRun(const Result& after) {
              DescribeImage(run_first.note.lookup), run_gpu_drawn, run_not_drawn, run_cpu_path,
              run_holds, REPLACED_LOOKBACK, replaced_count, replaced.empty() ? "" : " (",
              replaced.empty() ? "" : replaced + ")");
+    // The same list with one more draw that covers the picture is a fade of the game's; a list cut
+    // short, or with draws left out, is ours.
+    LOG_INFO(Render,
+             "D3D12 black screen: what the game drew | last picture before: {} | first black one: {} "
+             "| first after: {}",
+             run_drawn_before, run_drawn_black, DescribePicture(after.note));
     if (after.note.lookup.found != run_first.note.lookup.found ||
         after.note.lookup.gpu_addr != run_first.note.lookup.gpu_addr ||
         after.note.lookup.format != run_first.note.lookup.format ||

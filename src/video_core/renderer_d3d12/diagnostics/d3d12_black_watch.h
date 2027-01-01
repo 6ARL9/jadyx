@@ -5,6 +5,7 @@
 
 #include <array>
 #include <chrono>
+#include <string>
 
 #include "common/common_types.h"
 #include "video_core/present_diag.h"
@@ -103,6 +104,9 @@ private:
     u32 run_not_drawn{};   ///< black frames whose image the GPU never drew
     u32 run_cpu_path{};
     bool run_logged_long{};
+    /// What the game drew for the last picture before the run, and for its first black one.
+    std::string run_drawn_before;
+    std::string run_drawn_black;
 
     u64 sampled{};
     u64 black_frames{};

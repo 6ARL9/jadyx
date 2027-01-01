@@ -10,6 +10,8 @@
 #include "video_core/gpu.h"
 #include "video_core/memory_manager.h"
 #include "video_core/perf_counters.h"
+#include "video_core/picture_draws.h"
+#include "video_core/present_diag.h"
 #include "video_core/renderer_d3d12/d3d12_log.h"
 #include "video_core/renderer_d3d12/d3d12_guest_lock_gate.h"
 #include "video_core/renderer_d3d12/d3d12_rasterizer.h"
@@ -149,6 +151,14 @@ void RasterizerD3D12::Clear(u32 layer_count) {
     bool layers_lost = false;
     if (use_color && framebuffer->HasColor(color_attachment)) {
         color_target = framebuffer->ColorTargets()[color_attachment];
+        if (const Image* const picture = framebuffer->ColorImage(color_attachment);
+            picture && VideoCommon::PresentDiag::BlackWatch() &&
+            VideoCommon::PresentDiag::picture_draws.IsPicture(picture->GpuAddr())) {
+            VideoCommon::PresentDiag::PictureDraw clear{};
+            clear.clear_color = regs.clear_color;
+            clear.kind = VideoCommon::PresentDiag::PictureDraw::Kind::Clear;
+            VideoCommon::PresentDiag::picture_draws.Note(picture->GpuAddr(), clear);
+        }
         if (first_layer != 0 || layer_count != framebuffer->ColorLayers(color_attachment)) {
             color_layers = texture_runtime.LayerTarget(*framebuffer, color_attachment,
                                                        first_layer, layer_count);

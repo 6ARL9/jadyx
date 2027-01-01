@@ -14,6 +14,8 @@
 #include "common/display_clock.h"
 #include "common/logging.h"
 #include "common/fs/path_util.h"
+#include "video_core/perf_counters.h"
+#include "video_core/renderer_d3d12/d3d12_async_pipelines.h"
 #include "video_core/renderer_d3d12/diagnostics/d3d12_local_memory_matrix.h"
 #include "video_core/renderer_d3d12/diagnostics/d3d12_wave_selftest.h"
 #include "common/settings.h"
@@ -27,6 +29,7 @@
 #include "video_core/framebuffer_config.h"
 #include "video_core/gpu.h"
 #include "video_core/gpu_thread.h"
+#include "video_core/picture_draws.h"
 #include "video_core/present_diag.h"
 #include "video_core/renderer_d3d12/renderer_d3d12.h"
 #include "video_core/renderer_d3d12/renderer_d3d12_internal.h"
@@ -382,6 +385,12 @@ void RendererD3D12::WatchFrame(PresentFrame& frame, const Tegra::FramebufferConf
                                bool cpu_path) {
     if (!black_watch) {
         return;
+    }
+    if (!cpu_path && composite_lookup.found) {
+        VideoCommon::PresentDiag::picture_draws.Shown(
+            composite_lookup.gpu_addr, framebuffer.vsync_index,
+            VideoCore::Perf::ReadCounter(VideoCore::Perf::Counter::Draws),
+            GetPendingDrawStats().skipped);
     }
     CommandStream* const cmd = scheduler.CommandList();
     // Left in COPY_SOURCE: the state the present manager wants it in.

@@ -29,6 +29,8 @@
 #include "video_core/cpu_write_open.h"
 #include "video_core/cpu_write_queue.h"
 #include "video_core/perf_counters.h"
+#include "video_core/picture_draws.h"
+#include "video_core/present_diag.h"
 #include "video_core/renderer_d3d12/d3d12_async_pipelines.h"
 #include "video_core/renderer_d3d12/d3d12_barrier_batch.h"
 #include "video_core/renderer_d3d12/d3d12_draw_metrics.h"
@@ -208,6 +210,24 @@ bool RasterizerD3D12::CanDeferDraw(const GraphicsPipeline& pipeline) const {
            (regs.stencil_enable == 0 || regs.stencil_two_side_enable == 0) &&
            !glitch_hunt.Capturing() && !material_trace.Active() &&
            !VideoCommon::FullCapture::Active() && !GpuDiagnosticsEnabled();
+}
+
+void RasterizerD3D12::NotePictureDraw(const GraphicsPipeline& pipeline, u32 vertices, u32 instances,
+                                      bool left_out) {
+    using VideoCommon::PresentDiag::PictureDraw;
+    const Framebuffer* const framebuffer = texture_cache.GetFramebuffer();
+    const Image* const target = framebuffer ? framebuffer->ColorImage(0) : nullptr;
+    if (!target || !VideoCommon::PresentDiag::picture_draws.IsPicture(target->GpuAddr())) {
+        return;
+    }
+    PictureDraw draw{};
+    draw.vertex_shader = pipeline.Key().unique_hashes[1];
+    draw.pixel_shader = pipeline.Key().unique_hashes[5];
+    draw.vertices = vertices;
+    draw.instances = instances;
+    draw.kind = left_out ? PictureDraw::Kind::LeftOut : PictureDraw::Kind::Draw;
+    draw.blend = maxwell3d->regs.blend.enable[0] != 0;
+    VideoCommon::PresentDiag::picture_draws.Note(target->GpuAddr(), draw);
 }
 
 PendingDraw RasterizerD3D12::DescribePendingDraw(const GraphicsPipeline& pipeline, u32 vertices,
@@ -641,6 +661,9 @@ void RasterizerD3D12::DrawRun(bool is_indexed, u32 instance_count,
             pipeline->PromoteBuild();
         } else if (!WaitPendingPipeline(pipeline, count, instance_count, is_indexed)) {
             ++zpass_diag.pending;
+            if (VideoCommon::PresentDiag::BlackWatch()) {
+                NotePictureDraw(*pipeline, count, instance_count, true);
+            }
             hunt.Outcome(Hunt::Outcome::NoPipeline);
             glitch.outcome = Hunt::Outcome::NoPipeline;
             if (trace_this_draw) {
@@ -655,6 +678,9 @@ void RasterizerD3D12::DrawRun(bool is_indexed, u32 instance_count,
                       "draw skipped: the pipeline was rejected (VS {:016x} PS {:016x})",
                       pipeline->Key().unique_hashes[1], pipeline->Key().unique_hashes[5]);
         ++zpass_diag.rejected;
+        if (VideoCommon::PresentDiag::BlackWatch()) {
+            NotePictureDraw(*pipeline, 0, instance_count, true);
+        }
         hunt.Outcome(Hunt::Outcome::PsoRejected);
         glitch.outcome = Hunt::Outcome::PsoRejected;
         if (trace_this_draw) {
@@ -746,6 +772,9 @@ void RasterizerD3D12::DrawRun(bool is_indexed, u32 instance_count,
     }
     glitch.lost_slots = buffer_runtime.CheckVertexSlots(buffer_cache.DiagVertexMask());
     glitch_probe = glitch.active;
+    if (VideoCommon::PresentDiag::BlackWatch()) {
+        NotePictureDraw(*pipeline, params.num_vertices, params.num_instances, false);
+    }
     RecordDraw(*pipeline, bindings, *framebuffer, params, draw_state.topology, pending);
     glitch_probe = false;
     draw_timer.Step(DrawMetrics::FrameDraws::Record);
