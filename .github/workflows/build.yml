@@ -242,7 +242,7 @@ jobs:
 
       - name: Build
         shell: cmd
-        run: tools\xbox\build-env.bat cmake --build --preset uwp-x64 --target jadyx
+        run: tools\xbox\build-env.bat cmake --build --preset uwp-x64 --target jadyx -- -k 0
 
       - name: Test updater policy, HTTP and recovery
         shell: pwsh
