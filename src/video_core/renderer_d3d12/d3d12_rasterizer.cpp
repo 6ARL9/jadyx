@@ -217,7 +217,7 @@ void RasterizerD3D12::NotePictureDraw(const GraphicsPipeline& pipeline, u32 vert
     using VideoCommon::PresentDiag::PictureDraw;
     const Framebuffer* const framebuffer = texture_cache.GetFramebuffer();
     const Image* const target = framebuffer ? framebuffer->ColorImage(0) : nullptr;
-    if (!target || !VideoCommon::PresentDiag::picture_draws.IsPicture(target->GpuAddr())) {
+    if (!target || !VideoCommon::PresentDiag::picture_draws.IsPicture(target->gpu_addr)) {
         return;
     }
     PictureDraw draw{};
@@ -227,7 +227,7 @@ void RasterizerD3D12::NotePictureDraw(const GraphicsPipeline& pipeline, u32 vert
     draw.instances = instances;
     draw.kind = left_out ? PictureDraw::Kind::LeftOut : PictureDraw::Kind::Draw;
     draw.blend = maxwell3d->regs.blend.enable[0] != 0;
-    VideoCommon::PresentDiag::picture_draws.Note(target->GpuAddr(), draw);
+    VideoCommon::PresentDiag::picture_draws.Note(target->gpu_addr, draw);
 }
 
 PendingDraw RasterizerD3D12::DescribePendingDraw(const GraphicsPipeline& pipeline, u32 vertices,
@@ -866,7 +866,8 @@ void RasterizerD3D12::RecordDraw(GraphicsPipeline& pipeline,
         VideoCore::Perf::Add(VideoCore::Perf::Counter::TessDraws, 1);
         RecordTessellatedDraw(pipeline, bindings, params);
     } else if (pending) [[unlikely]] {
-        query_runtime.PrepareDraw(maxwell3d->regs.zpass_pixel_count_enable);
+        query_runtime.PrepareDraw(maxwell3d->regs.zpass_pixel_count_enable,
+                                  pipeline.Key().unique_hashes[1]);
         const ConditionalRendering::Scope predicate{conditional_rendering, cmd};
         scheduler.ForgetPipelineState();
         // One call: without a PSO (rejected, out of memory) the draw is left out with it.

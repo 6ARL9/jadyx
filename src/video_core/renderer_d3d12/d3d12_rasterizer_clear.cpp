@@ -153,11 +153,11 @@ void RasterizerD3D12::Clear(u32 layer_count) {
         color_target = framebuffer->ColorTargets()[color_attachment];
         if (const Image* const picture = framebuffer->ColorImage(color_attachment);
             picture && VideoCommon::PresentDiag::BlackWatch() &&
-            VideoCommon::PresentDiag::picture_draws.IsPicture(picture->GpuAddr())) {
+            VideoCommon::PresentDiag::picture_draws.IsPicture(picture->gpu_addr)) {
             VideoCommon::PresentDiag::PictureDraw clear{};
             clear.clear_color = regs.clear_color;
             clear.kind = VideoCommon::PresentDiag::PictureDraw::Kind::Clear;
-            VideoCommon::PresentDiag::picture_draws.Note(picture->GpuAddr(), clear);
+            VideoCommon::PresentDiag::picture_draws.Note(picture->gpu_addr, clear);
         }
         if (first_layer != 0 || layer_count != framebuffer->ColorLayers(color_attachment)) {
             color_layers = texture_runtime.LayerTarget(*framebuffer, color_attachment,
