@@ -1,0 +1,384 @@
+// SPDX-FileCopyrightText: Copyright 2026 Jadyx Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// What the screen shows while a game goes black (host_shaders/d3d12_picture_keep.comp), on the
+// CPU: picture-keep.py turns the shader into the C++ this includes.
+// python3 -I tools/xbox/tests/picture-keep.py
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <string>
+#include <vector>
+
+using uint = std::uint32_t;
+struct vec3 {
+    float r{}, g{}, b{};
+    vec3() = default;
+    explicit vec3(float v) : r{v}, g{v}, b{v} {}
+    vec3(float r_, float g_, float b_) : r{r_}, g{g_}, b{b_} {}
+};
+vec3 operator*(vec3 v, float s) { return {v.r * s, v.g * s, v.b * s}; }
+vec3 operator+(vec3 v, vec3 w) { return {v.r + w.r, v.g + w.g, v.b + w.b}; }
+vec3 operator-(vec3 v, vec3 w) { return {v.r - w.r, v.g - w.g, v.b - w.b}; }
+struct vec4 {
+    union {
+        struct {
+            float x, y, z, w;
+        };
+        vec3 rgb;
+    };
+    vec4(vec3 c, float a_) : x{c.r}, y{c.g}, z{c.b}, w{a_} {}
+    vec4(float x_, float y_, float z_, float w_) : x{x_}, y{y_}, z{z_}, w{w_} {}
+};
+struct ivec2 {
+    int x{}, y{};
+    ivec2(int x_, int y_) : x{x_}, y{y_} {}
+};
+struct uvec3 {
+    uint x{}, y{}, z{};
+};
+
+constexpr uint W = 200, H = 116;
+struct Image {
+    std::vector<vec3> texels = std::vector<vec3>(W * H);
+    vec3& At(uint x, uint y) { return texels[y * W + x]; }
+};
+using sampler2D = Image*;
+using image2D = Image*;
+vec4 texelFetch(sampler2D image, ivec2 p, int) {
+    if (p.x < 0 || p.y < 0 || p.x >= int(W) || p.y >= int(H)) std::abort();
+    return {image->texels[p.y * W + p.x], 1.0f};
+}
+float Unorm(float v) { return std::floor(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f) / 255.0f; }
+void imageStore(image2D image, ivec2 p, vec4 v) {
+    image->texels[p.y * W + p.x] = {Unorm(v.rgb.r), Unorm(v.rgb.g), Unorm(v.rgb.b)};
+}
+void atomicAdd(uint& word, uint value) { word += value; }
+float uintBitsToFloat(uint v) { return std::bit_cast<float>(v); }
+uint floatBitsToUint(float v) { return std::bit_cast<uint>(v); }
+using std::max;
+using std::min;
+using std::abs;
+using std::pow;
+float clamp(float v, float low, float high) { return min(max(v, low), high); }
+float smoothstep(float a, float b, float v) {
+    const float t = clamp((v - a) / (b - a), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+uvec3 gl_GlobalInvocationID;
+
+namespace Shader {
+#include "picture_keep_shader.inc"
+}
+
+int failures = 0;
+#define CHECK(condition, ...)                                                                      \
+    do {                                                                                           \
+        if (!(condition)) {                                                                        \
+            std::printf("FAIL line %d: %s | ", __LINE__, #condition);                              \
+            std::printf(__VA_ARGS__);                                                              \
+            std::printf("\n");                                                                     \
+            ++failures;                                                                            \
+        }                                                                                          \
+    } while (false)
+
+float Mean(const Image& image) {
+    double sum = 0;
+    for (const vec3& t : image.texels) sum += 255.0 * (0.21 * t.r + 0.71 * t.g + 0.08 * t.b);
+    return float(sum / image.texels.size());
+}
+float Differ(const Image& a, const Image& b) {
+    float most = 0;
+    for (size_t i = 0; i < a.texels.size(); ++i) {
+        most = std::max({most, std::fabs(a.texels[i].r - b.texels[i].r),
+                         std::fabs(a.texels[i].g - b.texels[i].g),
+                         std::fabs(a.texels[i].b - b.texels[i].b)});
+    }
+    return most * 255.0f;
+}
+
+struct Screen {
+    std::vector<uint> state = std::vector<uint>(Shader::STATE_END);
+    Image shown[2], kept;
+    uint current = 0;
+    bool first = true;
+    float ms = 16.7f;
+    /// One picture of the game: what the console runs for it.
+    Image& Picture(Image& after, Image* before = nullptr) {
+        using namespace Shader;
+        words = state.data();
+        width = W;
+        height = H;
+        elapsed_ms = ms;
+        limit_ms = 12000.0f;
+        sparse_share = 0.10f;
+        flags = (before ? HAS_BEFORE : 0u) | (first ? RESET : 0u);
+        first = false;
+        after_layer = &after;
+        before_layer = before ? before : nullptr;
+        last_shown = &shown[current];
+        Shader::kept = &kept;
+        const auto run = [](uint which, uint x_count, uint y_count) {
+            stage = which;
+            for (uint y = 0; y < y_count; ++y)
+                for (uint x = 0; x < x_count; ++x) {
+                    gl_GlobalInvocationID = {x, y, 0};
+                    Shader::main_();
+                }
+        };
+        run(STAGE_MEASURE, (W + 63) / 64 * 8, (H + 63) / 64 * 8);
+        run(STAGE_SETTLE, 8, 8);
+        dest = &shown[1 - current];
+        run(STAGE_SHOW, W, H);
+        dest = &kept;
+        Shader::kept = nullptr;
+        run(STAGE_KEEP, W, H);
+        current = 1 - current;
+        return shown[current];
+    }
+    uint Mode() const { return state[Shader::MODE]; }
+};
+
+/// A lit scene that moves: a gradient, stripes and noise, of this brightness.
+Image Scene(int seed, int frame, float bright) {
+    Image image;
+    uint noise = uint(seed) * 7919u + uint(frame) * 104729u + 1u;
+    for (uint y = 0; y < H; ++y)
+        for (uint x = 0; x < W; ++x) {
+            noise = noise * 1664525u + 1013904223u;
+            const float stripes = ((x + uint(frame) * 2 + uint(seed) * 13) / 16 + y / 12) % 2 ? 1.0f : 0.35f;
+            const float v = bright * stripes * (0.5f + 0.5f * y / H) + 0.03f * bright * ((noise >> 24) / 255.0f);
+            image.At(x, y) = {Unorm(v), Unorm(v * (seed % 2 ? 0.8f : 0.6f)), Unorm(v * 0.9f)};
+        }
+    return image;
+}
+Image Layered(const Image& under, vec3 color, float alpha) {
+    Image image = under;
+    for (vec3& t : image.texels) {
+        t = {Unorm(t.r * (1 - alpha) + color.r * alpha), Unorm(t.g * (1 - alpha) + color.g * alpha),
+             Unorm(t.b * (1 - alpha) + color.b * alpha)};
+    }
+    return image;
+}
+/// The same in linear light, as a game with an sRGB target blends.
+Image Darkened(const Image& under, float left) {
+    const auto one = [left](float v) {
+        const float linear = left * (v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f));
+        return Unorm(linear <= 0.0031308f ? linear * 12.92f : 1.055f * std::pow(linear, 1 / 2.4f) - 0.055f);
+    };
+    Image image = under;
+    for (vec3& t : image.texels) t = {one(t.r), one(t.g), one(t.b)};
+    return image;
+}
+/// Lines of text on pure black, covering about this share of the picture.
+Image Text(float share) {
+    Image image;
+    const uint wanted = uint(share * W * H);
+    uint lit = 0;
+    for (uint y = 20; y < H - 10 && lit < wanted; ++y) {
+        if (y % 14 > 8) continue;
+        for (uint x = 30; x < W - 30 && lit < wanted; x += 1) {
+            if ((x * 7 + y * 3) % 11 < 5) {
+                image.At(x, y) = vec3(230.0f / 255.0f);
+                ++lit;
+            }
+        }
+    }
+    return image;
+}
+
+const vec3 BLACK{};
+
+int main() {
+    Image nothing;
+    for (const float ms : {16.7f, 33.4f}) { // a game at 60 and at 30
+        Screen screen;
+        screen.ms = ms;
+        const auto pictures = [ms](float duration) { return int(duration / ms + 0.5f); };
+        // Boot: black, a logo, black, another: the first one stays up in between.
+        for (int i = 0; i < pictures(500); ++i) screen.Picture(nothing);
+        CHECK(screen.Mode() == Shader::RELEASED, "mode %u", screen.Mode());
+        Image logo = Text(0.03f), logo2 = Text(0.05f);
+        for (int i = 0; i < pictures(1000); ++i) screen.Picture(logo);
+        CHECK(Differ(screen.shown[screen.current], logo) == 0, "logo");
+        for (int i = 0; i < pictures(1000); ++i) {
+            Image& out = screen.Picture(nothing);
+            CHECK(Differ(out, logo) <= 1, "between logos %f", Differ(out, logo));
+        }
+        for (int i = 0; i < pictures(1000); ++i) screen.Picture(logo2);
+        CHECK(Differ(screen.shown[screen.current], logo2) == 0, "logo2");
+
+        // A scene: shown as it is, to the last bit.
+        for (int i = 0; i < 40; ++i) {
+            Image scene = Scene(1, i, 0.6f);
+            Image& out = screen.Picture(scene, &scene);
+            if (i >= 10) CHECK(Differ(out, scene) == 0, "scene %d %f", i, Differ(out, scene));
+        }
+        // Its own fade under a layer, drawn over the running scene: shown without it.
+        const float lit = Mean(Scene(1, 40, 0.6f));
+        const int fade = pictures(250);
+        for (int i = 1; i <= fade; ++i) {
+            Image scene = Scene(1, 40 + i, 0.6f);
+            Image after = Layered(scene, BLACK, float(i) / fade);
+            Image& out = screen.Picture(after, &scene);
+            if (i < fade) CHECK(Differ(out, scene) == 0, "fade out %d %f", i, Differ(out, scene));
+        }
+        // 4.9 s black, with the next scene half made under it: the last good picture, still.
+        Image last = screen.shown[screen.current];
+        for (int i = 0; i < pictures(4900); ++i) {
+            Image scene = Scene(2, i, 0.2f);
+            Image& out = screen.Picture(nothing, i % 3 ? &scene : &nothing);
+            CHECK(Differ(out, last) <= 1, "held %d %f", i, Differ(out, last));
+        }
+        CHECK(Mean(last) > 0.9f * lit, "held luma %f of %f", Mean(last), lit);
+        // The next scene fades in: over in a few pictures, never darker than both.
+        for (int i = 1; i <= fade * 2; ++i) {
+            Image scene = Scene(3, i, 0.5f);
+            Image after = Layered(scene, BLACK, std::max(0.0f, 1.0f - float(i) / fade));
+            Image& out = screen.Picture(after, &scene);
+            CHECK(Mean(out) > 0.75f * std::min(lit, Mean(scene)), "fade in %d %f", i, Mean(out));
+            if (i * ms > 180 + ms) CHECK(Differ(out, scene) == 0, "new scene %d %f", i, Differ(out, scene));
+        }
+        // A cut through two black pictures with no layer.
+        for (int i = 0; i < 2; ++i) CHECK(Mean(screen.Picture(nothing)) > 30, "cut %d", i);
+        // A fade in without a layer to tell.
+        float least = 255;
+        for (int i = 1; i <= fade * 2; ++i) {
+            Image scene = Layered(Scene(4, i, 0.6f), BLACK, std::max(0.0f, 1.0f - float(i) / fade));
+            least = std::min(least, Mean(screen.Picture(scene)));
+        }
+        CHECK(least > 20, "bare fade in, least %f", least);
+        for (int i = 0; i < 30; ++i) {
+            Image scene = Scene(4, 100 + i, 0.6f);
+            Image& out = screen.Picture(scene);
+            if (i > 10) CHECK(Differ(out, scene) == 0, "after it %d", i);
+        }
+        // A loading screen: text on black goes over the dimmed last picture.
+        Image loading = Text(0.05f);
+        for (int i = 0; i < pictures(5000); ++i) {
+            Image& out = screen.Picture(loading, i % 2 ? &loading : nullptr);
+            CHECK(Mean(out) > 25, "loading %d %f", i, Mean(out));
+            if (i * ms > 600) {
+                for (uint p = 0; p < W * H; ++p) {
+                    if (loading.texels[p].r > 0.5f && std::fabs(out.texels[p].r - loading.texels[p].r) > 0.01f) {
+                        CHECK(false, "text lost at %u", p);
+                        break;
+                    }
+                }
+            }
+        }
+        CHECK(screen.Mode() == Shader::SPARSE, "mode %u", screen.Mode());
+        // It fades out too, then black, then a scene.
+        for (int i = 0; i < pictures(800); ++i) CHECK(Mean(screen.Picture(nothing)) > 25, "after loading");
+        for (int i = 0; i < 20; ++i) {
+            Image scene = Scene(5, i, 0.6f);
+            screen.Picture(scene, &scene);
+        }
+        // A white flash, a tint and bars are the game's. (The dark purple stops before it is as
+        // good as a fade to black.)
+        for (const vec3 color : {vec3(1, 1, 1), vec3(0.4f, 0, 0.6f), vec3(0.15f, 0, 0.2f)}) {
+            for (int i = 0; i < 17; ++i) {
+                Image scene = Scene(5, 20 + i, 0.6f);
+                Image after = Layered(scene, color, 0.3f + 0.02f * i);
+                Image& out = screen.Picture(after, &scene);
+                if (i > 10) CHECK(Differ(out, after) == 0, "tint %d %f", i, Differ(out, after));
+            }
+        }
+        for (int i = 0; i < 20; ++i) {
+            Image scene = Scene(5, 60 + i, 0.6f);
+            Image after = scene;
+            for (uint y = 0; y < H; ++y)
+                for (uint x = 0; x < W; ++x)
+                    if (y < 20 || y >= H - 20) after.At(x, y) = BLACK;
+            Image& out = screen.Picture(after, &scene);
+            if (i > 10) CHECK(Differ(out, after) == 0, "bars %d %f", i, Differ(out, after));
+        }
+        // A background the game darkens and leaves so is shown so in the end.
+        for (int i = 0; i < pictures(4000); ++i) {
+            Image scene = Scene(6, i, 0.6f);
+            Image after = Layered(scene, BLACK, 0.4f);
+            Image& out = screen.Picture(after, &scene);
+            if (i * ms > 2000) CHECK(Differ(out, after) == 0, "resting %d %f", i, Differ(out, after));
+        }
+        // Every other picture black: no flicker.
+        for (int i = 0; i < 40; ++i) {
+            Image scene = Scene(6, i, 0.6f);
+            const float luma = Mean(screen.Picture(i % 2 ? nothing : scene));
+            CHECK(i < 10 || luma > 0.9f * Mean(scene), "flicker %d %f", i, luma);
+        }
+        // A dark cave is a scene.
+        for (int i = 0; i < pictures(3000); ++i) {
+            Image cave = Scene(7, i, 0.045f);
+            Image& out = screen.Picture(cave, &cave);
+            if (i * ms > 400) CHECK(Differ(out, cave) == 0, "cave %d %f", i, Differ(out, cave));
+        }
+        // Zelda's fades, 103 91 75 52 27 black, blended in linear light: with its layer seen and
+        // without, and the next scene the same way. Nothing darkens on the screen.
+        for (const bool layer : {true, false}) {
+            for (int i = 0; i < 40; ++i) {
+                Image scene = Scene(9, i / 4, 0.8f);
+                screen.Picture(scene, &scene);
+            }
+            const float bright = Mean(Scene(9, 10, 0.8f));
+            int step = 0;
+            for (const float left : {0.77f, 0.5f, 0.22f, 0.05f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f}) {
+                Image scene = Scene(9, 10 + step / 4, 0.8f);
+                Image after = Darkened(scene, left);
+                const float luma = Mean(screen.Picture(after, layer ? &scene : nullptr));
+                CHECK(luma > 0.8f * bright, "linear fade %d step %d: %f of %f", layer, step, luma, bright);
+                ++step;
+            }
+            least = 255;
+            for (int i = 0; i < 30; ++i) {
+                Image scene = Scene(10, i / 4, 0.7f);
+                const float left = std::min(1.0f, 0.03f * (i + 1) * (i + 1));
+                Image after = Darkened(scene, left);
+                Image& out = screen.Picture(after, layer ? &scene : nullptr);
+                least = std::min(least, Mean(out));
+                if (i > 20) CHECK(Differ(out, scene) == 0, "linear fade in %d %f", i, Differ(out, scene));
+            }
+            CHECK(least > 0.45f * bright, "linear fade in %d least %f of %f", layer, least, bright);
+        }
+        // Lights that go out and stay so, and a slow nightfall: the game's, soon after.
+        for (int i = 0; i < 40; ++i) {
+            Image scene = Scene(11, i / 4, 0.8f);
+            Image after = Layered(scene, BLACK, i < 10 ? 0.0f : 0.5f);
+            Image& out = screen.Picture(after);
+            if (i > 22) CHECK(Differ(out, after) == 0, "lights out %d %f", i, Differ(out, after));
+        }
+        for (int i = 0; i < 100; ++i) {
+            Image scene = Layered(Scene(11, i / 4, 0.8f), BLACK, 0.5f + 0.004f * i);
+            Image& out = screen.Picture(scene);
+            CHECK(Differ(out, scene) == 0, "nightfall %d %f", i, Differ(out, scene));
+        }
+        // A place so dark that little of it is lit, reached on foot: no still picture over it.
+        for (int i = 0; i < 120; ++i) {
+            Image scene = Scene(12, i, 0.5f);
+            const float reach = std::max(0.02f, 1.0f - 0.01f * i); // the lit part of it shrinks
+            for (uint y = 0; y < H; ++y)
+                for (uint x = 0; x < W; ++x)
+                    if (x > reach * W) scene.At(x, y) = BLACK;
+            Image& out = screen.Picture(scene);
+            if (i > 20) CHECK(Differ(out, scene) == 0, "dark place %d %f", i, Differ(out, scene));
+        }
+        for (int i = 0; i < 30; ++i) {
+            Image scene = Scene(12, i, 0.5f);
+            screen.Picture(scene);
+        }
+        // A game that stays black ends up black.
+        for (int i = 0; i < pictures(12600); ++i) screen.Picture(nothing);
+        CHECK(Mean(screen.shown[screen.current]) < 0.5f, "released %f", Mean(screen.shown[screen.current]));
+        for (int i = 0; i < 30; ++i) {
+            Image scene = Scene(8, i, 0.6f);
+            Image& out = screen.Picture(scene);
+            if (i > 10) CHECK(Differ(out, scene) == 0, "back %d", i);
+        }
+    }
+    std::printf(failures ? "picture-keep: %d failures\n" : "picture-keep: OK\n", failures);
+    return failures != 0;
+}

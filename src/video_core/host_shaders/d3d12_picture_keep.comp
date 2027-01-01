@@ -1,0 +1,457 @@
+// SPDX-FileCopyrightText: Copyright 2026 Jadyx Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// What the screen shows while a game goes black between two scenes (D3D12::PictureKeeper).
+//
+// A game hides a scene change under a black layer it draws last, or stops drawing its scene. The
+// screen then shows the scene without the layer while it fades, the last good picture while there
+// is nothing else, and goes over to the next scene in a few frames. The image the game drew stays
+// as it is; only what is presented changes.
+//
+// Four stages, one dispatch each, in order:
+//   MEASURE  counts the lit texels of the picture, as the game left it and as it was before its
+//            last flat layer, and how one follows from the other. One invocation reads 8x8 texels.
+//   SETTLE   one group: decides what to show and for how long.
+//   SHOW     writes the presented picture.
+//   KEEP     keeps this picture for when the game goes black.
+// tools/xbox/tests/picture-keep.py runs this file on the CPU.
+
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint stage;
+    uint width;
+    uint height;
+    uint flags;
+    float elapsed_ms;   // since the picture before this one
+    float limit_ms;     // longest time the kept picture stands in for a black one
+    float sparse_share; // a picture with this share of it lit, or less, on pure black
+    uint reserved;
+};
+
+layout(binding = 0) uniform sampler2D after_layer;  // the picture as the game left it
+layout(binding = 1) uniform sampler2D before_layer; // before the last flat layer over it
+layout(binding = 2) uniform sampler2D last_shown;
+layout(binding = 3) uniform sampler2D kept;
+layout(binding = 4, rgba8) uniform writeonly restrict image2D dest;
+layout(std430, binding = 5) buffer State {
+    uint words[];
+};
+
+const uint STAGE_MEASURE = 0u;
+const uint STAGE_SETTLE = 1u;
+const uint STAGE_SHOW = 2u;
+const uint STAGE_KEEP = 3u;
+
+const uint HAS_BEFORE = 1u;
+const uint RESET = 2u;
+const uint ONE_SAMPLE = 4u; // one texel of each 8x8 in the sums instead of four: a large picture
+
+// What MEASURE adds up, zeroed by SETTLE.
+const uint LIT_AFTER = 0u;   // texels brighter than LIT
+const uint ANY_AFTER = 1u;   // texels that are not black at all
+const uint LIT_BEFORE = 2u;
+const uint ANY_BEFORE = 3u;
+const uint SAMPLES = 4u;
+const uint SUM_BEFORE = 5u;  // luma, 0-255
+const uint SUM_AFTER = 6u;
+const uint SUM_BEFORE2 = 7u; // its squares
+const uint SUM_AFTER2 = 8u;
+const uint SUM_BOTH = 9u;    // and products
+const uint RGB_BEFORE = 10u;
+const uint RGB_AFTER = 13u;
+const uint SUM_LAST = 16u;   // the last picture shown
+const uint SUM_LAST2 = 17u;
+const uint SUM_AFTER_LAST = 18u;
+const uint RGB_LAST = 19u;
+const uint COUNTERS = 24u;
+// What SETTLE leaves for the other stages, the next picture and the log.
+const uint MODE = 24u;
+const uint USE_BEFORE = 25u;
+const uint KEEP_THIS = 26u;
+const uint KEPT_VALID = 27u;
+const uint KEPT_SPARSE = 28u;
+const uint SHOWN_VALID = 29u;
+const uint RESTING = 30u;
+const uint DIMMING = 31u;    // the game darkens its own picture, with no layer: shown undone
+const uint WEIGHT = 32u;     // floats from here on
+const uint BACKDROP = 33u;
+const uint MIX_MS = 34u;
+const uint DARK_MS = 35u;
+const uint PEAK = 36u;
+const uint MEAN = 37u;
+const uint LAYER = 38u;      // what the layer leaves of the picture: 1 nothing over it, 0 black
+const uint STABLE_MS = 39u;
+const uint KEPT_MEAN = 40u;
+const uint WAIT_MS = 41u;
+const uint SHARE = 42u;      // of the picture that is not black
+const uint DIM_SCALE = 43u;
+const uint DIM_OFFSET = 44u;
+const uint DIM_TIME = 45u;
+const uint STATE_END = 52u;
+
+const uint LIVE = 0u;     // the game's picture
+const uint HELD = 1u;     // black: the kept one
+const uint SPARSE = 2u;   // a few things on black: they over the kept one
+const uint RELEASED = 3u; // black for too long: as it is
+
+const float LIT = 6.0;
+const float ANY = 2.0;
+/// Share of lit texels up to which a picture is black.
+const float BLACK_SHARE = 0.0005;
+/// Share of texels that are not black up to which the kept picture stays at full brightness under
+/// them: a loading icon, a subtitle. Under more of them it dims, so they can be read.
+const float FEW_SHARE = 0.015;
+const float DIMMED = 0.5;
+const float DIM_MS = 250.0;
+/// Time a change of what is shown takes.
+const float CHANGE_MS = 130.0;
+/// A layer that stays as it is this long is part of the picture (a darkened background), unless
+/// it leaves almost nothing of it.
+const float REST_MS = 1500.0;
+const float REST_LAYER = 0.35;
+/// A fade with no layer may hold the kept picture this much longer, or be undone this long.
+const float FADE_MS = 700.0;
+/// Such a fade begins with a picture this much darker than the last one, and goes on darkening.
+const float DIM_BEGINS = 0.95;
+const float DIM_GOES_ON = 0.985;
+
+float Top(vec3 color) {
+    return max(color.r, max(color.g, color.b));
+}
+
+uint Level(float value) {
+    return uint(value * 255.0 + 0.5);
+}
+
+uint Luma(vec3 color) {
+    return (54u * Level(color.r) + 183u * Level(color.g) + 19u * Level(color.b) + 128u) >> 8u;
+}
+
+float Read(uint index) {
+    return uintBitsToFloat(words[index]);
+}
+
+void Write(uint index, float value) {
+    words[index] = floatBitsToUint(value);
+}
+
+void Measure() {
+    const uint first_x = gl_GlobalInvocationID.x * 8u;
+    const uint first_y = gl_GlobalInvocationID.y * 8u;
+    if (first_x >= width || first_y >= height) {
+        return;
+    }
+    const bool has_before = (flags & HAS_BEFORE) != 0u;
+    uint lit_after = 0u;
+    uint any_after = 0u;
+    uint lit_before = 0u;
+    uint any_before = 0u;
+    uint samples = 0u;
+    uint sum_before = 0u;
+    uint sum_after = 0u;
+    uint sum_before2 = 0u;
+    uint sum_after2 = 0u;
+    uint sum_both = 0u;
+    uint sum_last = 0u;
+    uint sum_last2 = 0u;
+    uint sum_after_last = 0u;
+    uint rgb_before[3] = uint[3](0u, 0u, 0u);
+    uint rgb_after[3] = uint[3](0u, 0u, 0u);
+    uint rgb_last[3] = uint[3](0u, 0u, 0u);
+    for (uint y = 0u; y < 8u; ++y) {
+        for (uint x = 0u; x < 8u; ++x) {
+            if (first_x + x >= width || first_y + y >= height) {
+                continue;
+            }
+            const ivec2 texel = ivec2(int(first_x + x), int(first_y + y));
+            const vec3 after = texelFetch(after_layer, texel, 0).rgb;
+            const float after_top = Top(after) * 255.0;
+            lit_after += after_top > LIT ? 1u : 0u;
+            any_after += after_top > ANY ? 1u : 0u;
+            vec3 before = after;
+            if (has_before) {
+                before = texelFetch(before_layer, texel, 0).rgb;
+                const float before_top = Top(before) * 255.0;
+                lit_before += before_top > LIT ? 1u : 0u;
+                any_before += before_top > ANY ? 1u : 0u;
+            }
+            const bool sampled = (flags & ONE_SAMPLE) != 0u ? (x == 3u && y == 3u)
+                                                            : ((x & 3u) == 1u && (y & 3u) == 1u);
+            if (!sampled) {
+                continue;
+            }
+            const uint a = Luma(after);
+            const uint b = Luma(before);
+            const vec3 last_color = texelFetch(last_shown, texel, 0).rgb;
+            const uint last = Luma(last_color);
+            ++samples;
+            sum_after += a;
+            sum_before += b;
+            sum_after2 += a * a;
+            sum_before2 += b * b;
+            sum_both += a * b;
+            sum_last += last;
+            sum_last2 += last * last;
+            sum_after_last += a * last;
+            rgb_before[0] += Level(before.r);
+            rgb_before[1] += Level(before.g);
+            rgb_before[2] += Level(before.b);
+            rgb_last[0] += Level(last_color.r);
+            rgb_last[1] += Level(last_color.g);
+            rgb_last[2] += Level(last_color.b);
+            rgb_after[0] += Level(after.r);
+            rgb_after[1] += Level(after.g);
+            rgb_after[2] += Level(after.b);
+        }
+    }
+    atomicAdd(words[LIT_AFTER], lit_after);
+    atomicAdd(words[ANY_AFTER], any_after);
+    atomicAdd(words[SAMPLES], samples);
+    atomicAdd(words[SUM_AFTER], sum_after);
+    atomicAdd(words[SUM_AFTER2], sum_after2);
+    atomicAdd(words[SUM_LAST], sum_last);
+    atomicAdd(words[SUM_LAST2], sum_last2);
+    atomicAdd(words[SUM_AFTER_LAST], sum_after_last);
+    if (has_before) {
+        atomicAdd(words[LIT_BEFORE], lit_before);
+        atomicAdd(words[ANY_BEFORE], any_before);
+        atomicAdd(words[SUM_BEFORE], sum_before);
+        atomicAdd(words[SUM_BEFORE2], sum_before2);
+        atomicAdd(words[SUM_BOTH], sum_both);
+        for (uint channel = 0u; channel < 3u; ++channel) {
+            atomicAdd(words[RGB_BEFORE + channel], rgb_before[channel]);
+        }
+    }
+    for (uint channel = 0u; channel < 3u; ++channel) {
+        atomicAdd(words[RGB_AFTER + channel], rgb_after[channel]);
+        atomicAdd(words[RGB_LAST + channel], rgb_last[channel]);
+    }
+}
+
+/// The line y = x * scale + offset closest to the lumas of two pictures: scale, offset, the share
+/// of y's variance it explains and the mean square of what it does not.
+vec4 Fit(uint sum_x, uint sum_y, uint sum_x2, uint sum_y2, uint sum_xy, float samples) {
+    const float mean_x = float(sum_x) / samples;
+    const float mean_y = float(sum_y) / samples;
+    const float spread_x = max(float(sum_x2) / samples - mean_x * mean_x, 0.0);
+    const float spread_y = max(float(sum_y2) / samples - mean_y * mean_y, 0.0);
+    const float both = float(sum_xy) / samples - mean_x * mean_y;
+    if (spread_x < 4.0) {
+        // A flat picture: only how bright it is tells.
+        return vec4(mean_x < 2.0 ? 2.0 : mean_y / mean_x, 0.0, 0.0, spread_y);
+    }
+    const float scale = both / spread_x;
+    return vec4(scale, mean_y - scale * mean_x,
+                spread_y < 0.25 ? 0.0 : scale * both / spread_y,
+                max(spread_y - scale * both, 0.0));
+}
+
+/// The fit holds for each colour: the picture got darker, not tinted.
+bool KeepsColors(uint from, vec4 fit, float samples) {
+    for (uint channel = 0u; channel < 3u; ++channel) {
+        const float under = float(words[from + channel]) / samples;
+        const float over = float(words[RGB_AFTER + channel]) / samples;
+        if (abs(over - max(fit.x * under + fit.y, 0.0)) > 1.5 - 0.3 * min(fit.y, 0.0) + 0.02 * under) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// What the flat layer leaves of the picture under it, when it darkens all of it alike: 0 to 1.
+/// Above 1 when it is no such layer: a white flash, a tint, something that covers a part.
+float BlackLayer(float samples) {
+    if ((flags & HAS_BEFORE) == 0u) {
+        return 2.0;
+    }
+    const vec4 fit = Fit(words[SUM_BEFORE], words[SUM_AFTER], words[SUM_BEFORE2],
+                         words[SUM_AFTER2], words[SUM_BOTH], samples);
+    // Blending in linear light takes a few levels more from all of it: an offset below zero.
+    // What the line leaves unexplained is 8-bit rounding, and what that offset cuts at black.
+    if (fit.x < -0.01 || fit.x >= 0.985 || fit.y > 0.75 || fit.y < -15.0 || fit.w > 3.0) {
+        return 2.0;
+    }
+    if (!KeepsColors(RGB_BEFORE, fit, samples)) {
+        return 2.0;
+    }
+    return max(fit.x, 0.0);
+}
+
+void Settle() {
+    if (gl_GlobalInvocationID.x != 0u || gl_GlobalInvocationID.y != 0u) {
+        return;
+    }
+    if ((flags & RESET) != 0u) {
+        for (uint index = COUNTERS; index < STATE_END; ++index) {
+            words[index] = 0u;
+        }
+        Write(BACKDROP, 1.0);
+        Write(LAYER, 1.0);
+    }
+    const float texels = float(width * height);
+    const float samples = max(float(words[SAMPLES]), 1.0);
+    const uint last_mode = words[MODE];
+    const uint last_resting = words[RESTING];
+    const float last_mean = Read(MEAN);
+    const float last_share = Read(SHARE);
+    const bool last_dimming = words[DIMMING] != 0u;
+
+    const float layer = BlackLayer(samples);
+    const bool covered = layer <= 1.0;
+    const float left = covered ? layer : 1.0;
+    const float stable =
+        covered && abs(left - Read(LAYER)) < 0.004 ? Read(STABLE_MS) + elapsed_ms : 0.0;
+    const bool resting = stable >= REST_MS && left >= REST_LAYER;
+    const bool use_before = covered && !resting;
+    const float lit = float(words[LIT_AFTER]);
+    const float any_lit = float(use_before ? words[ANY_BEFORE] : words[ANY_AFTER]);
+    const float mean = float(use_before ? words[SUM_BEFORE] : words[SUM_AFTER]) / samples;
+    const bool valid = words[KEPT_VALID] != 0u;
+    const float share = any_lit / texels;
+    const bool was_dark = last_mode == HELD || last_mode == SPARSE;
+
+    uint mode = LIVE;
+    bool sparse_first = false;
+    if (lit <= BLACK_SHARE * texels) {
+        mode = HELD;
+    } else if (share <= sparse_share &&
+               (was_dark || last_mode == RELEASED || last_share > 3.0 * sparse_share ||
+                words[SHOWN_VALID] == 0u)) {
+        // Out of the black or at a cut. A scene that gets there little by little is a dark place.
+        // Before the game's first full picture (its logos) there is nothing to put under it.
+        sparse_first = !valid || words[KEPT_SPARSE] != 0u;
+        mode = sparse_first ? LIVE : SPARSE;
+    }
+    // A fade with no layer that says so. Darker and darker, the same picture: shown as it was. At
+    // the end of it, and while the next one gets brighter: the kept picture.
+    bool dimming = false;
+    vec4 fit = vec4(1.0, 0.0, 0.0, 0.0);
+    float dim_time = 0.0;
+    float waited = 0.0;
+    if (mode == LIVE && valid && !use_before && words[KEPT_SPARSE] == 0u) {
+        const bool changes = abs(mean - last_mean) > 0.03 * last_mean;
+        if (last_mode == HELD && changes && mean < 0.5 * Read(KEPT_MEAN) &&
+            Read(WAIT_MS) < FADE_MS) {
+            waited = Read(WAIT_MS) + elapsed_ms;
+            mode = HELD;
+        } else if (last_mode == LIVE && words[SHOWN_VALID] != 0u && last_resting == 0u) {
+            fit = Fit(words[SUM_LAST], words[SUM_AFTER], words[SUM_LAST2], words[SUM_AFTER2],
+                      words[SUM_AFTER_LAST], samples);
+            const float most = last_dimming ? DIM_GOES_ON * Read(DIM_SCALE) : DIM_BEGINS;
+            dimming = fit.x <= most && fit.x > 0.05 && fit.y < 3.0 && fit.y > -25.0 &&
+                      fit.z > 0.9 && KeepsColors(RGB_LAST, fit, samples) && Read(DIM_TIME) < FADE_MS &&
+                      (last_dimming || Read(MIX_MS) <= 0.0);
+            dim_time = dimming ? Read(DIM_TIME) + elapsed_ms : 0.0;
+            if (last_dimming && mean < 0.3 * Read(KEPT_MEAN) && mean < last_mean) {
+                dimming = false;
+                mode = HELD;
+            }
+        }
+    }
+    if (mode == HELD && !valid) {
+        mode = RELEASED;
+    }
+    float dark = 0.0;
+    if (mode != LIVE) {
+        dark = Read(DARK_MS) + elapsed_ms;
+        if (dark > limit_ms) {
+            mode = RELEASED;
+        }
+    }
+
+    float mix_ms = Read(MIX_MS);
+    if (mode != last_mode || (resting ? 1u : 0u) != last_resting || (last_dimming && !dimming)) {
+        mix_ms = CHANGE_MS;
+    }
+    const bool at_once = words[SHOWN_VALID] == 0u || mix_ms <= elapsed_ms;
+    Write(WEIGHT, at_once ? 1.0 : elapsed_ms / mix_ms);
+    Write(MIX_MS, max(mix_ms - elapsed_ms, 0.0));
+
+    const float backdrop = mode == SPARSE && share > FEW_SHARE ? DIMMED : 1.0;
+    const float pace = elapsed_ms / DIM_MS;
+    const float now = Read(BACKDROP);
+    Write(BACKDROP, clamp(backdrop, now - pace, now + pace));
+
+    bool keep = false;
+    if (mode == LIVE && !dimming) {
+        // A scene that goes dark by itself keeps the picture from before it did.
+        const float peak = was_dark
+                               ? mean
+                               : max(mean, Read(PEAK) * pow(0.97, elapsed_ms / 16.7));
+        Write(PEAK, peak);
+        keep = mean >= 0.6 * peak;
+        if (keep) {
+            words[KEPT_VALID] = 1u;
+            words[KEPT_SPARSE] = sparse_first ? 1u : 0u;
+            Write(KEPT_MEAN, mean);
+        }
+    }
+    words[MODE] = mode;
+    words[USE_BEFORE] = use_before ? 1u : 0u;
+    words[KEEP_THIS] = keep ? 1u : 0u;
+    words[SHOWN_VALID] = 1u;
+    words[RESTING] = resting ? 1u : 0u;
+    words[DIMMING] = dimming ? 1u : 0u;
+    Write(DIM_SCALE, fit.x);
+    Write(DIM_OFFSET, fit.y);
+    Write(DIM_TIME, dim_time);
+    Write(DARK_MS, dark);
+    Write(MEAN, mean);
+    Write(LAYER, left);
+    Write(STABLE_MS, stable);
+    Write(WAIT_MS, waited);
+    Write(SHARE, share);
+    for (uint index = 0u; index < COUNTERS; ++index) {
+        words[index] = 0u;
+    }
+}
+
+vec3 Picture(ivec2 texel) {
+    if (words[USE_BEFORE] != 0u) {
+        return texelFetch(before_layer, texel, 0).rgb;
+    }
+    return texelFetch(after_layer, texel, 0).rgb;
+}
+
+void Show(ivec2 texel) {
+    const uint mode = words[MODE];
+    vec3 color = mode == HELD ? vec3(0.0) : Picture(texel);
+    if (words[DIMMING] != 0u) {
+        color = color * 255.0 - vec3(Read(DIM_OFFSET));
+        color = color * (1.0 / (255.0 * max(Read(DIM_SCALE), 0.05)));
+    }
+    if (mode == HELD || mode == SPARSE) {
+        const vec3 under = texelFetch(kept, texel, 0).rgb * Read(BACKDROP);
+        const float over = smoothstep(0.02, 0.2, Top(color));
+        color = under * (1.0 - over) + color * over;
+    }
+    const float weight = Read(WEIGHT);
+    if (weight < 1.0) {
+        const vec3 last = texelFetch(last_shown, texel, 0).rgb;
+        color = last * (1.0 - weight) + color * weight;
+    }
+    imageStore(dest, texel, vec4(color, 1.0));
+}
+
+void main() {
+    if (stage == STAGE_MEASURE) {
+        Measure();
+        return;
+    }
+    if (stage == STAGE_SETTLE) {
+        Settle();
+        return;
+    }
+    if (gl_GlobalInvocationID.x >= width || gl_GlobalInvocationID.y >= height) {
+        return;
+    }
+    const ivec2 texel = ivec2(int(gl_GlobalInvocationID.x), int(gl_GlobalInvocationID.y));
+    if (stage == STAGE_SHOW) {
+        Show(texel);
+    } else if (words[KEEP_THIS] != 0u) {
+        imageStore(dest, texel, vec4(Picture(texel), 1.0));
+    }
+}

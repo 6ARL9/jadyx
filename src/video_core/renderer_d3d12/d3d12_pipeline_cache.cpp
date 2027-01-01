@@ -2070,8 +2070,10 @@ GraphicsPipeline* PipelineCache::BuiltPipeline(GraphicsPipeline* pipeline) {
     if (pipeline->Wake(workers)) {
         ++pipelines_woken;
     }
-    if (GetAsyncPipelines() != AsyncPipelines::Off) {
-        return pipeline; // the draw skips it or waits (WaitPending)
+    if (GetAsyncPipelines() != AsyncPipelines::Off || GetPipelineDefer()) {
+        // The draw skips it, goes into the list ahead of it (pso_defer) or waits (WaitPending).
+        // Waiting here with async_pipelines=off kept such draws from ever getting ahead.
+        return pipeline;
     }
     return WaitPending(pipeline);
 }

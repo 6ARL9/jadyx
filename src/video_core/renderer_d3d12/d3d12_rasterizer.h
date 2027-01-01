@@ -21,6 +21,7 @@
 #include "video_core/renderer_d3d12/d3d12_fence_manager.h"
 #include "video_core/renderer_d3d12/d3d12_indirect_buffer.h"
 #include "video_core/renderer_d3d12/d3d12_local_memory_scratch.h"
+#include "video_core/renderer_d3d12/d3d12_picture_keeper.h"
 #include "video_core/renderer_d3d12/d3d12_pipeline_cache.h"
 #include "video_core/renderer_d3d12/d3d12_conditional_rendering.h"
 #include "video_core/renderer_d3d12/d3d12_query_cache.h"
@@ -157,6 +158,11 @@ public:
     /// FSR already enlarged the game's picture where the game does it itself (SceneEnlarger).
     [[nodiscard]] bool EnlargesScene() const noexcept {
         return scene_enlarger.Used();
+    }
+
+    /// No black screens between two scenes (boot.cfg "picture_keep=").
+    [[nodiscard]] PictureKeeper& Keeper() noexcept {
+        return picture_keeper;
     }
 
     /// What the last AccelerateDisplay found at its address, also when it returned nullopt.
@@ -426,6 +432,7 @@ private:
     SamplerHeap& sampler_heap;
     BlitImageHelper& blit_helper;
     SceneEnlarger scene_enlarger;
+    PictureKeeper picture_keeper;
     IndirectArgumentRing indirect_args;
     StreamOutput stream_output;
     VertexRealigner vertex_realigner;

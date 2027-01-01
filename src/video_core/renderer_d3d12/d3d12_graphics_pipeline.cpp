@@ -1202,6 +1202,14 @@ bool GraphicsPipeline::ReadsOneTexture() const noexcept {
            !texture.is_depth && !texture.is_integer && !texture.is_multisample;
 }
 
+bool GraphicsPipeline::SamplesTextures() const noexcept {
+    if (!HasStage(FRAGMENT_STAGE)) {
+        return false;
+    }
+    const StageBindings& info = *stage_infos[FRAGMENT_STAGE];
+    return !info.texture_descriptors.empty() || info.num_texture_views != 0;
+}
+
 D3D12_CPU_DESCRIPTOR_HANDLE GraphicsPipeline::EnlargedSource(
     const PipelineBindContext& context, SceneEnlarger& enlarger, u32 vertices,
     const Framebuffer& framebuffer, VideoCommon::ImageViewId view_id) const {

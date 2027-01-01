@@ -16,6 +16,7 @@
 #include "video_core/host_shaders/blit_color_float_frag_spv.h"
 #include "video_core/host_shaders/d3d12_present_brightness_frag_spv.h"
 #include "video_core/renderer_d3d12/d3d12_output_brightness.h"
+#include "video_core/renderer_d3d12/d3d12_picture_keeper.h"
 #include "video_core/host_shaders/full_screen_triangle_vert_spv.h"
 #include "video_core/present_diag.h"
 #include "video_core/renderer_d3d12/d3d12_resource_utils.h"
@@ -239,6 +240,19 @@ bool RendererD3D12::CompositeLayers(std::span<const Tegra::FramebufferConfig> fr
                  "framebuffer)", layers.front().width, layers.front().height, framebuffers.front().width,
                  framebuffers.front().height);
         logged_accelerated = true;
+    }
+    if (PictureKeeper& keeper = rasterizer.Keeper(); keeper.Enabled() && layers.size() == 1) {
+        const Tegra::FramebufferConfig& framebuffer = framebuffers.front();
+        const D3D12_CPU_DESCRIPTOR_HANDLE shown =
+            keeper.Present({.srv = layers.front().srv,
+                            .width = layers.front().width,
+                            .height = layers.front().height,
+                            .address = composite_lookup.gpu_addr,
+                            .vsync = framebuffer.vsync_index,
+                            .is_new = framebuffer.new_frame});
+        if (shown.ptr != 0) {
+            layers.front().srv = shown;
+        }
     }
     RecordComposite(frame, layers);
     last_shown_gpu_drawn = all_gpu_drawn;

@@ -655,6 +655,9 @@ public:
     /// command-list state, so a flush in the middle (descriptor heaps full) loses nothing.
     void Configure(bool is_indexed, const PipelineBindContext& context, PipelineBindings& out);
 
+    /// Its pixel shader samples a texture (a flat layer over the picture does not).
+    [[nodiscard]] bool SamplesTextures() const noexcept;
+
 private:
     /// The only resource its shaders sample is one 2D color texture, in the fragment shader.
     [[nodiscard]] bool ReadsOneTexture() const noexcept;

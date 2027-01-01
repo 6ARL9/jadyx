@@ -1345,6 +1345,28 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                                : std::string{"the USB drive may go to rest"}));
                 continue;
             }
+            if (line == "picture_keep=0" || line == "picture_keep=1") {
+                config.picture_keep = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: the last picture shown instead of black between "
+                                      "scenes "} +
+                          (config.picture_keep ? "on" : "off"));
+                continue;
+            }
+            if (line.starts_with("picture_keep_s=") || line.starts_with("picture_keep_sparse=")) {
+                const bool seconds = line.starts_with("picture_keep_s=");
+                const unsigned long parsed =
+                    std::strtoul(line.substr(line.find('=') + 1).c_str(), nullptr, 10);
+                if (seconds && parsed >= 1 && parsed <= 60) {
+                    config.picture_keep_s = static_cast<u32>(parsed);
+                } else if (!seconds && parsed <= 50) {
+                    config.picture_keep_sparse = static_cast<u32>(parsed);
+                } else {
+                    WriteDiag("boot.cfg: invalid " + line + ", ignored");
+                    continue;
+                }
+                WriteDiag("boot.cfg: " + line);
+                continue;
+            }
             if (line == "rom_cache_keep=0" || line == "rom_cache_keep=1") {
                 config.rom_cache_keep = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: ROM disk cache kept from run to run "} +

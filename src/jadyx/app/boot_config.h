@@ -299,6 +299,12 @@ struct BootConfig {
     /// Seconds without reads after which a game's USB drive gets a small one, so it does not go to
     /// rest ("drive_awake_s=0-60"; 0 leaves it alone).
     u32 drive_awake_s{};
+    /// No black screens between two scenes of a game ("picture_keep=1"), for at most
+    /// "picture_keep_s=1-60" each, under text that covers up to "picture_keep_sparse=0-50" % of a
+    /// black picture (D3D12::PictureKeeper).
+    bool picture_keep{};
+    u32 picture_keep_s{12};
+    u32 picture_keep_sparse{10};
     /// "rom_cache_keep=1": that cache and its index stay from run to run (SetRomDiskCacheKeep).
     bool rom_cache_keep{};
     /// Storage reads held to 40 MB/s ("read_pacing=0|1").

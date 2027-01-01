@@ -32,6 +32,7 @@
 #include "jadyx/ui/ui_fonts.h"
 #include "video_core/gpu.h"
 #include "video_core/perf_counters.h"
+#include "video_core/present_diag.h"
 
 namespace Jadyx {
 namespace {
@@ -46,6 +47,11 @@ constexpr auto FramePeriod = std::chrono::milliseconds{33};
 constexpr unsigned GameFramesToClose = 3;
 constexpr float PipelinesQuietSeconds = 2, PipelinesQuietCapSeconds = 30;
 constexpr float StartingTimeoutSeconds = 20;
+/// While the renderer covers a game's black screens (boot.cfg "picture_keep=1"), the splash also
+/// waits for a picture with something on it: a game draws black frames for seconds at its start.
+/// At most this long after its first frame that drew.
+constexpr unsigned LitPicturesToClose = 2;
+constexpr float LitPictureCapSeconds = 15;
 
 /// The launch card, in its own units, laid out by the screen's height: a dark diagonal gradient
 /// over the whole screen, the stacked logo (Assets/LaunchLogo.png) in the middle and the
@@ -712,6 +718,7 @@ struct LaunchScreen::Impl {
             unsigned long long seen_frames = start_frames;
             u64 seen_draws = VideoCore::Perf::ReadCounter(VideoCore::Perf::Counter::Draws);
             unsigned drawn_frames = 0;
+            const u64 start_lit = VideoCommon::PresentDiag::lit_pictures.load(std::memory_order_relaxed);
             std::optional<Clock::time_point> first_drawn;
             std::mutex mutex;
             std::condition_variable_any wake;
@@ -738,13 +745,18 @@ struct LaunchScreen::Impl {
                 const auto since = [now](Clock::time_point then) {
                     return std::chrono::duration<float>(now - then).count();
                 };
+                const u64 lit =
+                    VideoCommon::PresentDiag::lit_pictures.load(std::memory_order_relaxed) - start_lit;
+                const bool game_lit = !VideoCommon::PresentDiag::PictureKeep() || lit >= LitPicturesToClose ||
+                                      (first_drawn && since(*first_drawn) >= LitPictureCapSeconds);
                 const bool game_shown =
-                    drawn_frames >= GameFramesToClose &&
+                    game_lit && drawn_frames >= GameFramesToClose &&
                     (seen_pipelines == start_pipelines || since(last_pipeline) >= PipelinesQuietSeconds ||
                      since(*first_drawn) >= PipelinesQuietCapSeconds);
                 if (game_shown || since(last_activity) > StartingTimeoutSeconds) {
-                    LOG_INFO(Frontend, "Launch screen closed: {} frames drew, {} pipelines built, {:.1f} s",
-                             drawn_frames, seen_pipelines - start_pipelines, since(started));
+                    LOG_INFO(Frontend, "Launch screen closed: {} frames drew, {} of them lit, {} pipelines "
+                             "built, {:.1f} s",
+                             drawn_frames, lit, seen_pipelines - start_pipelines, since(started));
                     system.GPU().RunOnGpuThread([this] { D3D12::HideGameMenu(system.Renderer()); });
                     hidden = true;
                     return;

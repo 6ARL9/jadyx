@@ -69,6 +69,7 @@
 #include "video_core/host1x/host1x.h"
 #include "video_core/host1x/syncpoint_manager.h"
 #include "video_core/performance_overlay.h"
+#include "video_core/present_diag.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/renderer_base.h"
 
@@ -248,6 +249,16 @@ void GameSession::Shutdown() {
     ProfileSweep::End();
     const HangGuard guard{"closing the game", std::chrono::seconds{60}};
     if (std::exchange(nextendo_playing, false)) Network::Nextendo::GameEnded();
+    if (VideoCommon::PresentDiag::PictureKeep()) {
+        // jadyx_log.txt starts over with the next run; this file does not.
+        WriteDiag("picture_keep: " +
+                  std::to_string(VideoCommon::PresentDiag::kept_stretches.load()) +
+                  " black screens not shown, " +
+                  std::to_string(VideoCommon::PresentDiag::kept_ms.load()) + " ms in all, longest " +
+                  std::to_string(VideoCommon::PresentDiag::kept_longest_ms.load()) + " ms; " +
+                  std::to_string(VideoCommon::PresentDiag::lit_pictures.load()) +
+                  " pictures with something on them");
+    }
     memory.reset();
     freeze_watch.reset();
     pulse_screen.reset();

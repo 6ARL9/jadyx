@@ -594,6 +594,8 @@ if (ENABLE_D3D12)
         renderer_d3d12/d3d12_frame_gen_pacer.cpp
         renderer_d3d12/d3d12_frame_gen_pacer.h
         renderer_d3d12/d3d12_output_brightness.h
+        renderer_d3d12/d3d12_picture_keeper.cpp
+        renderer_d3d12/d3d12_picture_keeper.h
         renderer_d3d12/d3d12_present_manager.cpp
         renderer_d3d12/d3d12_present_manager.h
         renderer_d3d12/d3d12_present_blit.cpp

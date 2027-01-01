@@ -53,6 +53,28 @@ inline constexpr u32 HOLD_LIMIT = 8;
 /// boot.cfg "black_watch=1": samples every composited frame and logs each run of black frames.
 inline std::atomic<bool> black_watch{false};
 
+/// boot.cfg "picture_keep=1": a game that goes black between two scenes (a fade, a load) shows the
+/// scene without its black layer, then the last good picture, and goes over to the next scene
+/// (D3D12::PictureKeeper).
+inline std::atomic<bool> picture_keep{false};
+/// "picture_keep_s=": the kept picture stands in for a black one for at most this long.
+inline std::atomic<u32> picture_keep_s{12};
+/// "picture_keep_sparse=": per cent of the picture that may be lit, on pure black, for it to go
+/// over the kept one (the text of a loading screen).
+inline std::atomic<u32> picture_keep_sparse{10};
+/// Pictures with something to see the game showed since the run began, while picture_keep is on:
+/// the launch screen stays until there is one.
+inline std::atomic<u64> lit_pictures{0};
+/// Black stretches of this game the screen did not show, for jadyx_diag.txt at its end: the log
+/// starts over with every run.
+inline std::atomic<u64> kept_stretches{0};
+inline std::atomic<u64> kept_ms{0};
+inline std::atomic<u64> kept_longest_ms{0};
+
+[[nodiscard]] inline bool PictureKeep() {
+    return picture_keep.load(std::memory_order_relaxed);
+}
+
 [[nodiscard]] inline bool PresentPick() {
     return present_pick.load(std::memory_order_relaxed);
 }

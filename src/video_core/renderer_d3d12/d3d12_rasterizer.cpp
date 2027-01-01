@@ -164,6 +164,8 @@ RasterizerD3D12::RasterizerD3D12(Tegra::GPU& gpu_,
       sampler_heap{sampler_heap_}, blit_helper{blit_helper_},
       scene_enlarger{device_, compiler, scheduler_, descriptor_ring_, sampler_heap_,
                      view_descriptors, sampler_descriptors, rtv_descriptors},
+      picture_keeper{device_, compiler, scheduler_, descriptor_ring_, sampler_heap_,
+                     view_descriptors},
       indirect_args{device, scheduler_, staging},
       stream_output{device, scheduler_, compiler},
       vertex_realigner{device, scheduler_, compiler, staging},
@@ -697,6 +699,21 @@ void RasterizerD3D12::DrawRun(bool is_indexed, u32 instance_count,
     draw_timer.Step(DrawMetrics::FrameDraws::Configure);
     VideoCore::Perf::ScopedNsTimer record_timer{VideoCore::Perf::Counter::DrawRecordNs};
     const Framebuffer* const framebuffer = texture_cache.GetFramebuffer();
+    if (picture_keeper.Enabled()) {
+        // Before the target goes back to being one: a copy of the picture under its last layer.
+        if (const Image* const picture = framebuffer->ColorImage(0);
+            picture && !framebuffer->ColorOnCopy(0)) {
+            const auto& draw = maxwell3d->draw_manager.draw_state;
+            picture_keeper.BeforeDraw(
+                const_cast<Image&>(*picture),
+                {.vertex_shader = pipeline->Key().unique_hashes[1],
+                 .pixel_shader = pipeline->Key().unique_hashes[5],
+                 .vertices = is_indexed ? draw.index_buffer.count : draw.vertex_buffer.count,
+                 .instances = instance_count,
+                 .blends = maxwell3d->regs.blend.enable[0] != 0,
+                 .textured = pipeline->SamplesTextures()});
+        }
+    }
     framebuffer->PrepareAttachments(scheduler, bindings.depth_sampled,
                                     pipeline->BoundColorTargets());
     hunt.Target(framebuffer);
@@ -1337,7 +1354,11 @@ std::optional<RasterizerD3D12::DisplayTexture> RasterizerD3D12::AccelerateDispla
     if (!image_view) {
         return std::nullopt;
     }
-    image_view->TransitionImage(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    // PictureKeeper reads it in a compute shader first.
+    image_view->TransitionImage(picture_keeper.Enabled()
+                                    ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
+                                          D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                                    : D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     if (const Image* const source = image_view->SourceImage()) {
         scene_enlarger.SetDisplayIsSrgb(
             VideoCore::Surface::IsPixelFormatSRGB(source->info.format));
