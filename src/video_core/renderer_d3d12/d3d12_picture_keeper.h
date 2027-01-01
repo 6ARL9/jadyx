@@ -22,9 +22,9 @@ class ShaderCompiler;
 /// No black screens between two scenes of a game (boot.cfg "picture_keep=1").
 ///
 /// A game hides a scene change: it draws a black layer over its finished picture, more opaque in
-/// every frame, or it stops drawing the scene while it loads. Here the layer is left out of what
-/// the screen shows, the last good picture stays while there is nothing else, and the next scene
-/// comes over it in a few frames. The game's own images are never touched: only what the present
+/// every frame, or it stops drawing the scene while it loads. Here the screen gets a little darker
+/// with the layer, never black; the last good picture stays while there is nothing else, and the
+/// next scene comes over it little by little, from its first picture on. The game's own images are never touched: only what the present
 /// samples changes, so nothing the game reads back or draws later can differ.
 ///
 /// The GPU decides (host_shaders/d3d12_picture_keep.comp), because only it knows what the picture
@@ -128,6 +128,7 @@ private:
 
     std::array<Texture, 2> shown; ///< what the screen shows, this picture and the last in turn
     Texture kept;
+    Texture leaving; ///< on the screen when the next scene began to come over it
     u32 current{};
     u32 sizes{};
     bool reset{true};
@@ -157,7 +158,8 @@ private:
     u64 longest{};
     u64 uncovered{};      ///< pictures shown without their black layer
     u64 uncovered_run{};
-    u64 undone{};         ///< pictures the game darkened itself, shown as bright as before
+    u64 undone{};         ///< pictures the game darkened itself, shown brighter
+    u64 held_back{};      ///< pictures of the dark end of such a fade
     u64 released_total{};
     u64 summary_vsync{};
     u64 logged{};

@@ -62,6 +62,10 @@ inline std::atomic<u32> picture_keep_s{12};
 /// "picture_keep_sparse=": per cent of the picture that may be lit, on pure black, for it to go
 /// over the kept one (the text of a loading screen).
 inline std::atomic<u32> picture_keep_sparse{10};
+/// "picture_keep_level=": per cent of its brightness a scene fades to instead of black.
+inline std::atomic<u32> picture_keep_level{65};
+/// "picture_keep_change_ms=": longest time the next scene takes to come over the last one.
+inline std::atomic<u32> picture_keep_change_ms{900};
 /// Pictures with something to see the game showed since the run began, while picture_keep is on:
 /// the launch screen stays until there is one.
 inline std::atomic<u64> lit_pictures{0};

@@ -1367,6 +1367,20 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 WriteDiag("boot.cfg: " + line);
                 continue;
             }
+            if (line.starts_with("picture_keep_level=") ||
+                line.starts_with("picture_keep_change_ms=")) {
+                const bool level = line.starts_with("picture_keep_level=");
+                const unsigned long parsed =
+                    std::strtoul(line.substr(line.find('=') + 1).c_str(), nullptr, 10);
+                if (parsed > (level ? 100ul : 3000ul)) {
+                    WriteDiag("boot.cfg: invalid " + line + ", ignored");
+                    continue;
+                }
+                (level ? config.picture_keep_level : config.picture_keep_change_ms) =
+                    static_cast<u32>(parsed);
+                WriteDiag("boot.cfg: " + line);
+                continue;
+            }
             if (line == "rom_cache_keep=0" || line == "rom_cache_keep=1") {
                 config.rom_cache_keep = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: ROM disk cache kept from run to run "} +

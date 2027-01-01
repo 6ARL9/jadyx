@@ -66,6 +66,9 @@ using std::min;
 using std::abs;
 using std::pow;
 float clamp(float v, float low, float high) { return min(max(v, low), high); }
+vec3 clamp(vec3 v, vec3 low, vec3 high) {
+    return {clamp(v.r, low.r, high.r), clamp(v.g, low.g, high.g), clamp(v.b, low.b, high.b)};
+}
 float smoothstep(float a, float b, float v) {
     const float t = clamp((v - a) / (b - a), 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
@@ -102,9 +105,12 @@ float Differ(const Image& a, const Image& b) {
     return most * 255.0f;
 }
 
+constexpr float FLOOR = 0.65f;
+constexpr float CHANGE = 900.0f;
+
 struct Screen {
     std::vector<uint> state = std::vector<uint>(Shader::STATE_END);
-    Image shown[2], kept;
+    Image shown[2], kept, leaving;
     uint current = 0;
     bool first = true;
     float ms = 16.7f;
@@ -117,12 +123,15 @@ struct Screen {
         elapsed_ms = ms;
         limit_ms = 12000.0f;
         sparse_share = 0.10f;
+        floor_level = FLOOR;
+        change_ms = CHANGE;
         flags = (before ? HAS_BEFORE : 0u) | (first ? RESET : 0u);
         first = false;
         after_layer = &after;
         before_layer = before ? before : nullptr;
         last_shown = &shown[current];
         Shader::kept = &kept;
+        Shader::leaving = nullptr;
         const auto run = [](uint which, uint x_count, uint y_count) {
             stage = which;
             for (uint y = 0; y < y_count; ++y)
@@ -133,6 +142,9 @@ struct Screen {
         };
         run(STAGE_MEASURE, (W + 63) / 64 * 8, (H + 63) / 64 * 8);
         run(STAGE_SETTLE, 8, 8);
+        dest = &leaving;
+        run(STAGE_LEAVE, W, H);
+        Shader::leaving = &leaving;
         dest = &shown[1 - current];
         run(STAGE_SHOW, W, H);
         dest = &kept;
@@ -142,6 +154,7 @@ struct Screen {
         return shown[current];
     }
     uint Mode() const { return state[Shader::MODE]; }
+    float Float(uint index) const { return std::bit_cast<float>(state[index]); }
 };
 
 /// A lit scene that moves: a gradient, stripes and noise, of this brightness.
@@ -207,63 +220,68 @@ int main() {
         for (int i = 0; i < pictures(1000); ++i) screen.Picture(logo);
         CHECK(Differ(screen.shown[screen.current], logo) == 0, "logo");
         for (int i = 0; i < pictures(1000); ++i) {
-            Image& out = screen.Picture(nothing);
-            CHECK(Differ(out, logo) <= 1, "between logos %f", Differ(out, logo));
+            const float luma = Mean(screen.Picture(nothing));
+            CHECK(luma > 0.97f * FLOOR * Mean(logo), "between logos %f", luma);
         }
-        for (int i = 0; i < pictures(1000); ++i) screen.Picture(logo2);
+        for (int i = 0; i < pictures(1200); ++i) screen.Picture(logo2);
         CHECK(Differ(screen.shown[screen.current], logo2) == 0, "logo2");
 
         // A scene: shown as it is, to the last bit.
         for (int i = 0; i < 40; ++i) {
             Image scene = Scene(1, i, 0.6f);
             Image& out = screen.Picture(scene, &scene);
-            if (i >= 10) CHECK(Differ(out, scene) == 0, "scene %d %f", i, Differ(out, scene));
+            if (i >= 2) CHECK(Differ(out, scene) == 0, "scene %d %f", i, Differ(out, scene));
         }
-        // Its own fade under a layer, drawn over the running scene: shown without it.
+        // Its own fade under a layer, over the running scene: as dark as the floor, no darker.
         const float lit = Mean(Scene(1, 40, 0.6f));
         const int fade = pictures(250);
         for (int i = 1; i <= fade; ++i) {
             Image scene = Scene(1, 40 + i, 0.6f);
-            Image after = Layered(scene, BLACK, float(i) / fade);
+            const float left = 1.0f - float(i) / fade;
+            Image after = Layered(scene, BLACK, 1.0f - left);
             Image& out = screen.Picture(after, &scene);
-            if (i < fade) CHECK(Differ(out, scene) == 0, "fade out %d %f", i, Differ(out, scene));
+            const Image wanted = Layered(scene, BLACK, (1.0f - FLOOR) * (1.0f - left));
+            if (i < fade) CHECK(Differ(out, wanted) <= 2, "fade out %d %f", i, Differ(out, wanted));
         }
         // 4.9 s black, with the next scene half made under it: the last good picture, still.
-        Image last = screen.shown[screen.current];
         for (int i = 0; i < pictures(4900); ++i) {
             Image scene = Scene(2, i, 0.2f);
-            Image& out = screen.Picture(nothing, i % 3 ? &scene : &nothing);
-            CHECK(Differ(out, last) <= 1, "held %d %f", i, Differ(out, last));
+            const float luma = Mean(screen.Picture(nothing, i % 3 ? &scene : &nothing));
+            CHECK(luma > 0.95f * FLOOR * lit && luma < 1.1f * FLOOR * lit, "held %d %f", i, luma);
         }
-        CHECK(Mean(last) > 0.9f * lit, "held luma %f of %f", Mean(last), lit);
-        // The next scene fades in: over in a few pictures, never darker than both.
-        for (int i = 1; i <= fade * 2; ++i) {
+        // The next scene fades in: over it little by little, from its first picture on.
+        float weight = 0;
+        for (int i = 1; i <= pictures(1100); ++i) {
             Image scene = Scene(3, i, 0.5f);
             Image after = Layered(scene, BLACK, std::max(0.0f, 1.0f - float(i) / fade));
             Image& out = screen.Picture(after, &scene);
-            CHECK(Mean(out) > 0.75f * std::min(lit, Mean(scene)), "fade in %d %f", i, Mean(out));
-            if (i * ms > 180 + ms) CHECK(Differ(out, scene) == 0, "new scene %d %f", i, Differ(out, scene));
+            if (i > 1) CHECK(screen.Mode() == Shader::LIVE, "next scene %d hidden", i);
+            const float now = screen.Float(Shader::WEIGHT);
+            if (i > 2) CHECK(now > weight || now == 1, "next scene stops at %d: %f", i, now);
+            weight = now;
+            CHECK(Mean(out) > 0.95f * FLOOR * std::min(lit, Mean(scene)), "fade in %d %f", i, Mean(out));
+            if (i * ms > CHANGE + 3 * ms) CHECK(Differ(out, scene) == 0, "new scene %d %f", i, Differ(out, scene));
         }
         // A cut through two black pictures with no layer.
         for (int i = 0; i < 2; ++i) CHECK(Mean(screen.Picture(nothing)) > 30, "cut %d", i);
         // A fade in without a layer to tell.
         float least = 255;
-        for (int i = 1; i <= fade * 2; ++i) {
+        for (int i = 1; i <= pictures(1000); ++i) {
             Image scene = Layered(Scene(4, i, 0.6f), BLACK, std::max(0.0f, 1.0f - float(i) / fade));
             least = std::min(least, Mean(screen.Picture(scene)));
         }
         CHECK(least > 20, "bare fade in, least %f", least);
-        for (int i = 0; i < 30; ++i) {
+        for (int i = 0; i < 40; ++i) {
             Image scene = Scene(4, 100 + i, 0.6f);
             Image& out = screen.Picture(scene);
-            if (i > 10) CHECK(Differ(out, scene) == 0, "after it %d", i);
+            if (i > 25) CHECK(Differ(out, scene) == 0, "after it %d", i);
         }
         // A loading screen: text on black goes over the dimmed last picture.
         Image loading = Text(0.05f);
         for (int i = 0; i < pictures(5000); ++i) {
             Image& out = screen.Picture(loading, i % 2 ? &loading : nullptr);
-            CHECK(Mean(out) > 25, "loading %d %f", i, Mean(out));
-            if (i * ms > 600) {
+            CHECK(Mean(out) > 20, "loading %d %f", i, Mean(out));
+            if (i * ms > 900) {
                 for (uint p = 0; p < W * H; ++p) {
                     if (loading.texels[p].r > 0.5f && std::fabs(out.texels[p].r - loading.texels[p].r) > 0.01f) {
                         CHECK(false, "text lost at %u", p);
@@ -274,8 +292,8 @@ int main() {
         }
         CHECK(screen.Mode() == Shader::SPARSE, "mode %u", screen.Mode());
         // It fades out too, then black, then a scene.
-        for (int i = 0; i < pictures(800); ++i) CHECK(Mean(screen.Picture(nothing)) > 25, "after loading");
-        for (int i = 0; i < 20; ++i) {
+        for (int i = 0; i < pictures(800); ++i) CHECK(Mean(screen.Picture(nothing)) > 20, "after loading");
+        for (int i = 0; i < 60; ++i) {
             Image scene = Scene(5, i, 0.6f);
             screen.Picture(scene, &scene);
         }
@@ -309,13 +327,13 @@ int main() {
         for (int i = 0; i < 40; ++i) {
             Image scene = Scene(6, i, 0.6f);
             const float luma = Mean(screen.Picture(i % 2 ? nothing : scene));
-            CHECK(i < 10 || luma > 0.9f * Mean(scene), "flicker %d %f", i, luma);
+            CHECK(i < 20 || luma > 0.9f * FLOOR * Mean(scene), "flicker %d %f", i, luma);
         }
         // A dark cave is a scene.
         for (int i = 0; i < pictures(3000); ++i) {
             Image cave = Scene(7, i, 0.045f);
             Image& out = screen.Picture(cave, &cave);
-            if (i * ms > 400) CHECK(Differ(out, cave) == 0, "cave %d %f", i, Differ(out, cave));
+            if (i * ms > 700) CHECK(Differ(out, cave) == 0, "cave %d %f", i, Differ(out, cave));
         }
         // Zelda's fades, 103 91 75 52 27 black, blended in linear light: with its layer seen and
         // without, and the next scene the same way. Nothing darkens on the screen.
@@ -330,19 +348,19 @@ int main() {
                 Image scene = Scene(9, 10 + step / 4, 0.8f);
                 Image after = Darkened(scene, left);
                 const float luma = Mean(screen.Picture(after, layer ? &scene : nullptr));
-                CHECK(luma > 0.8f * bright, "linear fade %d step %d: %f of %f", layer, step, luma, bright);
+                CHECK(luma > 0.93f * FLOOR * bright, "linear fade %d step %d: %f of %f", layer, step, luma, bright);
                 ++step;
             }
             least = 255;
-            for (int i = 0; i < 30; ++i) {
+            for (int i = 0; i < 60; ++i) {
                 Image scene = Scene(10, i / 4, 0.7f);
                 const float left = std::min(1.0f, 0.03f * (i + 1) * (i + 1));
                 Image after = Darkened(scene, left);
                 Image& out = screen.Picture(after, layer ? &scene : nullptr);
                 least = std::min(least, Mean(out));
-                if (i > 20) CHECK(Differ(out, scene) == 0, "linear fade in %d %f", i, Differ(out, scene));
+                if (i > 57) CHECK(Differ(out, scene) == 0, "linear fade in %d %f", i, Differ(out, scene));
             }
-            CHECK(least > 0.45f * bright, "linear fade in %d least %f of %f", layer, least, bright);
+            CHECK(least > 0.4f * bright, "linear fade in %d least %f of %f", layer, least, bright);
         }
         // Lights that go out and stay so, and a slow nightfall: the game's, soon after.
         for (int i = 0; i < 40; ++i) {
@@ -373,10 +391,44 @@ int main() {
         // A game that stays black ends up black.
         for (int i = 0; i < pictures(12600); ++i) screen.Picture(nothing);
         CHECK(Mean(screen.shown[screen.current]) < 0.5f, "released %f", Mean(screen.shown[screen.current]));
-        for (int i = 0; i < 30; ++i) {
+        for (int i = 0; i < 60; ++i) {
             Image scene = Scene(8, i, 0.6f);
             Image& out = screen.Picture(scene);
-            if (i > 10) CHECK(Differ(out, scene) == 0, "back %d", i);
+            if (i > 55) CHECK(Differ(out, scene) == 0, "back %d", i);
+        }
+    }
+    // How smoothly a scene gives way to another, both still: the largest change of one picture, as
+    // a share of the change in all. 0.13 s took 13% a picture, and was felt as a jump.
+    for (const float ms : {16.7f, 33.4f}) {
+        for (const float black_ms : {67.0f, 300.0f, 2500.0f}) {
+            for (const bool layer : {true, false}) {
+                Screen screen;
+                screen.ms = ms;
+                Image a = Scene(1, 0, 0.6f), b = Scene(4, 50, 0.6f);
+                for (int i = 0; i < 20; ++i) screen.Picture(a, &a);
+                Image last = screen.shown[screen.current];
+                float most = 0, darkest = 255;
+                const auto step = [&](Image& after, Image* before) {
+                    Image& out = screen.Picture(after, before);
+                    double sum = 0;
+                    for (size_t p = 0; p < last.texels.size(); ++p) sum += std::fabs(out.texels[p].r - last.texels[p].r);
+                    most = std::max(most, float(sum / last.texels.size()));
+                    darkest = std::min(darkest, Mean(out));
+                    last = out;
+                };
+                const int fade = int(300 / ms);
+                for (int i = 1; i < fade; ++i) { Image after = Layered(a, BLACK, float(i) / fade); step(after, layer ? &a : nullptr); }
+                for (int i = 0; i < int(black_ms / ms + 0.5f); ++i) step(nothing, nullptr);
+                for (int i = 1; i < fade; ++i) { Image after = Layered(b, BLACK, 1 - float(i) / fade); step(after, layer ? &b : nullptr); }
+                for (int i = 0; i < 70; ++i) step(b, &b);
+                double whole = 0;
+                for (size_t p = 0; p < a.texels.size(); ++p) whole += std::fabs(a.texels[p].r - b.texels[p].r);
+                const float share = most / float(whole / a.texels.size());
+                std::printf("black %4.0f ms, %2.0f fps, %s: largest step %4.1f%%, darkest %2.0f%%\n", black_ms, 1000 / ms,
+                            layer ? "layer   " : "no layer", 100 * share, 100 * darkest / std::min(Mean(a), Mean(b)));
+                CHECK(share < (ms > 20 ? 0.16f : 0.085f), "jump %f", share);
+                CHECK(Differ(last, b) == 0, "end %f", Differ(last, b));
+            }
         }
     }
     std::printf(failures ? "picture-keep: %d failures\n" : "picture-keep: OK\n", failures);

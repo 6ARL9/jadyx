@@ -613,6 +613,10 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
                                                    std::memory_order_relaxed);
     VideoCommon::PresentDiag::picture_keep_sparse.store(config.picture_keep_sparse,
                                                         std::memory_order_relaxed);
+    VideoCommon::PresentDiag::picture_keep_level.store(config.picture_keep_level,
+                                                       std::memory_order_relaxed);
+    VideoCommon::PresentDiag::picture_keep_change_ms.store(config.picture_keep_change_ms,
+                                                           std::memory_order_relaxed);
     // The JIT load table and the write queue trust the bitmap, so it is kept for them too.
     VideoCommon::GpuWrittenPages::SetEnabled(
         config.dma_flush_filter ||

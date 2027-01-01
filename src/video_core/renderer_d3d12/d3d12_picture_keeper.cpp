@@ -28,21 +28,22 @@
 namespace D3D12 {
 namespace {
 
-// Root signature: push constants, a table of the sampled textures (t0-t3, bindings 0-3) and the
-// storage image (u4), the state buffer as a root UAV (u5), spirv_to_dxil's runtime data.
+// Root signature: push constants, a table of the sampled textures (t0-t4, bindings 0-4) and the
+// storage image (u5), the state buffer as a root UAV (u6), spirv_to_dxil's runtime data.
 constexpr u32 CONSTANTS_PARAM = 0;
 constexpr u32 TABLE_PARAM = 1;
 constexpr u32 STATE_PARAM = 2;
 constexpr u32 RUNTIME_DATA_PARAM = 3;
-constexpr u32 CONSTANT_WORDS = 8;
-constexpr u32 NUM_SOURCES = 4;
+constexpr u32 CONSTANT_WORDS = 9;
+constexpr u32 NUM_SOURCES = 5;
 constexpr u32 TABLE_SIZE = NUM_SOURCES + 1;
 
 // As in d3d12_picture_keep.comp.
 constexpr u32 STAGE_MEASURE = 0;
 constexpr u32 STAGE_SETTLE = 1;
-constexpr u32 STAGE_SHOW = 2;
-constexpr u32 STAGE_KEEP = 3;
+constexpr u32 STAGE_LEAVE = 2;
+constexpr u32 STAGE_SHOW = 3;
+constexpr u32 STAGE_KEEP = 4;
 constexpr u32 HAS_BEFORE = 1;
 constexpr u32 RESET = 2;
 constexpr u32 ONE_SAMPLE = 4;
@@ -54,6 +55,7 @@ enum Word : u32 {
     USE_BEFORE = 25,
     DIMMING = 31,
     SHARE = 42,
+    WAIT_MS = 46,
 };
 constexpr u32 MODE_LIVE = 0;
 constexpr u32 MODE_HELD = 1;
@@ -131,7 +133,7 @@ PictureKeeper::~PictureKeeper() {
         }
     };
     for (const Texture* const texture :
-         {&shown[0], &shown[1], &kept, &screens[0].before, &screens[1].before, &screens[2].before,
+         {&shown[0], &shown[1], &kept, &leaving, &screens[0].before, &screens[1].before, &screens[2].before,
           &screens[3].before}) {
         free(texture->srv);
         free(texture->uav);
@@ -248,6 +250,7 @@ D3D12_CPU_DESCRIPTOR_HANDLE PictureKeeper::Present(const Picture& picture) {
         Dispatch(STAGE_MEASURE, flags, ms, picture.srv, before, nullptr,
                  Common::DivCeil(groups_x, GROUP_SIZE), Common::DivCeil(groups_y, GROUP_SIZE));
         Dispatch(STAGE_SETTLE, flags, ms, picture.srv, before, nullptr, 1, 1);
+        Dispatch(STAGE_LEAVE, flags, ms, picture.srv, before, &leaving, groups_x, groups_y);
         Dispatch(STAGE_SHOW, flags, ms, picture.srv, before, &shown[current ^ 1], groups_x,
                  groups_y);
         Dispatch(STAGE_KEEP, flags, ms, picture.srv, before, &kept, groups_x, groups_y);
@@ -365,10 +368,13 @@ void PictureKeeper::CreatePipeline() {
     ThrowIfFailed(device.Get()->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(&pipeline)),
                   "CreateComputePipelineState (picture keeper)");
     LOG_INFO(Render,
-             "D3D12: no black between scenes: the last picture stays for up to {} s, under what is "
-             "lit in up to {}% of a black one",
+             "D3D12: no black between scenes: the last picture stays for up to {} s, at {}% of its "
+             "brightness, under what is lit in up to {}% of a black one; the next scene comes over "
+             "it in up to {} ms",
              VideoCommon::PresentDiag::picture_keep_s.load(std::memory_order_relaxed),
-             VideoCommon::PresentDiag::picture_keep_sparse.load(std::memory_order_relaxed));
+             VideoCommon::PresentDiag::picture_keep_level.load(std::memory_order_relaxed),
+             VideoCommon::PresentDiag::picture_keep_sparse.load(std::memory_order_relaxed),
+             VideoCommon::PresentDiag::picture_keep_change_ms.load(std::memory_order_relaxed));
 }
 
 bool PictureKeeper::EnsureTextures(u32 width, u32 height) {
@@ -384,6 +390,7 @@ bool PictureKeeper::EnsureTextures(u32 width, u32 height) {
     CreateTexture(shown[0], width, height, SHOWN_FORMAT, SHOWN_FORMAT, true, L"Picture shown 0");
     CreateTexture(shown[1], width, height, SHOWN_FORMAT, SHOWN_FORMAT, true, L"Picture shown 1");
     CreateTexture(kept, width, height, SHOWN_FORMAT, SHOWN_FORMAT, true, L"Picture kept");
+    CreateTexture(leaving, width, height, SHOWN_FORMAT, SHOWN_FORMAT, true, L"Picture leaving");
     reset = true;
     return true;
 }
@@ -450,12 +457,12 @@ void PictureKeeper::Dispatch(u32 stage, u32 flags, float elapsed_ms,
                              D3D12_CPU_DESCRIPTOR_HANDLE after, D3D12_CPU_DESCRIPTOR_HANDLE before,
                              Texture* dest, u32 groups_x, u32 groups_y) {
     // Descriptors first: a full ring flushes the command list.
-    const bool keeps = dest == &kept;
     const std::array<D3D12_CPU_DESCRIPTOR_HANDLE, TABLE_SIZE> descriptors{
         after,
         before,
         shown[current].srv, // written by the picture before: never dest
-        keeps ? null_srv : kept.srv,
+        dest == &kept ? null_srv : kept.srv,
+        dest == &leaving ? null_srv : leaving.srv,
         dest ? dest->uav : null_uav,
     };
     const D3D12_GPU_DESCRIPTOR_HANDLE table = descriptor_ring.Upload(descriptors);
@@ -474,6 +481,11 @@ void PictureKeeper::Dispatch(u32 stage, u32 flags, float elapsed_ms,
     const float sparse =
         0.01f * static_cast<float>(
                     VideoCommon::PresentDiag::picture_keep_sparse.load(std::memory_order_relaxed));
+    const float level =
+        0.01f * static_cast<float>(
+                    VideoCommon::PresentDiag::picture_keep_level.load(std::memory_order_relaxed));
+    const float change_ms = static_cast<float>(
+        VideoCommon::PresentDiag::picture_keep_change_ms.load(std::memory_order_relaxed));
     const std::array<u32, CONSTANT_WORDS> constants{
         stage,
         kept.width,
@@ -482,7 +494,8 @@ void PictureKeeper::Dispatch(u32 stage, u32 flags, float elapsed_ms,
         std::bit_cast<u32>(elapsed_ms),
         std::bit_cast<u32>(limit_ms),
         std::bit_cast<u32>(sparse),
-        0,
+        std::bit_cast<u32>(level),
+        std::bit_cast<u32>(change_ms),
     };
     cmd->SetComputeRoot32BitConstants(CONSTANTS_PARAM, CONSTANT_WORDS, constants.data(), 0);
     cmd->SetComputeRootDescriptorTable(TABLE_PARAM, table);
@@ -554,6 +567,7 @@ void PictureKeeper::Note(const Result& result, std::span<const u32> words) {
     const u32 mode = words[MODE];
     const bool used_before = words[USE_BEFORE] != 0;
     undone += words[DIMMING] != 0 ? 1 : 0;
+    held_back += std::bit_cast<float>(words[WAIT_MS]) > 0.0f ? 1 : 0;
     const float share = std::bit_cast<float>(words[SHARE]);
     if (used_before) {
         ++uncovered;
@@ -564,7 +578,7 @@ void PictureKeeper::Note(const Result& result, std::span<const u32> words) {
             std::ranges::find(logged_layers, shader) == logged_layers.end()) {
             logged_layers[logged_layer_count++] = shader;
             LOG_INFO(Render,
-                     "D3D12: a black layer over the picture is not shown: {} vertices, VS {:016x} "
+                     "D3D12: a black layer over the picture is made lighter: {} vertices, VS {:016x} "
                      "PS {:016x}, {}, {} draws after it",
                      result.layer.vertices, result.layer.vertex_shader, shader,
                      result.layer.textured ? "textured" : "no texture", result.draws_after);
@@ -623,10 +637,11 @@ void PictureKeeper::LogSummary(u64 vsync) {
     summary_vsync = vsync;
     LOG_INFO(Render,
              "D3D12: no black between scenes, so far: {} black stretches covered, {:.1f} s in all, "
-             "the longest {:.1f} s; {} pictures without their black layer, {} with a fade undone; "
-             "{} black ones shown as they were",
+             "the longest {:.1f} s; {} pictures with their black layer made lighter, {} with a fade "
+             "made lighter; {} black ones shown as they were, {} of the dark end of a fade not shown",
              stretches, static_cast<double>(kept_vsyncs) * VSYNC_MS / 1000.0,
-             static_cast<double>(longest) * VSYNC_MS / 1000.0, uncovered, undone, released_total);
+             static_cast<double>(longest) * VSYNC_MS / 1000.0, uncovered, undone, released_total,
+             held_back);
 }
 
 } // namespace D3D12

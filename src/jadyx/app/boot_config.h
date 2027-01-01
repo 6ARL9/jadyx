@@ -305,6 +305,10 @@ struct BootConfig {
     bool picture_keep{};
     u32 picture_keep_s{12};
     u32 picture_keep_sparse{10};
+    /// What a fade to black gets down to on the screen, in % ("picture_keep_level=0-100"), and the
+    /// longest the next scene takes to come over the last ("picture_keep_change_ms=0-3000").
+    u32 picture_keep_level{65};
+    u32 picture_keep_change_ms{900};
     /// "rom_cache_keep=1": that cache and its index stay from run to run (SetRomDiskCacheKeep).
     bool rom_cache_keep{};
     /// Storage reads held to 40 MB/s ("read_pacing=0|1").
