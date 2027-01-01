@@ -993,6 +993,8 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .support_geometry_shader_passthrough = false,
         .support_conditional_barrier = false,
         .support_texture_remap = texture_remap.load(std::memory_order_relaxed),
+        // Series: ambient light spilled as halves came back negative and lit objects were black.
+        .has_broken_sign_extended_half = true,
     };
     host_info.ApplyDescriptorLimitPolicy();
     profile.sanitize_cube_directions = GetCubeDirectionSanitize();
@@ -1144,15 +1146,15 @@ void PipelineCache::TickResidency(const CacheMemorySnapshot& snapshot, Scheduler
                      "({} KiB), {} refused by the driver",
                      blobs.hits, blobs.misses, blobs.stored, blobs.bytes / 1024, blobs.rejected);
         }
-        if (GetAsyncPipelines() != AsyncPipelines::Off ||
-            GetPsoBudget() != VideoCore::FramePipeline::Mode::Off) {
+        {
             const PendingDrawStats pending = GetPendingDrawStats();
             LOG_INFO(Render,
                      "D3D12: draws while their pipeline was built (since the run began): {} "
-                     "skipped; waited {} small, {} full-screen, {} first to a target, {} within "
+                     "skipped, {} recorded ahead of it; waited {} small, {} full-screen, {} first "
+                     "to a target, {} within "
                      "the frame's budget; pso_budget=check: {} the budget would skip, {} it "
                      "would wait for",
-                     pending.skipped, pending.waited_small, pending.waited_full_screen,
+                     pending.skipped, pending.deferred, pending.waited_small, pending.waited_full_screen,
                      pending.waited_new_target, pending.waited_budget, pending.budget_would_skip,
                      pending.budget_would_wait);
         }
@@ -1260,6 +1262,7 @@ void PipelineCache::LogPipelineStats(std::string_view when) const {
             {PipelineStage::WaitDormant, "wait-dormant"},
             {PipelineStage::WaitEvicted, "wait-evicted"},
             {PipelineStage::WaitCompute, "wait-compute"},
+            {PipelineStage::WaitDraw, "wait-draw"},
         }};
     std::string line;
     for (const auto& [stage, name] : names) {
@@ -1512,6 +1515,37 @@ ComputePipeline* PipelineCache::CurrentComputePipeline() {
     return pipeline.get();
 }
 
+namespace {
+/// The player's own lists from another console or a backup (any d3d12.bin dropped in the game's
+/// "import" folder): joined to this console's before it is read, so the loading screen builds
+/// them. Each file is taken once; one that is not a list of this version is left with ".rejected".
+void ImportShaderLists(const std::filesystem::path& folder, const std::filesystem::path& cache) {
+    std::error_code ec;
+    std::vector<std::filesystem::path> files;
+    for (std::filesystem::directory_iterator it{folder, ec}, end; !ec && it != end;
+         it.increment(ec)) {
+        if (it->path().extension() == ".bin") {
+            files.push_back(it->path());
+        }
+    }
+    for (const auto& file : files) {
+        const auto result = VideoCommon::ImportPipelines(
+            file, cache, CACHE_VERSION, sizeof(GraphicsPipelineCacheKey),
+            sizeof(ComputePipelineCacheKey));
+        if (result) {
+            LOG_INFO(Render, "D3D12: shader list imported: {} pipelines, {} of them new",
+                     result->found, result->added);
+            std::filesystem::remove(file, ec);
+        } else {
+            LOG_ERROR(Render, "D3D12: a shader list in the import folder is not usable");
+            auto rejected = file;
+            rejected += ".rejected";
+            std::filesystem::rename(file, rejected, ec);
+        }
+    }
+}
+} // Anonymous namespace
+
 void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading,
                                       const VideoCore::DiskResourceLoadCallback& callback) {
     if (title_id == 0) {
@@ -1529,6 +1563,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
     }
     pipeline_cache_filename = base_dir / "d3d12.bin";
     hot_pipelines_filename = base_dir / "d3d12_hot.bin";
+    ImportShaderLists(base_dir / "import", pipeline_cache_filename);
     if (IsDxilDiskCacheEnabled() && compiler.TranslatorGeneration() != 0) {
         GetDxilDiskCache().Open(base_dir / "d3d12_dxil.bin", compiler.TranslatorGeneration());
     } else {
@@ -1552,6 +1587,8 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
         size_t woken{}; ///< PSOs queued by the workers, for the progress (SetPipelineSharing).
         /// Left without a PSO, by position in the file, for the background prewarm.
         std::vector<std::pair<size_t, GraphicsPipeline*>> dormant;
+        /// Where the entries written before the recompiler read what it reads now end in the file.
+        std::unordered_set<u64> stale;
         bool has_loaded{};
     } state;
     // Pipelines with a stored key in the hot set that was not the first to fold into them.
@@ -1567,11 +1604,22 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
     const auto load_compute{[&](std::ifstream& file, FileEnvironment env) {
         ComputePipelineCacheKey key;
         file.read(reinterpret_cast<char*>(&key), sizeof(key));
+        const u64 entry_end = static_cast<u64>(file.tellg());
 
-        boot_workers.QueueWork([this, key, env_ = std::move(env), &state, &callback]() mutable {
+        boot_workers.QueueWork([this, key, env_ = std::move(env), &state, &callback,
+                                entry_end]() mutable {
             ShaderPools pools;
-            auto pipeline{CreateComputePipeline(pools, key, env_, false)};
+            std::unique_ptr<ComputePipeline> pipeline;
+            bool stale = false;
+            try {
+                pipeline = CreateComputePipeline(pools, key, env_, false);
+            } catch (const VideoCommon::StaleCacheEntry&) {
+                stale = true;
+            }
             std::scoped_lock lock{state.mutex};
+            if (stale) {
+                state.stale.insert(entry_end);
+            }
             if (pipeline) {
                 compute_cache.emplace(key, std::move(pipeline));
             }
@@ -1593,6 +1641,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
     const auto load_graphics{[&](std::ifstream& file, std::vector<FileEnvironment> envs) {
         GraphicsPipelineCacheKey key;
         file.read(reinterpret_cast<char*>(&key), sizeof(key));
+        const u64 entry_end = static_cast<u64>(file.tellg());
         if (fold_mode != PipelineKeyFold::Mode::Off) {
             fold_census.Add(key);
         }
@@ -1665,16 +1714,24 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
         state.prewarmed += build_pso ? 1 : 0;
 
         boot_workers.QueueWork([this, key, envs_ = std::move(envs), &state, &callback, build_pso,
-                                file_index]() mutable {
+                                file_index, entry_end]() mutable {
             ShaderPools pools;
             boost::container::static_vector<Shader::Environment*, 5> env_ptrs;
             for (auto& env : envs_) {
                 env_ptrs.push_back(&env);
             }
-            auto pipeline{
-                CreateGraphicsPipeline(pools, key, MakeSpan(env_ptrs), false, build_pso)};
+            std::unique_ptr<GraphicsPipeline> pipeline;
+            bool stale = false;
+            try {
+                pipeline = CreateGraphicsPipeline(pools, key, MakeSpan(env_ptrs), false, build_pso);
+            } catch (const VideoCommon::StaleCacheEntry&) {
+                stale = true;
+            }
 
             std::scoped_lock lock{state.mutex};
+            if (stale) {
+                state.stale.insert(entry_end);
+            }
             if (pipeline) {
                 if (!build_pso) {
                     state.dormant.emplace_back(file_index, pipeline.get());
@@ -1742,6 +1799,14 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
              std::chrono::duration_cast<std::chrono::milliseconds>(
                  std::chrono::steady_clock::now() - build_start)
                  .count());
+    if (!stop_loading.stop_requested() && !state.stale.empty()) {
+        // The game builds these when it draws them and stores them again, complete.
+        const size_t removed = VideoCommon::RemovePipelines(
+            pipeline_cache_filename, CACHE_VERSION, state.stale, sizeof(GraphicsPipelineCacheKey),
+            sizeof(ComputePipelineCacheKey));
+        LOG_INFO(Render, "D3D12: {} pipelines in the disk cache are from an older version, {} removed",
+                 state.stale.size(), removed);
+    }
     const auto preparation = VideoCore::Perf::Read();
     LOG_INFO(Render,
              "D3D12 PSO preparation after disk load (session totals): {} requests, {} hits, "
@@ -2552,6 +2617,8 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     pipeline->SetVertexTextureHandle(vertex_texture_handle);
     return pipeline;
 
+} catch (const VideoCommon::StaleCacheEntry&) {
+    throw; // only the disk cache's environments: LoadDiskResources drops the entry
 } catch (const Shader::Exception& exception) {
     BUG_TRACK_KEY(ShaderCompile, key.unique_hashes[1] ^ std::rotl(key.unique_hashes[5], 1),
                   "recompiling VS {:016x} PS {:016x} failed: {}", key.unique_hashes[1],
@@ -2695,6 +2762,8 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
                                              key.unique_hash, std::move(compile_dxil),
                                              program.info, layout, emulate_reduction, split);
 
+} catch (const VideoCommon::StaleCacheEntry&) {
+    throw; // only the disk cache's environments: LoadDiskResources drops the entry
 } catch (const Shader::Exception& exception) {
     BUG_TRACK_KEY(ShaderCompile, key.unique_hash, "recompiling compute {:016x} failed: {}",
                   key.unique_hash, exception.what());

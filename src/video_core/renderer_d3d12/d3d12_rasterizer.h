@@ -46,6 +46,8 @@ void SetMaterialGpuProbeEnabled(bool enabled);
 /// Draws recorded before the command list is submitted (512 by default), for A/B tests.
 void SetSubmitDraws(u32 draws);
 
+struct PendingDraw;
+
 class AccelerateDMA final : public Tegra::Engines::AccelerateDMAInterface {
 public:
     AccelerateDMA(BufferCache& buffer_cache, TextureCache& texture_cache, DrawHunt& draw_hunt);
@@ -293,7 +295,10 @@ private:
                                u32 instance_count);
     void RecordDraw(GraphicsPipeline& pipeline, const PipelineBindings& bindings,
                     const Framebuffer& framebuffer, const DrawParams& params,
-                    Maxwell::PrimitiveTopology topology);
+                    Maxwell::PrimitiveTopology topology, bool pending = false);
+    /// Whether a draw whose pipeline is still building can be recorded ahead of it (pso_defer): it
+    /// takes nothing from the PSO but the PSO, and no diagnostic looks at it.
+    [[nodiscard]] bool CanDeferDraw(const GraphicsPipeline& pipeline) const;
     /// Records a bound draw. D3D12 has one stencil reference and one pair of masks, so when the
     /// guest gives each face its own, the faces are drawn apart, each with a pipeline that culls
     /// the other.
@@ -325,7 +330,8 @@ private:
     void BindDrawState(const GraphicsPipeline& pipeline, const PipelineBindings& bindings,
                        const Framebuffer& framebuffer, const DrawParams& params,
                        Maxwell::PrimitiveTopology topology,
-                       std::span<const D3D12_CPU_DESCRIPTOR_HANDLE> compatible_targets = {});
+                       std::span<const D3D12_CPU_DESCRIPTOR_HANDLE> compatible_targets = {},
+                       bool pending = false);
     /// With dred=1, traces the guest constant buffers of a draw whose vertex shader dump_shader
     /// names.
     void TraceWatchedVertexShader(u64 vertex_shader);
@@ -349,6 +355,9 @@ private:
     void SetTessControlRootArguments(CommandStream* cmd, const GraphicsPipeline& pipeline,
                                      const PipelineBindings& bindings);
     void ApplyPendingStateInvalidation();
+    /// What the rules for draws with a pending pipeline look at (DecidePendingDraw).
+    [[nodiscard]] PendingDraw DescribePendingDraw(const GraphicsPipeline& pipeline, u32 vertices,
+                                                  u32 instances, bool indexed);
     /// A configured draw whose pipeline is still building: whether it waited for it (true, the
     /// pipeline is ready) or is skipped (async_pipelines). UINT32_MAX vertices when unknown.
     [[nodiscard]] bool WaitPendingPipeline(GraphicsPipeline* pipeline, u32 vertices, u32 instances,

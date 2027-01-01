@@ -81,6 +81,12 @@ void SetPipelineBuildPriority(u32 base, u32 boost);
 void SetPipelineBuildLend(bool lend);
 [[nodiscard]] bool GetPipelineBuildLend() noexcept;
 
+/// A draw that has to wait for its pipeline is recorded at once and the command recorder waits
+/// before it binds the PSO, as dispatches do ("pso_defer=", default on). The GPU thread goes on, so
+/// the pipelines of the draws after it build side by side instead of one after another.
+void SetPipelineDefer(bool defer);
+[[nodiscard]] bool GetPipelineDefer() noexcept;
+
 /// A draw whose pipeline is still being built.
 struct PendingDraw {
     u32 vertices;
@@ -187,6 +193,8 @@ enum class PendingDrawAction : u8 {
 
 /// GPU thread: counts what draws with pending pipelines did, for the periodic stats line.
 void CountPendingDraw(PendingDrawAction action) noexcept;
+/// GPU thread: a draw was recorded ahead of its pipeline (pso_defer).
+void CountDeferredDraw() noexcept;
 /// pso_budget=check: a draw the budget would have skipped (would_skip) or waited for.
 void CountBudgetDifference(bool would_skip) noexcept;
 
@@ -198,6 +206,7 @@ struct PendingDrawStats {
     u64 waited_budget;
     u64 budget_would_skip;
     u64 budget_would_wait;
+    u64 deferred;
 };
 [[nodiscard]] PendingDrawStats GetPendingDrawStats() noexcept;
 

@@ -1330,6 +1330,7 @@ Image& Image::operator=(Image&& other) noexcept {
         reinterpreted_states = other.reinterpreted_states;
         reinterpreted_snapshots = std::move(other.reinterpreted_snapshots);
         reinterpreted_sync = std::exchange(other.reinterpreted_sync, {});
+        reinterpreted_refused = other.reinterpreted_refused;
     }
     return *this;
 }
@@ -2141,7 +2142,8 @@ ID3D12Resource* Image::Reinterpreted(DXGI_FORMAT family) {
         }
     }
     // A copy of a BC array kept compressed would go through the copy engine's layer layout.
-    if (!resource || reinterpreted_sync.Full() || block_alias) {
+    if (!resource || reinterpreted_sync.Full() || block_alias ||
+        family == reinterpreted_refused) {
         return nullptr;
     }
     D3D12_RESOURCE_DESC desc = resource->GetDesc();
@@ -2149,12 +2151,45 @@ ID3D12Resource* Image::Reinterpreted(DXGI_FORMAT family) {
         return nullptr; // multisampled texels cannot go through a buffer
     }
     desc.Format = family;
+    desc.Alignment = 0; // the image's is for its place in a heap, and may not suit the family
     desc.Flags &= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    // The one uncompressed color family most devices cannot render to: asking for a render
+    // target in it is an invalid call. Shaders still read the copy.
+    if (family == DXGI_FORMAT_R9G9B9E5_SHAREDEXP &&
+        !runtime->SupportsView(family, D3D12_FORMAT_SUPPORT1_RENDER_TARGET)) {
+        desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+    }
     const D3D12_HEAP_PROPERTIES heap{.Type = D3D12_HEAP_TYPE_DEFAULT};
     ComPtr<ID3D12Resource> copy;
-    ThrowIfFailed(runtime->device.Get()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
-                  D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&copy)),
-                  "Create reinterpreted image");
+    const HRESULT hr = runtime->device.Get()->CreateCommittedResource(
+        &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+        IID_PPV_ARGS(&copy));
+    if (FAILED(hr)) {
+        if (FAILED(runtime->device.Get()->GetDeviceRemovedReason())) {
+            ThrowIfFailed(hr, "Create reinterpreted image");
+        }
+        // The view falls back to the image in its own format: maybe wrong colors, but the game
+        // goes on. Out of memory may pass; a refused description will not.
+        if (hr != E_OUTOFMEMORY) {
+            reinterpreted_refused = family;
+        }
+        BUG_TRACK_KEY(ApiCallFailed,
+                      static_cast<u64>(static_cast<u32>(hr)) << 32 ^
+                          static_cast<u64>(desc.Format) << 16 ^ static_cast<u64>(info.format),
+                      "no DXGI {} copy of image {} (HRESULT 0x{:08X}): dimension {} {}x{}x{} "
+                      "levels {} flags 0x{:X}",
+                      static_cast<u32>(family), info.format, static_cast<u32>(hr),
+                      static_cast<u32>(desc.Dimension), desc.Width, desc.Height,
+                      desc.DepthOrArraySize, desc.MipLevels, static_cast<u32>(desc.Flags));
+        const Common::BugTracker::TapMute bug_tracker_mute;
+        LOG_WARNING(Render,
+                    "D3D12: no DXGI {} copy of image {} @{:x} (HRESULT 0x{:08X}): dimension {} "
+                    "{}x{}x{} levels {} flags 0x{:X}",
+                    static_cast<u32>(family), info.format, gpu_addr, static_cast<u32>(hr),
+                    static_cast<u32>(desc.Dimension), desc.Width, desc.Height,
+                    desc.DepthOrArraySize, desc.MipLevels, static_cast<u32>(desc.Flags));
+        return nullptr;
+    }
     CheckRemovedAfter(runtime->device.Get(), [&] {
         return fmt::format("creating the DXGI {} copy of image {}", static_cast<u32>(family),
                            info.format);

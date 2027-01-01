@@ -272,8 +272,7 @@ void TextureCache<P>::RunGarbageCollector() {
                     const VideoCore::FrameTrace::ScopedSpan trace_swizzle{
                         VideoCore::FrameTrace::Event::TextureGcSwizzle, image.gpu_addr};
                     const VideoCommon::GeoHunt::WriterScope geo_writer{VideoCommon::GeoHunt::Writer::TextureDownload};
-                    SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, map.mapped_span,
-                                 swizzle_data_buffer);
+                    WriteBack(image, copies, map.mapped_span);
                 }
                 runtime.CompleteGcDownload(image);
             } else {
@@ -281,8 +280,7 @@ void TextureCache<P>::RunGarbageCollector() {
                 image.DownloadMemory(map, copies);
                 runtime.Finish();
                 const VideoCommon::GeoHunt::WriterScope geo_writer{VideoCommon::GeoHunt::Writer::TextureDownload};
-                SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, map.mapped_span,
-                             swizzle_data_buffer);
+                WriteBack(image, copies, map.mapped_span);
             }
         }
         EvictUnused(image_id, must_download);
@@ -1122,8 +1120,7 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool modified_
                 image.DownloadMemory(map, copies);
                 runtime.Finish();
                 const VideoCommon::GeoHunt::WriterScope geo_writer{VideoCommon::GeoHunt::Writer::TextureDownload};
-                SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies,
-                             map.mapped_span.first(image.unswizzled_size_bytes), swizzle_data_buffer);
+                WriteBack(image, copies, map.mapped_span.first(image.unswizzled_size_bytes));
                 checkpoint_downloads.pooled =
                     (std::max)(checkpoint_downloads.pooled, runtime.TransferPoolBytes());
                 runtime.TrimCheckpointTransfers();
@@ -1144,13 +1141,30 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size, bool modified_
         image.DownloadMemory(map, copies);
         runtime.Finish();
         const VideoCommon::GeoHunt::WriterScope geo_writer{VideoCommon::GeoHunt::Writer::TextureDownload};
-        SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, map.mapped_span,
-                     swizzle_data_buffer);
+        WriteBack(image, copies, map.mapped_span);
         LogTinyReadback(image, map.mapped_span, true);
         ReadbackTrace::Log("image sync", image.cpu_addr, image.unswizzled_size_bytes,
                            map.mapped_span.first(image.unswizzled_size_bytes),
                            static_cast<u32>(image.info.format), image.info.size.width,
                            image.info.size.height);
+    }
+}
+
+template <class P>
+void TextureCache<P>::WriteBack(const ImageBase& image, std::span<const BufferImageCopy> copies,
+                                std::span<const u8> memory) {
+    WriteBack(image.gpu_addr, image.cpu_addr, True(image.flags & ImageFlagBits::Sparse), image.info,
+              copies, memory);
+}
+
+template <class P>
+void TextureCache<P>::WriteBack(GPUVAddr gpu_addr, DAddr cpu_addr, bool sparse,
+                                const ImageInfo& info, std::span<const BufferImageCopy> copies,
+                                std::span<const u8> memory) {
+    if (sparse) {
+        SwizzleImage(*gpu_memory, gpu_addr, info, copies, memory, swizzle_data_buffer);
+    } else {
+        SwizzleImage(device_memory, cpu_addr, info, copies, memory, swizzle_data_buffer);
     }
 }
 
@@ -1738,9 +1752,14 @@ void TextureCache<P>::CommitAsyncFlushes() {
 
         if (any_none_dma) {
             auto download_map = runtime.DownloadStagingBuffer(total_size_bytes, true);
-            for (const PendingDownload& download_info : download_ids) {
+            for (PendingDownload& download_info : download_ids) {
                 if (download_info.is_swizzle) {
                     Image& image = slot_images[download_info.object_id];
+                    download_info.gpu_addr = image.gpu_addr;
+                    download_info.cpu_addr = image.cpu_addr;
+                    download_info.info = image.info;
+                    download_info.size = image.unswizzled_size_bytes;
+                    download_info.sparse = True(image.flags & ImageFlagBits::Sparse);
                     const auto copies = FixSmallVectorADL(FullDownloadCopies(image.info));
                     image.DownloadMemory(download_map, copies);
                     download_map.offset += Common::AlignUp(image.unswizzled_size_bytes, 64);
@@ -1775,26 +1794,27 @@ void TextureCache<P>::PopAsyncFlushes() {
             if (download_info.is_swizzle && download_info.dropped) {
                 download_buffer.offset -= download_info.dropped_bytes;
             } else if (download_info.is_swizzle) {
-                const ImageBase& image = slot_images[download_info.object_id];
-                const auto copies = FixSmallVectorADL(FullDownloadCopies(image.info));
-                download_buffer.offset -= Common::AlignUp(image.unswizzled_size_bytes, 64);
+                const auto copies = FixSmallVectorADL(FullDownloadCopies(download_info.info));
+                download_buffer.offset -= Common::AlignUp(download_info.size, 64);
                 std::span<u8> download_span =
                     download_buffer.mapped_span.subspan(download_buffer.offset);
                 const VideoCommon::GeoHunt::WriterScope geo_writer{VideoCommon::GeoHunt::Writer::TextureDownload};
                 const auto swizzle_start = std::chrono::steady_clock::now();
-                SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, download_span, swizzle_data_buffer);
+                WriteBack(download_info.gpu_addr, download_info.cpu_addr, download_info.sparse,
+                          download_info.info, copies, download_span);
                 if (download_info.kept) {
                     VideoCore::Perf::Add(VideoCore::Perf::Counter::ReadImagesKeptUs,
                                          static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(
                                                               std::chrono::steady_clock::now() - swizzle_start)
                                                               .count()));
                 }
-                LogTinyReadback(image, download_span, false);
-                ReadbackTrace::Log("image async", image.cpu_addr, image.unswizzled_size_bytes,
-                                   download_span.first((std::min<size_t>)(
-                                       download_span.size(), image.unswizzled_size_bytes)),
-                                   static_cast<u32>(image.info.format), image.info.size.width,
-                                   image.info.size.height);
+                // Not dropped: the image is still the one the download was made from.
+                LogTinyReadback(slot_images[download_info.object_id], download_span, false);
+                ReadbackTrace::Log("image async", download_info.cpu_addr, download_info.size,
+                                   download_span.first((std::min<size_t>)(download_span.size(),
+                                                                          download_info.size)),
+                                   static_cast<u32>(download_info.info.format),
+                                   download_info.info.size.width, download_info.info.size.height);
             } else {
                 const BufferDownload& buffer_info = slot_buffer_downloads[download_info.object_id];
                 std::span<u8> download_span =
@@ -1847,7 +1867,7 @@ void TextureCache<P>::PopAsyncFlushes() {
             const ImageBase& image = slot_images[download_info.object_id];
             const auto copies = FixSmallVectorADL(FullDownloadCopies(image.info));
             const VideoCommon::GeoHunt::WriterScope geo_writer{VideoCommon::GeoHunt::Writer::TextureDownload};
-            SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, download_span, swizzle_data_buffer);
+            WriteBack(image, copies, download_span);
             download_map.offset += image.unswizzled_size_bytes;
             download_span = download_span.subspan(image.unswizzled_size_bytes);
         }
@@ -4832,8 +4852,16 @@ void TextureCache<P>::BindRenderTarget(ImageViewId* old_id, ImageViewId new_id) 
     if (new_id) {
         const ImageViewBase& old_view = slot_image_views[new_id];
         if (True(old_view.flags & ImageViewFlagBits::PreemtiveDownload)) {
-            const PendingDownload new_download{true, 0, old_view.image_id};
-            uncommitted_downloads.emplace_back(new_download);
+            // Once per batch: the copy is recorded at commit, after the last draw. A game that
+            // renders the faces of a cube array binds a view of the same image for each one.
+            const bool pending = std::ranges::any_of(
+                uncommitted_downloads, [&old_view](const PendingDownload& download) {
+                    return download.is_swizzle && download.object_id == old_view.image_id;
+                });
+            if (!pending) {
+                const PendingDownload new_download{true, 0, old_view.image_id};
+                uncommitted_downloads.emplace_back(new_download);
+            }
         }
     }
     *old_id = new_id;

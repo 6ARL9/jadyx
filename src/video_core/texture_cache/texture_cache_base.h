@@ -763,7 +763,20 @@ private:
         size_t dropped_bytes{};
         /// Queued by read_images_kept: its write-back is timed.
         bool kept{};
+        /// Taken at commit: the image may be deleted, and its slot reused, before the fence.
+        GPUVAddr gpu_addr{};
+        DAddr cpu_addr{};
+        ImageInfo info{};
+        u32 size{};
+        bool sparse{};
     };
+
+    /// Writes an image's pixels back to guest memory. The bound channel may belong to another
+    /// address space (an applet's), so a contiguous image goes by its device address.
+    void WriteBack(GPUVAddr gpu_addr, DAddr cpu_addr, bool sparse, const ImageInfo& info,
+                   std::span<const BufferImageCopy> copies, std::span<const u8> memory);
+    void WriteBack(const ImageBase& image, std::span<const BufferImageCopy> copies,
+                   std::span<const u8> memory);
 
     Common::SlotVector<Image> slot_images;
     Common::SlotVector<ImageMapView> slot_map_views;

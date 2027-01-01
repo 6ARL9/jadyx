@@ -18,6 +18,7 @@ std::atomic<u32> pipeline_boot_workers{0};
 std::atomic<u32> build_base_priority{0};
 std::atomic<u32> build_boost_priority{0};
 std::atomic_bool build_lend{true};
+std::atomic_bool pipeline_defer{true};
 std::atomic<VideoCore::FramePipeline::Mode> pso_budget{VideoCore::FramePipeline::Mode::Off};
 std::atomic<VideoCore::FramePipeline::Mode> pso_loading{VideoCore::FramePipeline::Mode::Off};
 std::atomic_bool pso_budget_slack{true};
@@ -145,6 +146,14 @@ bool GetPipelineBuildLend() noexcept {
     return build_lend.load(std::memory_order_relaxed);
 }
 
+void SetPipelineDefer(bool defer) {
+    pipeline_defer.store(defer, std::memory_order_relaxed);
+}
+
+bool GetPipelineDefer() noexcept {
+    return pipeline_defer.load(std::memory_order_relaxed);
+}
+
 PendingDrawAction DecidePendingDraw(AsyncPipelines mode, u32 small_draws,
                                     const PendingDraw& draw) noexcept {
     if (small_draws != 0 && draw.vertices <= small_draws) {
@@ -186,6 +195,10 @@ void CountBudgetDifference(bool would_skip) noexcept {
     } else {
         ++pending_draw_stats.budget_would_wait;
     }
+}
+
+void CountDeferredDraw() noexcept {
+    ++pending_draw_stats.deferred;
 }
 
 void CountPendingDraw(PendingDrawAction action) noexcept {

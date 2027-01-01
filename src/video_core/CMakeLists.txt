@@ -603,6 +603,7 @@ if (ENABLE_D3D12)
         renderer_d3d12/d3d12_scene_enlarge.cpp
         renderer_d3d12/d3d12_scene_enlarge.h
         renderer_d3d12/d3d12_scene_enlarge_plan.h
+        renderer_d3d12/d3d12_primitive_topology.h
         renderer_d3d12/d3d12_device.cpp
         renderer_d3d12/d3d12_device.h
         renderer_d3d12/d3d12_driver_guard.cpp
