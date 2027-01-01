@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Jadyx Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "jadyx/storage/uwp_rom_storage.h"
+#include "jadyx/storage/drive_rest.h"
 #include "jadyx/storage/storage_path.h"
 #include "jadyx/storage/rom_read_learner.h"
 #include "jadyx/storage/rom_disk_cache.h"
@@ -45,6 +46,7 @@
 #include "common/host_stalls.h"
 #include "common/logging.h"
 #include "common/storage_trace.h"
+#include "common/thread.h"
 #include "core/file_sys/vfs/vfs_real.h"
 #include "core/loader/nro.h"
 #include "jadyx/app/boot_diag.h"
@@ -501,6 +503,197 @@ bool ReadAt(HANDLE handle, u8* data, size_t length, u64 offset) {
     }
     return true;
 }
+
+/// Keeps the drive of the game being played awake (SetDriveAwake).
+class DriveAwake {
+public:
+    static DriveAwake& Instance() {
+        static DriveAwake instance;
+        return instance;
+    }
+
+    void Configure(u32 seconds) {
+        std::scoped_lock lock{mutex};
+        every_ms = u64{seconds} * 1000;
+        StartWorker();
+        wake.notify_all();
+    }
+
+    /// A large file of a game, read straight from the drive, is open.
+    void Opened(const std::wstring& path, u64 size) {
+        std::scoped_lock lock{mutex};
+        ++files.try_emplace(path, File{.size = size}).first->second.users;
+        StartWorker();
+        wake.notify_all();
+    }
+
+    void Closed(const std::wstring& path) {
+        std::scoped_lock lock{mutex};
+        if (const auto it = files.find(path); it != files.end() && --it->second.users == 0) {
+            files.erase(it);
+        }
+    }
+
+    /// One read of the game's from the drive.
+    class GameRead {
+    public:
+        explicit GameRead(bool counted_) : counted{counted_}, began{NowMs()} {
+            if (counted) {
+                DriveAwake& self = Instance();
+                std::scoped_lock lock{self.mutex};
+                self.rest.BeginRead();
+            }
+        }
+        ~GameRead() {
+            if (counted) {
+                DriveAwake& self = Instance();
+                std::scoped_lock lock{self.mutex};
+                self.rest.EndRead(began, NowMs());
+            }
+        }
+        GameRead(const GameRead&) = delete;
+        GameRead& operator=(const GameRead&) = delete;
+
+    private:
+        bool counted;
+        u64 began;
+    };
+
+private:
+    /// A sector of any drive, and the alignment unbuffered reads ask for.
+    static constexpr DWORD TOUCH_BYTES = 4096;
+    static constexpr u64 REPORT_MS = 60'000;
+
+    struct File {
+        u64 size{};
+        u32 users{};
+        bool failed{}; ///< a read of ours failed: left alone until it is opened again
+    };
+
+    static u64 NowMs() {
+        return static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch())
+                                    .count());
+    }
+
+    /// Under the lock.
+    void StartWorker() {
+        if (every_ms != 0 && !files.empty() && !worker.joinable()) {
+            worker = std::jthread{[this](std::stop_token stop) { Work(stop); }};
+        }
+    }
+
+    /// Under the lock: the game itself, and not its update, when both are on the drive.
+    [[nodiscard]] std::map<std::wstring, File>::iterator Largest() {
+        auto best = files.end();
+        for (auto it = files.begin(); it != files.end(); ++it) {
+            if (!it->second.failed && (best == files.end() || it->second.size > best->second.size)) {
+                best = it;
+            }
+        }
+        return best;
+    }
+
+    static HANDLE Open(const std::wstring& path) {
+        // Past the system's cache, or the same few sectors would never reach the drive.
+        CREATEFILE2_EXTENDED_PARAMETERS parameters{};
+        parameters.dwSize = sizeof(parameters);
+        parameters.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+        parameters.dwFileFlags = FILE_FLAG_NO_BUFFERING;
+        const HANDLE unbuffered = CreateFile2FromAppW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                                      OPEN_EXISTING, &parameters);
+        if (unbuffered != INVALID_HANDLE_VALUE) {
+            return unbuffered;
+        }
+        return CreateFile2FromAppW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING,
+                                   nullptr);
+    }
+
+    void Work(std::stop_token stop) {
+        Common::SetCurrentThreadName("DriveAwake");
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        std::wstring opened;
+        u64 seed = 0x9E3779B97F4A7C15ULL;
+        const auto drop_handle = [&] {
+            if (handle != INVALID_HANDLE_VALUE) {
+                CloseHandle(handle);
+                handle = INVALID_HANDLE_VALUE;
+            }
+            opened.clear();
+        };
+        std::unique_lock lock{mutex};
+        while (!stop.stop_requested()) {
+            const auto file = every_ms != 0 ? Largest() : files.end();
+            if (file == files.end()) {
+                drop_handle();
+                wake.wait(lock, stop, [this] { return every_ms != 0 && Largest() != files.end(); });
+                continue;
+            }
+            Report();
+            if (const u64 due = rest.DueIn(NowMs(), every_ms); due != 0) {
+                wake.wait_for(lock, stop, std::chrono::milliseconds{due}, [] { return false; });
+                continue;
+            }
+            const std::wstring path = file->first;
+            const u64 sectors = file->second.size / TOUCH_BYTES;
+            lock.unlock();
+            if (opened != path) {
+                drop_handle();
+                handle = Open(path);
+                opened = path;
+            }
+            // Anywhere in the file: what it holds does not matter, only that the drive reads.
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            const u64 began = NowMs();
+            const bool read = handle != INVALID_HANDLE_VALUE && sectors != 0 &&
+                              ReadAt(handle, sector.data(), TOUCH_BYTES,
+                                     seed % sectors * TOUCH_BYTES);
+            const DWORD error = read ? ERROR_SUCCESS : GetLastError();
+            const u64 ended = NowMs();
+            if (!read) {
+                drop_handle();
+            }
+            lock.lock();
+            rest.Touched(began, ended);
+            if (!read) {
+                if (const auto it = files.find(path); it != files.end()) {
+                    it->second.failed = true;
+                }
+                LOG_WARNING(Frontend, "USB drive: a read to keep it awake failed (error {}); left alone",
+                            error);
+            }
+        }
+        drop_handle();
+    }
+
+    /// Under the lock.
+    void Report() {
+        const u64 now = NowMs();
+        if (now - last_report_ms < REPORT_MS) {
+            return;
+        }
+        last_report_ms = now;
+        const DriveRest::Stats& s = rest.GetStats();
+        LOG_INFO(Frontend,
+                 "USB drive: {} small reads kept it awake ({} took {} ms or more, the longest {} ms); "
+                 "the game read from it {} times, {} of them after {} s without, and {} of those took "
+                 "{} ms or more (the longest {} ms)",
+                 s.touches, s.slow_touches, DriveRest::WAKING_MS, s.longest_touch_ms, s.reads,
+                 s.quiet_reads, DriveRest::QUIET_MS / 1000, s.slow_quiet_reads, DriveRest::WAKING_MS,
+                 s.longest_quiet_ms);
+    }
+
+    std::mutex mutex;
+    std::condition_variable_any wake;
+    std::map<std::wstring, File> files;
+    DriveRest rest{NowMs()};
+    u64 every_ms{};
+    u64 last_report_ms{NowMs()};
+    alignas(TOUCH_BYTES) std::array<u8, TOUCH_BYTES> sector{};
+    std::jthread worker; ///< last: stopped before the rest goes
+};
 
 /// Games on external storage (a USB hard drive) are read through this: blocks already read
 /// come from memory (77% of them in Metroid Prime Remastered), and with rom_readahead=1 a reader
@@ -1203,6 +1396,11 @@ public:
                     handle = INVALID_HANDLE_VALUE;
                 } else {
                     size = static_cast<size_t>(bytes.QuadPart);
+                    // Large game files only: a library scan opens many small ones.
+                    if (size >= (64ULL << 20)) {
+                        on_drive = true;
+                        DriveAwake::Instance().Opened(wide_path, size);
+                    }
                     disk_cached = size >= (64ULL << 20) && DiskCache() != nullptr;
                     if (disk_cached) {
                         // Its blocks from earlier runs, when it is the same file: path, size
@@ -1231,6 +1429,7 @@ public:
                  handle != INVALID_HANDLE_VALUE ? "FromApp" : "WinRT", size, this->path);
     }
     ~StorageGameFile() override {
+        if (on_drive) DriveAwake::Instance().Closed(wide_path);
         if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
         if (stream) { try { stream.Close(); } catch (...) {} }
     }
@@ -1316,6 +1515,7 @@ public:
                 bool read;
                 {
                     std::scoped_lock lock{mutex};
+                    const DriveAwake::GameRead from_drive{on_drive};
                     read = ReadAt(handle, bounce.data(), span, start);
                 }
                 if (read) {
@@ -1330,6 +1530,7 @@ public:
             }
         }
         std::scoped_lock lock{mutex}; // Serialize seek+read on this file, not the whole VFS.
+        const DriveAwake::GameRead from_drive{on_drive};
         size_t done = 0;
         try {
             if (handle != INVALID_HANDLE_VALUE) {
@@ -1397,6 +1598,7 @@ private:
     u32 cache_id{};
     bool learning{}; ///< reads go through the learned read-ahead (rom_learn)
     bool disk_cached{}; ///< reads go through the disk cache (rom_cache_mib)
+    bool on_drive{}; ///< a large file read straight from the drive (DriveAwake)
     mutable std::atomic<u64> last_end{~0ULL}; ///< end of the previous read, to spot in-order ones
     HANDLE handle{INVALID_HANDLE_VALUE};
     IRandomAccessStreamWithContentType stream{nullptr};
@@ -1579,6 +1781,10 @@ void ScanFolder(StorageFolder folder, const std::string& token, const std::wstri
     }
 }
 } // namespace
+
+void SetDriveAwake(std::uint32_t seconds) {
+    DriveAwake::Instance().Configure(std::min<u32>(seconds, 60));
+}
 
 void SetRomReadCache(bool enabled) {
     rom_cache_enabled.store(enabled, std::memory_order_relaxed);

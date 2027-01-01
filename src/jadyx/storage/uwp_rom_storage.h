@@ -50,6 +50,10 @@ void SetRomLearn(bool enabled);
 void SetRomDiskCacheMiB(std::uint32_t mib);
 /// rom_cache_keep=1: the disk cache stays from run to run. Before SetRomDiskCacheMiB.
 void SetRomDiskCacheKeep(bool keep);
+/// Reads 4 KiB from a game's USB drive after this many seconds without reads, so that it does not go
+/// to rest and the game's next read does not wait for it to wake up (boot.cfg "drive_awake_s=0-60";
+/// 0, the default, leaves it alone). The reads, and what its rests cost, are logged once a minute.
+void SetDriveAwake(std::uint32_t seconds);
 /// Drops the folders opened this scan, so the next lookups see a replugged or remounted drive.
 void ForgetOpenedFolders();
 /// Watches for USB drives connected while the app runs; idempotent.

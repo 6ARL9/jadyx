@@ -413,6 +413,7 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     SetRomReadAhead(config.rom_readahead);
     SetRomLearn(config.rom_learn);
     Common::StorageTrace::SetEnabled(config.rom_trace);
+    SetDriveAwake(config.drive_awake_s);
     SetRomDiskCacheKeep(config.rom_cache_keep);
     SetRomDiskCacheMiB(config.rom_cache_mib);
     Service::FileSystem::storage_read_pacing.store(config.read_pacing, std::memory_order_relaxed);

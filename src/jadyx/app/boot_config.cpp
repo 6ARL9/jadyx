@@ -1335,6 +1335,16 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                 }
                 continue;
             }
+            if (line.starts_with("drive_awake_s=")) {
+                config.drive_awake_s = std::min(
+                    static_cast<u32>(std::strtoul(line.c_str() + 14, nullptr, 10)), 60U);
+                WriteDiag("boot.cfg: " +
+                          (config.drive_awake_s != 0
+                               ? "the USB drive gets a small read after " +
+                                     std::to_string(config.drive_awake_s) + " s without any"
+                               : std::string{"the USB drive may go to rest"}));
+                continue;
+            }
             if (line == "rom_cache_keep=0" || line == "rom_cache_keep=1") {
                 config.rom_cache_keep = line.back() == '1';
                 WriteDiag(std::string{"boot.cfg: ROM disk cache kept from run to run "} +
