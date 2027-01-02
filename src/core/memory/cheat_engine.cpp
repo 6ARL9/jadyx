@@ -138,7 +138,8 @@ void StandardVmCallbacks::MemoryWriteUnsafe(VAddr address, const void* data, u64
         const bool read = process->GetMemory().ReadBlock(address, current, size);
         const bool code = IsCodeAddress(address);
         if (read && CheatRestore() && !code && vm != nullptr) {
-            values.Write(vm->CurrentCheat(), address, current, data, size);
+            values.Write(vm->CurrentCheat(), address, current, data, size,
+                         IsMainData(address), player_list);
         }
         if (read && std::memcmp(current, data, size) == 0 &&
             !cheat_write_same.load(std::memory_order_relaxed)) {
@@ -159,7 +160,12 @@ bool StandardVmCallbacks::IsCodeAddress(VAddr in) const {
     };
     // The code region holds the heap and alias regions on some layouts: those stay out.
     return (inside(metadata.main_nso_extents) || inside(metadata.aslr_extents)) &&
-           !inside(metadata.heap_extents) && !inside(metadata.alias_extents);
+           !inside(metadata.heap_extents) && !inside(metadata.alias_extents) && !IsMainData(in);
+}
+
+bool StandardVmCallbacks::IsMainData(VAddr in) const {
+    const auto& data = metadata.main_data_extents;
+    return in >= data.base && in < data.base + data.size;
 }
 
 CheatWrites::Result StandardVmCallbacks::RestoreWrites() {
@@ -322,7 +328,14 @@ void CheatEngine::Initialize() {
     is_pending_reload.exchange(true);
 }
 
-void CheatEngine::SetMainMemoryParameters(VAddr main_region_begin, u64 main_region_size) {
+void CheatEngine::SetMainMemoryParameters(VAddr main_region_begin, u64 main_region_size,
+                                          u64 main_data_offset) {
+    // The money of Bayonetta 3 is here, and a saved game loaded with the cheat on replaces it: a
+    // value of the game's, as those in its heap, and not bytes of its code.
+    metadata.main_data_extents = {
+        .base = main_region_begin + main_data_offset,
+        .size = main_region_size - (std::min)(main_region_size, main_data_offset),
+    };
     metadata.main_nso_extents = {
         .base = main_region_begin,
         .size = main_region_size,
@@ -334,6 +347,7 @@ void CheatEngine::Reload(std::vector<CheatEntry> reload_cheats) {
         std::scoped_lock lock{cheats_mutex};
         cheats = std::move(reload_cheats);
     }
+    player_changed_list.store(true);
     is_pending_reload.store(true);
 }
 
@@ -357,6 +371,7 @@ void CheatEngine::FrameCallback(std::chrono::nanoseconds ns_late) {
                      result.restored, result.runs, result.changed,
                      result.overflowed ? "; some writes were past the limit and stay" : "");
         }
+        callbacks->SetPlayerList(player_changed_list.load());
         std::scoped_lock lock{cheats_mutex};
         if (const CheatValues::Result result = callbacks->TurnOffAllBut(cheats);
             result.restored != 0 || result.left != 0) {

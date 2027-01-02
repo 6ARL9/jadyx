@@ -32,8 +32,11 @@ public:
 
     /// A cheat is about to write size bytes (8 at most) at address, where current is now. Called
     /// for the writes that change nothing too.
+    /// in_data: in the program's own data, which is there from the start. A zero found there is the
+    /// game's own once the player has changed the list (player): with the list of the boot it most
+    /// likely waits for a saved game. One the game puts there itself always is.
     void Write(std::uint64_t cheat, std::uint64_t address, const std::uint8_t* current,
-               const void* data, std::size_t size) {
+               const void* data, std::size_t size, bool in_data = false, bool player = false) {
         if (size == 0 || size > 8) {
             return;
         }
@@ -45,7 +48,11 @@ public:
             run_address = address;
             run_size = 0;
         }
-        Value value{.cheat = cheat, .tick = tick, .size = static_cast<std::uint8_t>(size)};
+        Value value{.cheat = cheat,
+                    .tick = tick,
+                    .size = static_cast<std::uint8_t>(size),
+                    .in_data = in_data,
+                    .sure = in_data && player};
         std::memcpy(value.original.data(), current, size);
         std::memcpy(value.written.data(), data, size);
         run.push_back(value);
@@ -134,6 +141,8 @@ private:
         std::uint64_t cheat{};
         std::uint32_t tick{};
         std::uint8_t size{};
+        bool in_data{};
+        bool sure{}; ///< original is the game's own even when it is zero
         bool text{};
         std::array<std::uint8_t, 8> original{}; ///< in a run not flushed yet: what is there now
         std::array<std::uint8_t, 8> written{};
@@ -180,7 +189,7 @@ private:
         const std::uint64_t written = Integer(value.written, 0, value.size);
         // Nothing, where the cheat put an amount: most likely the game had yet to fill it in, and
         // taking it back would leave no health at all. A switch (0 to 1) does go back.
-        if (original == 0 && written > 1) {
+        if (original == 0 && written > 1 && !value.sure) {
             return false;
         }
         return tick - value.tick <= LIVE_TICKS && Near(now, value.written, value.size);
@@ -217,6 +226,7 @@ private:
                 Value& old = it->second;
                 if (text ? by_the_game : !Near(value.original, old.written, value.size)) {
                     old.original = value.original;
+                    old.sure = value.in_data;
                 }
                 old.written = value.written;
                 old.cheat = value.cheat;

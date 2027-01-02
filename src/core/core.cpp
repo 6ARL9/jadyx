@@ -542,6 +542,7 @@ struct System::Impl {
     std::array<u8, 0x20> build_id{};
     u64 main_region_begin{};
     u64 main_region_size{};
+    u64 main_data_offset{};
 
     std::string current_application_filepath;
 
@@ -836,9 +837,10 @@ FileSys::VirtualFilesystem System::GetFilesystem() const {
 
 void System::RegisterCheatList(const std::vector<Memory::CheatEntry>& list,
                                const std::array<u8, 32>& build_id, u64 main_region_begin,
-                               u64 main_region_size) {
+                               u64 main_region_size, u64 main_data_offset) {
     impl->cheat_engine.emplace(*this, list, build_id);
-    impl->cheat_engine->SetMainMemoryParameters(main_region_begin, main_region_size);
+    impl->cheat_engine->SetMainMemoryParameters(main_region_begin, main_region_size,
+                                                main_data_offset);
 }
 
 Memory::CheatEngine* System::GetCheatEngine() {
@@ -847,7 +849,8 @@ Memory::CheatEngine* System::GetCheatEngine() {
 
 Memory::CheatEngine& System::EnsureCheatEngine() {
     if (!impl->cheat_engine) {
-        RegisterCheatList({}, impl->build_id, impl->main_region_begin, impl->main_region_size);
+        RegisterCheatList({}, impl->build_id, impl->main_region_begin, impl->main_region_size,
+                          impl->main_data_offset);
         impl->cheat_engine->Initialize();
     }
     return *impl->cheat_engine;
@@ -954,9 +957,10 @@ const System::CurrentBuildProcessID& System::GetApplicationProcessBuildID() cons
     return impl->build_id;
 }
 
-void System::SetApplicationProcessMainRegion(u64 begin, u64 size) {
+void System::SetApplicationProcessMainRegion(u64 begin, u64 size, u64 data_offset) {
     impl->main_region_begin = begin;
     impl->main_region_size = size;
+    impl->main_data_offset = data_offset;
 }
 
 Service::SM::ServiceManager& System::ServiceManager() {

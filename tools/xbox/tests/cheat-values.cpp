@@ -45,6 +45,12 @@ struct Game {
         values.Write(cheat, address, reinterpret_cast<const u8*>(&now), &value, sizeof(T));
         Set(address, value);
     }
+    /// The same in the program's own data, with the list of the boot or with one of the player's.
+    void CheatData(u64 cheat, u64 address, u32 value, bool player) {
+        const u32 now = Get<u32>(address);
+        values.Write(cheat, address, reinterpret_cast<const u8*>(&now), &value, sizeof(u32), true, player);
+        Set(address, value);
+    }
     /// "Current Weapon to ...": the name of an item, four letters at a time.
     void CheatText(u64 cheat, u64 address, const std::string& text, size_t size) {
         for (size_t i = 0; i < size; i += 4) {
@@ -196,6 +202,36 @@ void NotReachedAnyMore() {
     assert(g.Get<u32>(0x100) == 999 && g.Get<u32>(0x200) == 9);
 }
 
+/// The halos of Bayonetta 3: in the program's data, zero until a saved game is loaded.
+void MoneyInTheProgramsData() {
+    constexpr u32 most = 9999999;
+    const auto run = [](u32 saved, bool loaded, bool from_boot, u32 earned) {
+        Game g;
+        const auto ticks = [&](bool player) {
+            for (int i = 0; i < 20; ++i) {
+                g.CheatData(1, 0x100, most, player);
+                g.values.EndTick();
+            }
+        };
+        g.Set<u32>(0x100, 0);
+        if (from_boot) ticks(false);
+        if (loaded) g.Set<u32>(0x100, saved);
+        ticks(!from_boot);
+        g.Set<u32>(0x100, g.Get<u32>(0x100) + earned);
+        ticks(!from_boot);
+        g.TurnOff({});
+        return g.Get<u32>(0x100);
+    };
+    for (const u32 earned : {0u, 350u}) {
+        assert(run(1234, true, true, earned) == 1234);  // on from the boot, then a saved game
+        assert(run(1234, true, false, earned) == 1234); // turned on while playing
+        assert(run(0, true, true, earned) == 0);        // a saved game without any
+        assert(run(0, true, false, earned) == 0);
+        assert(run(most, true, true, earned) == most);  // saved with the cheat on: stays
+        assert(run(0, false, true, earned) == most);    // never seen without it: nothing to go back to
+    }
+}
+
 void Kinds() {
     const auto near = [](auto now, auto written) {
         std::array<u8, 8> a{}, b{};
@@ -227,6 +263,7 @@ int main() {
     WeaponInHand();
     TwoOnOnePlace();
     NotReachedAnyMore();
+    MoneyInTheProgramsData();
     Kinds();
     std::cout << "cheat-values: PASS\n";
 }

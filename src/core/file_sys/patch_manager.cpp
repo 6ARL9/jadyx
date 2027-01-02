@@ -34,6 +34,7 @@
 #include "core/hle/service/set/settings_server.h"
 #include "core/loader/loader.h"
 #include "core/loader/nso.h"
+#include "core/memory/cheat_builds.h"
 #include "core/memory/cheat_text.h"
 
 namespace FileSys {
@@ -547,6 +548,12 @@ std::vector<CheatFile> ReadCheatFiles(const VirtualDir& title_load_dir,
         }
         if (file != nullptr) {
             out.push_back(ReadCheatFile(mod_dir->GetName(), file, cheats_dir, "toggles.txt", "values.txt"));
+            if (const auto removed =
+                    Core::Memory::RemoveMisplacedCheats(build_id, out.back().cheats);
+                removed != 0) {
+                LOG_INFO(Loader, "{} cheats left out: their addresses are of another version of the game",
+                         removed);
+            }
         }
     }
     // Uncareless user-friendly loading of patches (must start with 'cheat_')

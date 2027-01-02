@@ -15,6 +15,7 @@
 #include <string>
 
 #include "jadyx/cheats/cheat_catalog.h"
+#include "jadyx/cheats/cheat_names.h"
 #include "jadyx/cheats/cheat_number.h"
 #include "jadyx/memory_edit/jme_page.h"
 #include "jadyx/storage/utf8.h"
@@ -274,7 +275,7 @@ inline bool SelectedHasNumbers(const CheatsPage& page, const CheatCatalog& catal
 
 /// A row's name, with the numbers the player changed after it ("Inf. Halos · 99 999 999").
 inline std::wstring CheatRowLabel(const CheatCatalog& catalog, CheatRef ref) {
-    std::wstring label = Utf8ToUtf16(catalog.Name(ref));
+    std::wstring label = Utf8ToUtf16(ShownName(catalog.Name(ref)));
     if (!catalog.Edited(ref)) return label;
     bool first = true;
     for (const auto& number : catalog.Numbers(ref)) {

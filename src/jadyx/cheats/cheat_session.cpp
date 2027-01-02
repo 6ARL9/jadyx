@@ -12,6 +12,8 @@
 #include "common/logging.h"
 #include "jadyx/cheats/cheat_db.h"
 #include "jadyx/cheats/cheat_fetcher.h"
+#include "jadyx/cheats/cheat_names.h"
+#include "jadyx/i18n/localization.h"
 
 namespace Jadyx::Cheats {
 
@@ -96,6 +98,7 @@ CheatSession::~CheatSession() {
 }
 
 void CheatSession::Start(bool online) {
+    spanish_names.store(I18n::CurrentUiLanguage().tag.starts_with(L"es"), std::memory_order_relaxed);
     if (shared) shared->stop = true;
     shared = std::make_shared<Shared>();
     std::thread(Run, shared, game, title_dir, online).detach();

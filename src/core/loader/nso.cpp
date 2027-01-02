@@ -523,15 +523,18 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
 
     // Apply cheats if they exist and the program has a valid title ID
     if (pm) {
+        // Where the code and the constants end and what the program writes begins.
+        const u64 data_offset = module_start + nso_header.segments[2].location;
         // TODO(Maufeat): Check if there is a better way to check
         if (name == "main") {
             system.SetApplicationProcessBuildID(nso_header.build_id);
-            system.SetApplicationProcessMainRegion(load_base, image_size);
+            system.SetApplicationProcessMainRegion(load_base, image_size, data_offset);
         }
 
         const auto cheats = pm->CreateCheatList(nso_header.build_id);
         if (!cheats.empty()) {
-            system.RegisterCheatList(cheats, nso_header.build_id, load_base, image_size);
+            system.RegisterCheatList(cheats, nso_header.build_id, load_base, image_size,
+                                     data_offset);
         }
     }
 

@@ -4,8 +4,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include "core/loader/run_speed.h"
+#include "core/memory/cheat_builds.h"
 #include "jadyx/cheats/cheat_catalog.h"
 #include "jadyx/cheats/cheat_db.h"
+#include "jadyx/cheats/cheat_names.h"
 
 int main() {
     using namespace Jadyx::Cheats;
@@ -116,6 +118,35 @@ int main() {
             const auto& words = own[index].definition.opcodes;
             check(((u64{words[0]} & 0xFF) << 32 | words[1]) == Loader::RunSpeed::SWITCH &&
                   words[0] >> 8 == 0x040000);
+        }
+        // Bayonetta 3 1.2.0: the database repeats the cheats of 1.1.0 for it. They go, and ours are
+        // at this build's addresses.
+        {
+            const std::array<std::uint8_t, 32> build{0xB4, 0x7C, 0xC7, 0x9B, 0x88, 0xB7, 0x09, 0x1E, 0xA5};
+            std::string text = "[#06. 99999999 Seeds]\n040E0000 04E50834 05F5E0FF\n\n"
+                               "[#08. 999999 Halos]\n040E0000 04E54830 000F423F\n" // put right one day
+                               "[#3 Inf HP]\n040B0000 00447990 1E20C500\n";
+            const std::size_t theirs = 3;
+            text += OwnCheats("01004A4010FEA000", "B47CC79B88B7091E");
+            auto list = Core::Memory::TextCheatParser{}.Parse(text);
+            check(list.size() == 1 + theirs + 7);
+            const std::array<std::uint8_t, 32> other{0xA6, 0x81, 0x26};
+            check(Core::Memory::RemoveMisplacedCheats(other, list) == 0 && list.size() == 1 + theirs + 7);
+            check(Core::Memory::RemoveMisplacedCheats(build, list) == 1 && list.size() == theirs + 7);
+            check(Core::Memory::CheatName(list[1]) == "#08. 999999 Halos");
+            const auto& halos = list[theirs];
+            check(Core::Memory::CheatName(halos) == "Halos al m\xC3\xA1ximo (9.999.999)");
+            const auto numbers = Core::Memory::CheatNumbers(halos);
+            check(numbers.size() == 1 && numbers[0].value == 9999999 && numbers[0].width == 4);
+            for (std::size_t i = theirs; i < list.size(); ++i) {
+                const auto& words = list[i].definition.opcodes;
+                check(list[i].definition.num_opcodes % 3 == 0 && words[0] == 0x04000000);
+                // No instruction is offered as a number to change.
+                check((words[1] < 0x01323400) == Core::Memory::CheatNumbers(list[i]).empty());
+            }
+            check(ShownName("#3 Inf HP") == "#3 Inf HP");
+            spanish_names = true;
+            check(ShownName("#3 Inf HP") == "#3 Vida infinita" && ShownName("Otro") == "Otro");
         }
         check(!ParseCheatDbTitle(R"({"55EE1A69145DE04E": {"[A]": 5}})", "55EE1A69145DE04E"));
         check(!ParseCheatDbTitle(R"({"55EE1A69145DE04E": {"[A]": "x"})", "55EE1A69145DE04E"));

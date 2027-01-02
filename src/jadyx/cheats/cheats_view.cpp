@@ -37,7 +37,7 @@ ValueEditorText DescribeValueEditor(const CheatCatalog& catalog, const CheatValu
     const auto numbers = catalog.Numbers(editor.cheat);
     const auto& number = numbers[editor.number];
     const std::uint64_t current = catalog.Value(editor.cheat, number);
-    out.cheat = Utf8ToUtf16(catalog.Name(editor.cheat));
+    out.cheat = Utf8ToUtf16(ShownName(catalog.Name(editor.cheat)));
     out.numbers = numbers.size();
     out.typed = !editor.text.empty();
     out.field = out.typed ? GroupDigits(editor.text) + L"_" : FormatCheatNumber(current, number);

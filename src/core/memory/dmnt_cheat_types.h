@@ -16,6 +16,7 @@ struct CheatProcessMetadata {
     u64 process_id{};
     u64 title_id{};
     MemoryRegionExtents main_nso_extents{};
+    MemoryRegionExtents main_data_extents{}; ///< the part of it the game writes: .data and .bss
     MemoryRegionExtents heap_extents{};
     MemoryRegionExtents alias_extents{};
     MemoryRegionExtents aslr_extents{};

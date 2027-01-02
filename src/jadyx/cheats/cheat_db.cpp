@@ -199,6 +199,25 @@ std::string_view OwnCheats(std::string_view title_id, std::string_view build_id)
                "\n[Velocidad del personaje al 75 % (activa solo una)]\n040000FF 00001000 0000004B\n"
                "\n[Velocidad del personaje al 62 % (activa solo una)]\n040000FF 00001000 0000003E\n";
     }
+    // Bayonetta 3 1.2.0. The money is the database's three cheats of 1.1.0 at 0x4000 more, which is
+    // where Az91's of this build (gbatemp.net) has it; the items and the last skills are his. The
+    // deaths move with the rest of that data, and the skills' resources are counted 0x80 after the
+    // materials, by the same code: these two are ours, still to be seen working.
+    if (title_id == "01004A4010FEA000" && build_id == "B47CC79B88B7091E") {
+        return "\n[Halos al máximo (9.999.999)]\n04000000 04E54830 0098967F\n"
+               "\n[Semillas al máximo (9.999.999)]\n04000000 04E54834 0098967F\n"
+               "\n[Orbes al máximo (9.999.999)]\n04000000 04E54838 0098967F\n"
+               "\n[Recursos de habilidades: no bajan]\n04000000 007162EC D503201F\n"
+               "\n[Objetos: quedan en 99 al usarlos]\n04000000 00716180 52800C6B\n"
+               "04000000 00715E0C 52800C6A\n"
+               "\n[Últimas habilidades desbloqueadas]\n04000000 04E55F2C 00000063\n"
+               "04000000 04E55F30 00000063\n04000000 04E55F34 00000063\n"
+               "04000000 04E55F38 00000063\n04000000 04E55F3C 00000063\n"
+               "04000000 04E55F44 00000063\n04000000 04E55F48 00000063\n"
+               "04000000 04E55F4C 00000063\n04000000 04E55F50 00000063\n"
+               "04000000 04E55F54 00000063\n04000000 04E55F58 00000063\n"
+               "\n[Contador de muertes en 0]\n04000000 04E565DC 00000000\n";
+    }
     return {};
 }
 

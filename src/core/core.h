@@ -344,7 +344,7 @@ public:
 
     void RegisterCheatList(const std::vector<Memory::CheatEntry>& list,
                            const std::array<u8, 0x20>& build_id, u64 main_region_begin,
-                           u64 main_region_size);
+                           u64 main_region_size, u64 main_data_offset);
 
     /// The application's cheat engine, or nullptr when it booted without cheats.
     [[nodiscard]] Memory::CheatEngine* GetCheatEngine();
@@ -400,7 +400,7 @@ public:
     [[nodiscard]] const CurrentBuildProcessID& GetApplicationProcessBuildID() const;
 
     /// Where the application's main module was loaded, for a cheat engine created later.
-    void SetApplicationProcessMainRegion(u64 begin, u64 size);
+    void SetApplicationProcessMainRegion(u64 begin, u64 size, u64 data_offset);
 
     /// Register a host thread as an emulated CPU Core.
     void RegisterCoreThread(std::size_t id);

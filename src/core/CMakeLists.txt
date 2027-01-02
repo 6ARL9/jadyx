@@ -1198,6 +1198,7 @@ add_library(core STATIC
     memory.h
     memory/cheat_engine.cpp
     memory/cheat_engine.h
+    memory/cheat_builds.h
     memory/cheat_values.h
     memory/cheat_text.cpp
     memory/cheat_text.h

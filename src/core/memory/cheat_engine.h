@@ -143,6 +143,11 @@ public:
     /// The list the VM runs next: what the cheats not in it wrote into the heap goes back.
     CheatValues::Result TurnOffAllBut(const std::vector<CheatEntry>& next);
 
+    /// The list that runs from now on is one the player made in the running game.
+    void SetPlayerList(bool from_player) {
+        player_list = from_player;
+    }
+
     /// The VM whose callbacks these are: it knows which cheat is writing.
     void SetVm(const DmntCheatVm& vm_) {
         vm = &vm_;
@@ -157,6 +162,7 @@ private:
     bool IsAddressInRange(VAddr address) const;
     /// The game's code: its main module and the code region the others are in.
     bool IsCodeAddress(VAddr address) const;
+    bool IsMainData(VAddr address) const;
 
     Kernel::KProcess* GetProcess() const;
 
@@ -165,6 +171,7 @@ private:
     CheatWrites& writes;
     CheatValues values;
     const DmntCheatVm* vm{};
+    bool player_list{}; ///< the list running is one the player made, not the one of the boot
     std::optional<u64> run_speed_cheat; ///< the one whose speed counts, until the list changes
     mutable Kernel::KProcess* cached_process{};
     mutable u64 cached_process_id{};
@@ -178,7 +185,9 @@ public:
     ~CheatEngine();
 
     void Initialize();
-    void SetMainMemoryParameters(VAddr main_region_begin, u64 main_region_size);
+    /// main_data_offset: where the program's data begins, after its code and constants.
+    void SetMainMemoryParameters(VAddr main_region_begin, u64 main_region_size,
+                                 u64 main_data_offset);
 
     /// Replaces the cheat list; the VM loads it on its next tick. Safe from any thread.
     void Reload(std::vector<CheatEntry> reload_cheats);
@@ -194,6 +203,7 @@ private:
     std::mutex cheats_mutex; ///< Guards `cheats` between Reload and the timing thread.
     std::vector<CheatEntry> cheats;
     std::atomic_bool is_pending_reload{false};
+    std::atomic_bool player_changed_list{false}; ///< in the running game, so past its start
 
     std::shared_ptr<Core::Timing::EventType> event;
     Core::Timing::CoreTiming& core_timing;
