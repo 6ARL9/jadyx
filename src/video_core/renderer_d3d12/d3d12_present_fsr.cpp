@@ -8,9 +8,11 @@
 #include <utility>
 
 #include "common/logging.h"
+#include "video_core/host_shaders/d3d12_fsr_rcas_grain_frag_spv.h"
 #include "video_core/host_shaders/vulkan_fidelityfx_fsr_easu_fp32_frag_spv.h"
 #include "video_core/host_shaders/vulkan_fidelityfx_fsr_rcas_fp32_frag_spv.h"
 #include "video_core/host_shaders/vulkan_fidelityfx_fsr_vert_spv.h"
+#include "video_core/present_diag.h"
 #include "video_core/renderer_d3d12/d3d12_command_stream.h"
 #include "video_core/renderer_d3d12/d3d12_descriptor_heap.h"
 #include "video_core/renderer_d3d12/d3d12_present_fsr.h"
@@ -101,9 +103,14 @@ void PresentFsr::CreatePipelines() {
         {VULKAN_FIDELITYFX_FSR_VERT_SPV, DXIL_SPIRV_SHADER_VERTEX},
         {VULKAN_FIDELITYFX_FSR_EASU_FP32_FRAG_SPV, DXIL_SPIRV_SHADER_FRAGMENT},
     }};
+    // A picture whose gradients were made smooth holds more than the 8 bits of the screen.
+    const bool grain = VideoCommon::PresentDiag::picture_smooth.load(std::memory_order_relaxed);
+    const std::span<const u32> rcas_code =
+        grain ? std::span<const u32>{D3D12_FSR_RCAS_GRAIN_FRAG_SPV}
+              : std::span<const u32>{VULKAN_FIDELITYFX_FSR_RCAS_FP32_FRAG_SPV};
     const std::array<ShaderCompiler::PipelineStage, 2> rcas_stages{{
         {VULKAN_FIDELITYFX_FSR_VERT_SPV, DXIL_SPIRV_SHADER_VERTEX},
-        {VULKAN_FIDELITYFX_FSR_RCAS_FP32_FRAG_SPV, DXIL_SPIRV_SHADER_FRAGMENT},
+        {rcas_code, DXIL_SPIRV_SHADER_FRAGMENT},
     }};
     const auto easu = shader_compiler.CompilePipeline(easu_stages, options);
     const auto rcas = shader_compiler.CompilePipeline(rcas_stages, options);
@@ -163,8 +170,9 @@ void PresentFsr::CreatePipelines() {
                                    Swapchain::FORMAT, "CreateGraphicsPipelineState (FSR RCAS)");
     LOG_INFO(Render,
              "D3D12: FSR 1 ready (EASU + RCAS, 32-bit, from translated SPIR-V; EASU PS {} bytes, "
-             "RCAS PS {} bytes{})",
-             easu[1].dxil.size(), rcas[1].dxil.size(), runtime_data ? ", runtime data" : "");
+             "RCAS PS {} bytes{}{})",
+             easu[1].dxil.size(), rcas[1].dxil.size(), runtime_data ? ", runtime data" : "",
+             grain ? ", a grain under one level of 255" : "");
 }
 
 bool PresentFsr::PrepareTarget(const Fsr::Plan& plan) {

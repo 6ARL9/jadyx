@@ -56,6 +56,7 @@ const uint STAGE_KEEP = 4u;
 
 const uint HAS_BEFORE = 1u;
 const uint RESET = 2u;
+const uint SMOOTH = 8u;     // soft gradients without the steps the game's formats leave in them
 const uint ONE_SAMPLE = 4u; // one texel of each 8x8 in the sums instead of four: a large picture
 
 // What MEASURE adds up, zeroed by SETTLE.
@@ -516,9 +517,72 @@ vec3 Picture(ivec2 texel) {
     return texelFetch(after_layer, texel, 0).rgb;
 }
 
+/// The most two texels of one soft gradient differ by. A game that puts its picture together in
+/// R11G11B10F leaves 6 bits of a colour below each power of two, and 5 of blue: in the 8 bits of the
+/// picture, 2 of 255 from a quarter up and 4 from a half.
+float Step(float value, float fraction) {
+    return 1.25 * max(exp2(floor(log2(max(value, 1.0 / 255.0)))) * fraction, 1.0 / 255.0);
+}
+
+uint Scramble(uint x, uint y, uint turn) {
+    uint value = (x * 1597334677u) ^ (y * 3812015801u) ^ (turn * 2654435769u);
+    value = (value ^ (value >> 15u)) * 2246822519u;
+    value = (value ^ (value >> 13u)) * 3266489917u;
+    return value ^ (value >> 16u);
+}
+
+vec3 Around(bool before, ivec2 texel, int x, int y) {
+    const ivec2 place = ivec2(clamp(texel.x + x, 0, int(width) - 1),
+                              clamp(texel.y + y, 0, int(height) - 1));
+    if (before) {
+        return texelFetch(before_layer, place, 0).rgb;
+    }
+    return texelFetch(after_layer, place, 0).rgb;
+}
+
+float Spread(float center, float a, float b, float c, float d) {
+    return max(max(abs(a - center), abs(b - center)), max(abs(c - center), abs(d - center)));
+}
+
+/// The picture with its soft gradients smooth again: where four texels around this one, as far on
+/// each side, are all within a step of it, their mean stands in for it. Anything with more to it
+/// (an edge, a texture, a star) stays as it is. The same places every time: nothing moves in a
+/// still picture.
+vec3 Smoothed(ivec2 texel) {
+    const bool before = words[USE_BEFORE] != 0u;
+    const vec3 center = Around(before, texel, 0, 0);
+    const float most_r = Step(center.r, 1.0 / 64.0);
+    const float most_g = Step(center.g, 1.0 / 64.0);
+    const float most_b = Step(center.b, 1.0 / 32.0);
+    vec3 color = center;
+    for (uint turn = 0u; turn < 3u; ++turn) {
+        const int reach = 14 + 15 * int(turn);
+        const uint value = Scramble(uint(texel.x), uint(texel.y), turn + 1u);
+        const int x = (int(value & 0xFFFFu) * (2 * reach + 1)) / 65536 - reach;
+        const int y = (int(value >> 16u) * (2 * reach + 1)) / 65536 - reach;
+        const vec3 a = Around(before, texel, x, y);
+        const vec3 b = Around(before, texel, -x, -y);
+        const vec3 c = Around(before, texel, y, -x);
+        const vec3 d = Around(before, texel, -y, x);
+        const vec3 average = (a + b + c + d) * 0.25;
+        const float part = 1.0 / float(turn + 1u);
+        if (Spread(center.r, a.r, b.r, c.r, d.r) <= most_r) {
+            color.r += (average.r - color.r) * part;
+        }
+        if (Spread(center.g, a.g, b.g, c.g, d.g) <= most_g) {
+            color.g += (average.g - color.g) * part;
+        }
+        if (Spread(center.b, a.b, b.b, c.b, d.b) <= most_b) {
+            color.b += (average.b - color.b) * part;
+        }
+    }
+    return color;
+}
+
 void Show(ivec2 texel) {
     const uint mode = words[MODE];
-    vec3 color = mode == HELD ? vec3(0.0) : Picture(texel);
+    const bool soft = (flags & SMOOTH) != 0u && (mode == LIVE || mode == RELEASED);
+    vec3 color = mode == HELD ? vec3(0.0) : soft ? Smoothed(texel) : Picture(texel);
     if (mode == LIVE) {
         color = (color - vec3(Read(DIM_OFFSET) / 255.0)) * Read(GAIN);
     } else if (mode != RELEASED) {

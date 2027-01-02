@@ -47,6 +47,7 @@ constexpr u32 STAGE_KEEP = 4;
 constexpr u32 HAS_BEFORE = 1;
 constexpr u32 RESET = 2;
 constexpr u32 ONE_SAMPLE = 4;
+constexpr u32 SMOOTH = 8;
 constexpr u32 GROUP_SIZE = 8;
 constexpr u32 STATE_WORDS = 64;
 constexpr u32 RESULT_WORDS = 52; // STATE_END
@@ -68,6 +69,8 @@ static_assert(RESULT_WORDS * sizeof(u32) <= RESULT_BYTES && STATE_BYTES <= RESUL
 constexpr D3D12_RESOURCE_STATES READ_STATE = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
                                              D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 constexpr DXGI_FORMAT SHOWN_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM;
+/// What is shown when its gradients are made smooth: with values between two of the picture's.
+constexpr DXGI_FORMAT SMOOTH_FORMAT = DXGI_FORMAT_R10G10B10A2_UNORM;
 /// Larger pictures add up one texel of each 8x8 instead of four: the sums are 32 bits.
 constexpr u64 MOST_SAMPLED_TEXELS = 1280 * 720 + 1280 * 16;
 constexpr u32 MAX_SIDE = 4096;
@@ -241,6 +244,7 @@ D3D12_CPU_DESCRIPTOR_HANDLE PictureKeeper::Present(const Picture& picture) {
                 : VSYNC_MS;
         const u32 flags =
             (has_before ? HAS_BEFORE : 0) | (reset ? RESET : 0) |
+            (shown[0].format == SMOOTH_FORMAT ? SMOOTH : 0) |
             (static_cast<u64>(picture.width) * picture.height > MOST_SAMPLED_TEXELS ? ONE_SAMPLE : 0);
         const D3D12_CPU_DESCRIPTOR_HANDLE before = has_before ? screen.before.srv : null_srv;
         const float ms = static_cast<float>(elapsed);
@@ -371,11 +375,14 @@ void PictureKeeper::CreatePipeline() {
              "D3D12: no black between scenes: the last picture stays for up to {} s, at {}% of its "
              "brightness, under what is lit in up to {}% of a black one; the next scene comes over "
              "it in up to {} ms (at 0% the game's own fades are shown, and only a sudden black is "
-             "covered)",
+             "covered); soft gradients {}",
              VideoCommon::PresentDiag::picture_keep_s.load(std::memory_order_relaxed),
              VideoCommon::PresentDiag::picture_keep_level.load(std::memory_order_relaxed),
              VideoCommon::PresentDiag::picture_keep_sparse.load(std::memory_order_relaxed),
-             VideoCommon::PresentDiag::picture_keep_change_ms.load(std::memory_order_relaxed));
+             VideoCommon::PresentDiag::picture_keep_change_ms.load(std::memory_order_relaxed),
+             VideoCommon::PresentDiag::picture_smooth.load(std::memory_order_relaxed)
+                 ? "made smooth"
+                 : "as the game leaves them");
 }
 
 bool PictureKeeper::EnsureTextures(u32 width, u32 height) {
@@ -388,8 +395,11 @@ bool PictureKeeper::EnsureTextures(u32 width, u32 height) {
         failed = true;
         return false;
     }
-    CreateTexture(shown[0], width, height, SHOWN_FORMAT, SHOWN_FORMAT, true, L"Picture shown 0");
-    CreateTexture(shown[1], width, height, SHOWN_FORMAT, SHOWN_FORMAT, true, L"Picture shown 1");
+    const DXGI_FORMAT format =
+        VideoCommon::PresentDiag::picture_smooth.load(std::memory_order_relaxed) ? SMOOTH_FORMAT
+                                                                                 : SHOWN_FORMAT;
+    CreateTexture(shown[0], width, height, format, format, true, L"Picture shown 0");
+    CreateTexture(shown[1], width, height, format, format, true, L"Picture shown 1");
     CreateTexture(kept, width, height, SHOWN_FORMAT, SHOWN_FORMAT, true, L"Picture kept");
     CreateTexture(leaving, width, height, SHOWN_FORMAT, SHOWN_FORMAT, true, L"Picture leaving");
     reset = true;

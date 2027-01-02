@@ -66,6 +66,10 @@ inline std::atomic<u32> picture_keep_sparse{10};
 inline std::atomic<u32> picture_keep_level{65};
 /// "picture_keep_change_ms=": longest time the next scene takes to come over the last one.
 inline std::atomic<u32> picture_keep_change_ms{900};
+/// boot.cfg "picture_smooth=1": soft gradients without the steps the game's own formats leave in
+/// them, and a grain of less than one level of 255 at the end so that the screen shows none either.
+/// Needs picture_keep.
+inline std::atomic<bool> picture_smooth{false};
 /// Pictures with something to see the game showed since the run began, while picture_keep is on:
 /// the launch screen stays until there is one.
 inline std::atomic<u64> lit_pictures{0};

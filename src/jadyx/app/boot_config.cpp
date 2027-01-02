@@ -1352,6 +1352,12 @@ void ParseBootConfigFile(const std::string& install_path, BootConfig& config, u6
                           (config.picture_keep ? "on" : "off"));
                 continue;
             }
+            if (line == "picture_smooth=0" || line == "picture_smooth=1") {
+                config.picture_smooth = line.back() == '1';
+                WriteDiag(std::string{"boot.cfg: soft gradients made smooth "} +
+                          (config.picture_smooth ? "on" : "off"));
+                continue;
+            }
             if (line.starts_with("picture_keep_s=") || line.starts_with("picture_keep_sparse=")) {
                 const bool seconds = line.starts_with("picture_keep_s=");
                 const unsigned long parsed =

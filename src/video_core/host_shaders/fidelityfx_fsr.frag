@@ -38,7 +38,17 @@ layout(set=0,binding=0) uniform sampler2D InputTexture;
 // FSR_LINEAR_COLOR: the image holds linear light, and both passes want values spaced closer to how
 // they look (ffx_fsr1.h asks for gamma 2.0 at least). EASU works on square roots and leaves them in
 // its target; RCAS reads those and writes linear light again.
-#ifdef FSR_LINEAR_COLOR
+// FSR_GRAIN: less than half a level of 255 is added or taken, the same in a pixel every time, so
+// that a soft gradient gets no steps when the 8 bits of the screen round it. What is on a level
+// already stays there.
+#ifdef FSR_GRAIN
+float Grain() {
+    const float place = dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715));
+    return (fract(52.9829189 * fract(place)) - 0.5) * (0.98 / 255.0);
+}
+    #define FSR_FROM_IMAGE(color) (color)
+    #define FSR_TO_IMAGE(color) vec4((color).rgb + vec3(Grain()), (color).a)
+#elif defined(FSR_LINEAR_COLOR)
     #define FSR_FROM_IMAGE(color) sqrt(color)
     #define FSR_TO_IMAGE(color) vec4((color).rgb * (color).rgb, (color).a)
 #else

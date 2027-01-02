@@ -609,6 +609,8 @@ void ApplyBootConfig(const BootConfig& config, const BootSurface& surface, bool 
     VideoCommon::PresentDiag::present_hold.store(config.present_hold, std::memory_order_relaxed);
     VideoCommon::PresentDiag::black_watch.store(config.black_watch, std::memory_order_relaxed);
     VideoCommon::PresentDiag::picture_keep.store(config.picture_keep, std::memory_order_relaxed);
+    VideoCommon::PresentDiag::picture_smooth.store(config.picture_smooth && config.picture_keep,
+                                                   std::memory_order_relaxed);
     VideoCommon::PresentDiag::picture_keep_s.store(config.picture_keep_s,
                                                    std::memory_order_relaxed);
     VideoCommon::PresentDiag::picture_keep_sparse.store(config.picture_keep_sparse,

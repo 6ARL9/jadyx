@@ -309,6 +309,9 @@ struct BootConfig {
     /// longest the next scene takes to come over the last ("picture_keep_change_ms=0-3000").
     u32 picture_keep_level{65};
     u32 picture_keep_change_ms{900};
+    /// Soft gradients without the steps of the game's formats ("picture_smooth=1"); needs
+    /// picture_keep.
+    bool picture_smooth{};
     /// "rom_cache_keep=1": that cache and its index stay from run to run (SetRomDiskCacheKeep).
     bool rom_cache_keep{};
     /// Storage reads held to 40 MB/s ("read_pacing=0|1").

@@ -54,7 +54,8 @@ vec4 texelFetch(sampler2D image, ivec2 p, int) {
     if (p.x < 0 || p.y < 0 || p.x >= int(W) || p.y >= int(H)) std::abort();
     return {image->texels[p.y * W + p.x], 1.0f};
 }
-float Unorm(float v) { return std::floor(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f) / 255.0f; }
+float levels = 255.0f; ///< of the image written: 1023 when gradients are made smooth
+float Unorm(float v) { return std::floor(std::clamp(v, 0.0f, 1.0f) * levels + 0.5f) / levels; }
 void imageStore(image2D image, ivec2 p, vec4 v) {
     image->texels[p.y * W + p.x] = {Unorm(v.rgb.r), Unorm(v.rgb.g), Unorm(v.rgb.b)};
 }
@@ -65,6 +66,10 @@ using std::max;
 using std::min;
 using std::abs;
 using std::pow;
+using std::exp2;
+using std::floor;
+using std::log2;
+int clamp(int v, int low, int high) { return min(max(v, low), high); }
 float clamp(float v, float low, float high) { return min(max(v, low), high); }
 vec3 clamp(vec3 v, vec3 low, vec3 high) {
     return {clamp(v.r, low.r, high.r), clamp(v.g, low.g, high.g), clamp(v.b, low.b, high.b)};
@@ -110,6 +115,7 @@ constexpr float CHANGE = 900.0f;
 
 struct Screen {
     float floor = FLOOR;
+    bool smooth = false;
     std::vector<uint> state = std::vector<uint>(Shader::STATE_END);
     Image shown[2], kept, leaving;
     uint current = 0;
@@ -126,7 +132,7 @@ struct Screen {
         sparse_share = 0.10f;
         floor_level = floor;
         change_ms = CHANGE;
-        flags = (before ? HAS_BEFORE : 0u) | (first ? RESET : 0u);
+        flags = (before ? HAS_BEFORE : 0u) | (first ? RESET : 0u) | (smooth ? SMOOTH : 0u);
         first = false;
         after_layer = &after;
         before_layer = before ? before : nullptr;
@@ -147,7 +153,9 @@ struct Screen {
         run(STAGE_LEAVE, W, H);
         Shader::leaving = &leaving;
         dest = &shown[1 - current];
+        levels = smooth ? 1023.0f : 255.0f;
         run(STAGE_SHOW, W, H);
+        levels = 255.0f;
         dest = &kept;
         Shader::kept = nullptr;
         run(STAGE_KEEP, W, H);
@@ -487,6 +495,58 @@ int main() {
                 CHECK(share < (ms > 20 ? 0.16f : 0.085f), "jump %f", share);
                 CHECK(Differ(last, b) == 0, "end %f", Differ(last, b));
             }
+        }
+    }
+    // Soft gradients (picture_smooth=1): the purple sky of Bayonetta 3's loading screens, put
+    // together in R11G11B10F. The steps go, and what has more to it than a gradient stays.
+    {
+        const auto packed = [](float v, int bits) {
+            const float step = std::exp2(std::floor(std::log2(v)) - float(bits));
+            return Unorm(std::round(v / step) * step);
+        };
+        Image sky, game;
+        for (uint y = 0; y < H; ++y) {
+            for (uint x = 0; x < W; ++x) {
+                const float near_ = std::exp(-(std::pow((x - 100.0f) / 90, 2.0f) + std::pow((y - 70.0f) / 70, 2.0f)));
+                sky.At(x, y) = {(50 + 5 * near_) / 255, 6.0f / 255, (65 + 5 * near_) / 255};
+                const vec3 t = sky.At(x, y);
+                game.At(x, y) = {packed(t.r, 6), packed(t.g, 6), packed(t.b, 5)};
+            }
+        }
+        const auto steps = [&](const Image& image) { // what an eye sees of them: means of 8x8
+            double sum = 0;
+            int count = 0;
+            for (uint y = 8; y + 16 <= H; y += 4)
+                for (uint x = 8; x + 16 <= W; x += 4, ++count) {
+                    double off = 0;
+                    for (uint i = 0; i < 64; ++i)
+                        off += image.texels[(y + i / 8) * W + x + i % 8].b - sky.texels[(y + i / 8) * W + x + i % 8].b;
+                    sum += off / 64 * off / 64;
+                }
+            return 255 * std::sqrt(sum / count);
+        };
+        for (const float floor : {0.0f, FLOOR}) {
+            Screen screen;
+            screen.floor = floor;
+            screen.smooth = true;
+            Image a = game;
+            a.At(30, 30) = vec3(1.0f); // a star
+            for (int i = 0; i < 3; ++i) screen.Picture(a);
+            const Image once = screen.shown[screen.current];
+            Image& out = screen.Picture(a);
+            CHECK(Differ(once, out) == 0, "a still picture moves: %f", Differ(once, out));
+            CHECK(out.At(30, 30).g == 1.0f, "star %f", out.At(30, 30).g);
+            out.At(30, 30) = a.At(30, 30) = game.At(30, 30);
+            std::printf("gradient: blue off by %.2f of 255 before, %.2f after; no texel by more than %.1f\n",
+                        steps(a), steps(out), Differ(out, a));
+            CHECK(steps(out) < 0.4 * steps(a), "steps %f of %f", steps(out), steps(a));
+            CHECK(Differ(out, a) < 2.6f, "off %f", Differ(out, a));
+            // A texture with little contrast, and an edge: as they are, to the rounding of 10 bits.
+            for (uint y = 0; y < H; ++y)
+                for (uint x = 0; x < W; ++x)
+                    a.At(x, y) = vec3(Unorm(((x / 2 + y / 3) % 2 ? 60.0f : 66.0f) / 255 + (x > 120 ? 0.3f : 0.0f)));
+            for (int i = 0; i < 3; ++i) screen.Picture(a);
+            CHECK(Differ(screen.Picture(a), a) < 0.13f, "texture %f", Differ(screen.Picture(a), a));
         }
     }
     std::printf(failures ? "picture-keep: %d failures\n" : "picture-keep: OK\n", failures);
