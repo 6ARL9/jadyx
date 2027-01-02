@@ -154,6 +154,7 @@ private:
     };
     std::optional<Stretch> stretch;
     u64 stretches{};
+    u64 naturals{};       ///< the game's own blacks, shown (picture_keep_level=0)
     u64 kept_vsyncs{};
     u64 longest{};
     u64 uncovered{};      ///< pictures shown without their black layer

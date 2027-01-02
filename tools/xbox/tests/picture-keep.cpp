@@ -109,6 +109,7 @@ constexpr float FLOOR = 0.65f;
 constexpr float CHANGE = 900.0f;
 
 struct Screen {
+    float floor = FLOOR;
     std::vector<uint> state = std::vector<uint>(Shader::STATE_END);
     Image shown[2], kept, leaving;
     uint current = 0;
@@ -123,7 +124,7 @@ struct Screen {
         elapsed_ms = ms;
         limit_ms = 12000.0f;
         sparse_share = 0.10f;
-        floor_level = FLOOR;
+        floor_level = floor;
         change_ms = CHANGE;
         flags = (before ? HAS_BEFORE : 0u) | (first ? RESET : 0u);
         first = false;
@@ -395,6 +396,63 @@ int main() {
             Image scene = Scene(8, i, 0.6f);
             Image& out = screen.Picture(scene);
             if (i > 55) CHECK(Differ(out, scene) == 0, "back %d", i);
+        }
+    }
+    // The game's fades as they are (floor 0): every picture to the last bit, black and all. Only a
+    // black out of nowhere is covered.
+    for (const float ms : {16.7f, 33.4f}) {
+        for (const bool layer : {true, false}) {
+            Screen screen;
+            screen.ms = ms;
+            screen.floor = 0;
+            int at = 0;
+            const auto same = [&](Image& after, Image* before, const char* what) {
+                Image& out = screen.Picture(after, before);
+                CHECK(Differ(out, after) == 0, "%s %d at %.0f ms: %f", what, at, ms, Differ(out, after));
+                ++at;
+            };
+            const int fade = int(300 / ms);
+            for (int round = 0; round < 3; ++round) {
+                for (int i = 0; i < 30; ++i) { Image a = Scene(1, i, 0.6f); same(a, &a, "scene"); }
+                for (int i = 1; i <= fade; ++i) {
+                    Image a = Scene(1, 30 + i, 0.6f), after = Layered(a, BLACK, float(i) / fade);
+                    same(after, layer ? &a : nullptr, "fade out");
+                }
+                for (int i = 0; i < int((round == 1 ? 4900 : 200) / ms); ++i) same(nothing, nullptr, "black");
+                for (int i = 1; i <= fade; ++i) {
+                    Image b = Scene(2, i, 0.5f), after = Layered(b, BLACK, 1 - float(i) / fade);
+                    same(after, layer ? &b : nullptr, "fade in");
+                }
+                // A loading screen: text on black, black, text again, black, the scene.
+                for (int i = 1; i <= fade; ++i) { Image b = Layered(Scene(2, i, 0.5f), BLACK, float(i) / fade); same(b, nullptr, "fade out"); }
+                Image text = Text(0.03f);
+                for (int i = 0; i < 20; ++i) same(text, nullptr, "text");
+                for (int i = 0; i < 5; ++i) same(nothing, nullptr, "black");
+                for (int i = 0; i < 20; ++i) same(text, nullptr, "text");
+                for (int i = 0; i < 9; ++i) same(nothing, nullptr, "black");
+            }
+            // A short fade of a game that shows each picture twice, still lit at its last step.
+            for (int i = 0; i < 20; ++i) { Image a = Scene(3, i, 0.6f); same(a, &a, "scene"); }
+            for (int i = 1; i <= 8; ++i) {
+                Image a = Layered(Scene(3, 19, 0.6f), BLACK, float((i + 1) / 2) / 5);
+                same(a, nullptr, "short fade");
+            }
+            for (int i = 0; i < 12; ++i) same(nothing, nullptr, "black after a short fade");
+            // Black from one picture to the next in a lit scene.
+            for (const int blacks : {1, 2, 5, 40}) {
+                for (int i = 0; i < 30; ++i) { Image a = Scene(3, i, 0.6f); same(a, &a, "scene"); }
+                const float lit = Mean(Scene(3, 29, 0.6f));
+                for (int i = 0; i < blacks; ++i) {
+                    const float luma = Mean(screen.Picture(nothing));
+                    CHECK(luma > 0.95f * lit, "sudden black %d of %d: %f of %f", i, blacks, luma, lit);
+                }
+                for (int i = 0; i < 20; ++i) {
+                    Image a = Scene(3, 30 + i, 0.6f);
+                    Image& out = screen.Picture(a, &a);
+                    CHECK(Mean(out) > 0.9f * lit, "back from it %d: %f", i, Mean(out));
+                    if (i > 14) CHECK(Differ(out, a) == 0, "back from it %d: %f", i, Differ(out, a));
+                }
+            }
         }
     }
     // How smoothly a scene gives way to another, both still: the largest change of one picture, as

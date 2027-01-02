@@ -9,6 +9,10 @@
 // from its first lit picture on: nothing the game shows is left out. The image the game drew stays
 // as it is; only what is presented changes.
 //
+// With floor_level 0 the game's own fades are left alone: they are shown as it draws them, black
+// and all, for as long as it makes them last. Only a black that comes from one picture to the next,
+// out of a lit scene that was not fading, is covered: the last picture stays until the game goes on.
+//
 // Five stages, one dispatch each, in order:
 //   MEASURE  counts the lit texels of the picture, as the game left it and as it was before its
 //            last flat layer, and how one follows from the other. One invocation reads 8x8 texels.
@@ -30,7 +34,7 @@ layout(push_constant) uniform PushConstants {
     float elapsed_ms;   // since the picture before this one
     float limit_ms;     // longest time the kept picture stands in for a black one
     float sparse_share; // a picture with this share of it lit, or less, on pure black
-    float floor_level;  // how dark a fade gets on the screen: 1 not at all, 0 black
+    float floor_level;  // how dark a fade gets on the screen: 1 not at all; 0 as the game draws it
     float change_ms;    // longest time the next scene takes to come over the last one
 };
 
@@ -99,6 +103,8 @@ const uint WAIT_MS = 46u;
 const uint DIM_SCALE = 47u;
 const uint DIM_OFFSET = 48u;
 const uint DIM_TIME = 49u;
+const uint FALL_FROM = 50u;  // brightness before the pictures began to get darker
+const uint FALLS = 51u;      // how many did in a row (a count), and SAME_PICTURE
 const uint STATE_END = 52u;
 
 const uint LIVE = 0u;     // the game's picture
@@ -122,6 +128,13 @@ const float GAIN_MS = 250.0;
 const float HOLD_MS = 150.0;
 const float TEXT_MS = 250.0;
 const float GIVE_UP_MS = 500.0;
+/// The last picture was as bright as the one before: a game at 30 fps may show each one twice.
+const uint SAME_PICTURE = 256u;
+/// A screen no brighter than this is dark already: a loading screen, between two fades.
+const float DARK_MEAN = 16.0;
+/// Time the game's picture takes to come back after a black that was covered, when its fades are
+/// left alone.
+const float RETURN_MS = 200.0;
 /// A black this short with no fade before it is a cut: the next picture comes at once.
 const float CUT_MS = 40.0;
 /// A layer that stays as it is this long is part of the picture (a darkened background), unless
@@ -322,7 +335,8 @@ void Settle() {
     const float stable =
         covered && abs(left - Read(LAYER)) < 0.004 ? Read(STABLE_MS) + elapsed_ms : 0.0;
     const bool resting = stable >= REST_MS && left >= REST_LAYER;
-    const bool use_before = covered && !resting;
+    const bool natural = floor_level <= 0.0;
+    const bool use_before = covered && !resting && !natural;
     const float lit = float(words[LIT_AFTER]);
     const float any_lit = float(use_before ? words[ANY_BEFORE] : words[ANY_AFTER]);
     const float mean = float(use_before ? words[SUM_BEFORE] : words[SUM_AFTER]) / samples;
@@ -333,7 +347,7 @@ void Settle() {
     uint mode = LIVE;
     if (lit <= BLACK_SHARE * texels) {
         mode = HELD;
-    } else if (share <= sparse_share &&
+    } else if (!natural && share <= sparse_share &&
                (was_dark || last_mode == RELEASED || last_share > 3.0 * sparse_share ||
                 words[SHOWN_VALID] == 0u)) {
         // Out of the black or at a cut. A scene that gets there little by little is a dark place.
@@ -347,7 +361,7 @@ void Settle() {
     vec4 fit = vec4(1.0, 0.0, 0.0, 0.0);
     float dim_time = 0.0;
     float waited = 0.0;
-    if (mode == LIVE && valid && !use_before && words[KEPT_SPARSE] == 0u) {
+    if (mode == LIVE && valid && !use_before && !natural && words[KEPT_SPARSE] == 0u) {
         if (last_mode == HELD && mean < 0.97 * last_mean && mean < 0.5 * Read(KEPT_MEAN) &&
             Read(WAIT_MS) < FADE_MS) {
             waited = Read(WAIT_MS) + elapsed_ms;
@@ -371,6 +385,15 @@ void Settle() {
     if (mode == HELD && !valid) {
         mode = RELEASED;
     }
+    // The game's own: after a fade, under a layer or not, or from a screen that was dark already.
+    const uint last_falls = min(words[FALLS] & (SAME_PICTURE - 1u), SAME_PICTURE - 2u);
+    const float fall_from = last_falls == 0u ? last_mean : Read(FALL_FROM);
+    if (natural && mode == HELD && last_mode != HELD) {
+        const bool fell = last_falls >= 2u && last_mean < 0.9 * fall_from;
+        if (last_mode == RELEASED || fell || Read(LAYER) < 0.97 || last_mean < DARK_MEAN) {
+            mode = RELEASED;
+        }
+    }
     float dark = 0.0;
     if (mode != LIVE) {
         dark = Read(DARK_MS) + elapsed_ms;
@@ -387,7 +410,9 @@ void Settle() {
     float offset = 0.0;
     bool faded = words[FADED] != 0u;
     if (mode == HELD || mode == SPARSE) {
-        const float to = mode == SPARSE && share > FEW_SHARE ? min(DIMMED, floor_level) : floor_level;
+        const float to = natural                               ? 1.0
+                         : mode == SPARSE && share > FEW_SHARE ? min(DIMMED, floor_level)
+                                                               : floor_level;
         level = clamp(to, last_level - pace, last_level + pace);
         faded = was_dark ? faded : last_level < 0.97;
     } else if (mode == LIVE && use_before) {
@@ -413,7 +438,12 @@ void Settle() {
     float mix_length = Read(MIX_LENGTH);
     bool leaves = false;
     if (mode != last_mode && words[SHOWN_VALID] != 0u) {
-        if (mode == HELD) {
+        if (natural && (mode == HELD || last_mode == RELEASED ||
+                        (mode == RELEASED && last_mode != HELD))) {
+            mix_length = 0.0; // as the game goes
+        } else if (natural && mode == LIVE) {
+            mix_length = dark_before <= CUT_MS ? 0.0 : RETURN_MS;
+        } else if (mode == HELD) {
             mix_length = HOLD_MS;
         } else if (mode == SPARSE) {
             mix_length = TEXT_MS;
@@ -467,6 +497,13 @@ void Settle() {
     Write(STABLE_MS, stable);
     Write(WAIT_MS, waited);
     Write(SHARE, share);
+    Write(FALL_FROM, fall_from);
+    if (mean < 0.985 * last_mean) {
+        words[FALLS] = last_falls + 1u;
+    } else {
+        const bool again = last_falls != 0u && words[FALLS] < SAME_PICTURE && mean < 1.005 * last_mean;
+        words[FALLS] = again ? last_falls | SAME_PICTURE : 0u;
+    }
     for (uint index = 0u; index < COUNTERS; ++index) {
         words[index] = 0u;
     }

@@ -370,7 +370,8 @@ void PictureKeeper::CreatePipeline() {
     LOG_INFO(Render,
              "D3D12: no black between scenes: the last picture stays for up to {} s, at {}% of its "
              "brightness, under what is lit in up to {}% of a black one; the next scene comes over "
-             "it in up to {} ms",
+             "it in up to {} ms (at 0% the game's own fades are shown, and only a sudden black is "
+             "covered)",
              VideoCommon::PresentDiag::picture_keep_s.load(std::memory_order_relaxed),
              VideoCommon::PresentDiag::picture_keep_level.load(std::memory_order_relaxed),
              VideoCommon::PresentDiag::picture_keep_sparse.load(std::memory_order_relaxed),
@@ -588,9 +589,12 @@ void PictureKeeper::Note(const Result& result, std::span<const u32> words) {
         VideoCommon::PresentDiag::lit_pictures.fetch_add(1, std::memory_order_relaxed);
         if (stretch) {
             const u64 lasted = result.vsync - std::min(result.vsync, stretch->first_vsync);
-            ++stretches;
-            kept_vsyncs += lasted;
-            longest = std::max(longest, lasted);
+            const bool natural = stretch->released == stretch->pictures; // shown as it is
+            ++(natural ? naturals : stretches);
+            if (!natural) {
+                kept_vsyncs += lasted;
+                longest = std::max(longest, lasted);
+            }
             VideoCommon::PresentDiag::kept_stretches.store(stretches, std::memory_order_relaxed);
             VideoCommon::PresentDiag::kept_ms.store(
                 static_cast<u64>(static_cast<double>(kept_vsyncs) * VSYNC_MS),
@@ -600,10 +604,11 @@ void PictureKeeper::Note(const Result& result, std::span<const u32> words) {
                 std::memory_order_relaxed);
             if (logged++ < MAX_LOGGED) {
                 LOG_INFO(Render,
-                         "D3D12: black for {:.0f} ms (from vsync {}), the last picture shown "
-                         "instead: {} pictures, {} of them with something on black (up to "
-                         "{:.1f}%), {} shown as they were; {}",
+                         "D3D12: black for {:.0f} ms (from vsync {}), {}: {} pictures, {} of them "
+                         "with something on black (up to {:.1f}%), {} shown as they were; {}",
                          static_cast<double>(lasted) * VSYNC_MS, stretch->first_vsync,
+                         natural ? "the game's own, shown as it is"
+                                 : "the last picture shown instead",
                          stretch->pictures, stretch->sparse, 100.0f * stretch->most_share,
                          stretch->released,
                          stretch->layer ? "the scene had gone under a black layer"
@@ -637,10 +642,10 @@ void PictureKeeper::LogSummary(u64 vsync) {
     summary_vsync = vsync;
     LOG_INFO(Render,
              "D3D12: no black between scenes, so far: {} black stretches covered, {:.1f} s in all, "
-             "the longest {:.1f} s; {} pictures with their black layer made lighter, {} with a fade "
+             "the longest {:.1f} s, and {} of the game's own shown; {} pictures with their black layer made lighter, {} with a fade "
              "made lighter; {} black ones shown as they were, {} of the dark end of a fade not shown",
              stretches, static_cast<double>(kept_vsyncs) * VSYNC_MS / 1000.0,
-             static_cast<double>(longest) * VSYNC_MS / 1000.0, uncovered, undone, released_total,
+             static_cast<double>(longest) * VSYNC_MS / 1000.0, naturals, uncovered, undone, released_total,
              held_back);
 }
 
