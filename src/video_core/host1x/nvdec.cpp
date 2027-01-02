@@ -6,6 +6,8 @@
 
 #include <variant>
 #include "common/assert.h"
+#include "common/display_clock.h"
+#include "common/frame_lag.h"
 
 #include "common/polyfill_thread.h"
 #include "common/settings.h"
@@ -117,6 +119,9 @@ void Nvdec::Execute() {
                                         VideoStats::Clock::now() - start)
                                         .count());
     stats.Note(start, us);
+    if (Common::audio_waits_for_frames.load(std::memory_order_relaxed)) {
+        Common::frame_lag.VideoPicture(Common::DisplayClock::NowNs());
+    }
     VideoCore::Perf::Add(VideoCore::Perf::Counter::VideoDecodes, 1);
     VideoCore::Perf::Add(VideoCore::Perf::Counter::VideoDecodeUs, us);
     if (us > VideoStats::SLOW_US) {

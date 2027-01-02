@@ -211,15 +211,16 @@ int main() {
         // A recorded video, at 30 too.
         Session session;
         session.Frames(100, 25, 2);
-        session.lag.Video(1);
+        session.lag.VideoPicture(session.vsync);
         const int repeats = session.repeats;
         for (int i = 0; i < 100; ++i) {
-            session.Frame((i % 10 == 0 ? 300 : 40) * Ms, 2);
+            session.lag.VideoPicture(session.vsync);
+            session.Frame((i % 10 == 0 ? 200 : 40) * Ms, 2);
         }
         CHECK(session.silent == 0 && session.repeats == repeats);
         CHECK(session.lag.TakeTotals().hurried == 0);
-        session.lag.Video(-1);
-        session.lag.Video(-1); // One that was never opened here.
+        // It stays open with nothing to show, and a scene plays: that is a scene.
+        session.Frames(40, 25, 2); // the second it takes to tell
         session.Frames(50, 40, 2);
         CHECK(session.repeats > repeats);
         session.lag.Reset();

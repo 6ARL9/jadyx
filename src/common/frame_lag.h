@@ -62,7 +62,8 @@ public:
         last_frame = now;
         last_vsyncs = vsyncs;
         repeats_waiting = 0;
-        if (vsyncs != SCENE_VSYNCS || videos != 0) {
+        const bool video = last_video != 0 && now - last_video < VIDEO_NS;
+        if (vsyncs != SCENE_VSYNCS || video) {
             in_scene = false;
             behind_ns = 0;
             return false;
@@ -150,20 +151,20 @@ public:
         std::scoped_lock lock{mutex};
         behind_ns = 0;
         last_vsyncs = 0;
-        videos = 0;
+        last_video = 0;
         rest = 0;
         in_scene = false;
         totals = {};
     }
 
-    /// A recorded video starts (+1) or ends (-1).
-    void Video(int change) {
+    /// A picture of a recorded video was decoded. Only then is one playing: Bayonetta 3 opens the
+    /// next one at the start of a scene, and that whole scene was left alone (44 s, in which three
+    /// stalls put the picture 0.9 s behind).
+    void VideoPicture(s64 now) {
         std::scoped_lock lock{mutex};
-        videos = std::max(0, videos + change);
-        if (videos != 0) {
-            in_scene = false;
-            behind_ns = 0;
-        }
+        last_video = now;
+        in_scene = false;
+        behind_ns = 0;
     }
 
     [[nodiscard]] Totals TakeTotals() {
@@ -184,6 +185,9 @@ private:
 
     static constexpr s64 MS = 1'000'000;
     static constexpr u32 SCENE_VSYNCS = 2;
+    /// A video with no new picture for this long is not on screen: they have 24 or more a second,
+    /// and the longest stalls seen in one took 0.6 s.
+    static constexpr s64 VIDEO_NS = 1000 * MS;
     /// What a frame of such a scene stands for. A 59.94 Hz display shows it 0.03 ms longer.
     static constexpr s64 FRAME_NS = 33'333'333;
     /// A frame shown for one refresh less makes up 16.7 ms, and is seen: only past a stall.
@@ -212,7 +216,7 @@ private:
     s64 behind_ns{}; ///< How far the picture was behind the sound when its last frame came.
     u32 rest{};
     u32 repeats_waiting{};
-    int videos{};
+    s64 last_video{};
     bool in_scene{};
     bool holding{};
     Totals totals{};
