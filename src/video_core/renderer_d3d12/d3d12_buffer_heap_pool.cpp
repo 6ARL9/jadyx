@@ -19,6 +19,7 @@
 #include "video_core/perf_counters.h"
 #include "video_core/renderer_d3d12/d3d12_buffer_heap_pool.h"
 #include "video_core/renderer_d3d12/d3d12_heap_drain.h"
+#include "video_core/renderer_d3d12/d3d12_heap_events.h"
 #include "video_core/renderer_d3d12/d3d12_heap_growth_policy.h"
 #include "video_core/renderer_d3d12/d3d12_resource_utils.h"
 
@@ -75,6 +76,9 @@ ComPtr<ID3D12Heap> MakeHeap(ID3D12Device* device) {
     if (RefuseNotZeroed(desc.Flags, hr)) {
         desc.Flags &= ~D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;
         hr = device->CreateHeap(&desc, IID_PPV_ARGS(&heap));
+    }
+    if (SUCCEEDED(hr)) {
+        heap_events.Note(true, HEAP_SIZE);
     }
     return SUCCEEDED(hr) ? heap : ComPtr<ID3D12Heap>{};
 }
@@ -207,6 +211,7 @@ struct BufferHeapPool::State {
 
     /// Caller holds the mutex.
     void Release(Block& block) {
+        heap_events.Note(false, HEAP_SIZE);
         block.heap.Reset();
         block.free_ranges.clear();
         block.spare = false;

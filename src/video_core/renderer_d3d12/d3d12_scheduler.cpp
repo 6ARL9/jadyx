@@ -12,6 +12,7 @@
 #include "common/logging.h"
 #include "video_core/frame_trace.h"
 #include "video_core/perf_counters.h"
+#include "video_core/renderer_d3d12/d3d12_heap_events.h"
 #include "video_core/renderer_d3d12/d3d12_scheduler.h"
 
 extern "C" IMAGE_DOS_HEADER __ImageBase;
@@ -501,12 +502,13 @@ void Scheduler::Wait(u64 tick) {
             LOG_WARNING(Render,
                         "D3D12: waited {} ms for GPU tick {} ({} done when the wait began, {} "
                         "submitted); it went to the queue {:.1f} ms before the wait, after {} "
-                        "waits on other queues",
+                        "waits on other queues; {}",
                         waited_us / 1000, tick, done_before, SubmittedTick(),
                         submitted != 0 && submitted <= start_ns
                             ? static_cast<double>(start_ns - submitted) / 1e6
                             : -1.0,
-                        submit_waits[slot].load(std::memory_order_relaxed));
+                        submit_waits[slot].load(std::memory_order_relaxed),
+                        heap_events.Recent(2.0 + static_cast<double>(waited_us) / 1e6));
         }
     }
 }

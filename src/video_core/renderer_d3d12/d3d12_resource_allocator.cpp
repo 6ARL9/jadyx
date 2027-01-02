@@ -8,6 +8,7 @@
 #include "common/memory_ledger.h"
 #include "video_core/renderer_d3d12/d3d12_resource_allocator.h"
 #include "video_core/renderer_d3d12/d3d12_heap_growth_policy.h"
+#include "video_core/renderer_d3d12/d3d12_heap_events.h"
 #include "video_core/renderer_d3d12/d3d12_heap_packing.h"
 #include "video_core/renderer_d3d12/d3d12_resource_utils.h"
 #include "video_core/perf_counters.h"
@@ -84,6 +85,9 @@ HRESULT CreatePoolHeap(ID3D12Device* device, D3D12_HEAP_DESC heap_desc, ComPtr<I
     if (RefuseNotZeroed(heap_desc.Flags, hr)) {
         heap_desc.Flags &= ~D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;
         hr = device->CreateHeap(&heap_desc, IID_PPV_ARGS(&heap));
+    }
+    if (SUCCEEDED(hr)) {
+        heap_events.Note(true, heap_desc.SizeInBytes);
     }
     return hr;
 }
@@ -831,6 +835,7 @@ void TextureResourceAllocator::TrimEmptyHeaps(TrimMode mode) {
         state->heap_bytes -= block.size;
         state->trimmed_bytes += block.size;
         ++state->trimmed_heaps;
+        heap_events.Note(false, block.size);
         if (mode == TrimMode::All) {
             block.heap.Reset();
         } else {
